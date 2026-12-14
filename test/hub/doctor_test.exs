@@ -1,0 +1,1257 @@
+defmodule Hub.DoctorTest do
+  # Every case runs on a throwaway home, data folder and fake release under tmp_dir; the one
+  # that asks a hub asks the test hub. Nothing reads the real home: every harness file is named
+  # here, whatever CLAUDE_CONFIG_DIR or CODEX_HOME say.
+  use Hub.DataCase, async: false
+
+  @moduletag :tmp_dir
+  @client "/prefix/bin/hub"
+
+  setup %{tmp_dir: tmp} do
+    home = Path.join(tmp, "home")
+    data = Path.join(tmp, "data")
+    work = Path.join(home, "work")
+    Enum.each([home, data, work], &File.mkdir_p!/1)
+
+    %{
+      home: home,
+      data: data,
+      work: work,
+      rel: release(Path.join(tmp, "Cellar/agent-hub/2/libexec"))
+    }
+  end
+
+  defp release(root) do
+    for {path, body} <- [
+          {"bin/hubd", ""},
+          {"bin/hub", ""},
+          {"releases/start_erl.data", "17 v2"},
+          {"skills/hub/SKILL.md", "skill"},
+          {"amp/hub-inbox.ts", "plugin\n"}
+        ] do
+      File.mkdir_p!(Path.dirname(Path.join(root, path)))
+      File.write!(Path.join(root, path), body)
+    end
+
+    root
+  end
+
+  defp opts(ctx, extra \\ %{}) do
+    %{
+      home: ctx.home,
+      kind: :release,
+      root: ctx.rel,
+      link_root: ctx.rel,
+      stable?: true,
+      client: @client,
+      mode: :link,
+      force: false,
+      dry_run: true,
+      command: "hubctl hub.setup",
+      data_dir: ctx.data,
+      settings: Path.join(ctx.home, ".claude/settings.json"),
+      # the throwaway home's, whatever AMP_SETTINGS_FILE holds in the shell that runs the tests
+      amp_settings: Path.join(ctx.home, ".config/amp/settings.json"),
+      codex_home: Path.join(ctx.home, ".codex"),
+      antigravity_config: Hub.Setup.Antigravity.config_dir(ctx.home),
+      antigravity_cli: Hub.Setup.Antigravity.cli_dir(ctx.home),
+      # Claude Code found, whatever this machine has
+      claude_code: "~/.claude",
+      amp: nil,
+      claude: nil,
+      # never read from a claude here
+      claude_version: "2.1.400 (Claude Code)",
+      rearm_env: %{},
+      claude_json: Path.join(ctx.home, ".claude.json"),
+      socket: Path.join(ctx.data, "hub.sock"),
+      dir: ctx.work,
+      hub_listen: nil,
+      uid: File.stat!(ctx.home).uid,
+      build: "agent-hub 2 (commit abc)",
+      start: "`hubd start`",
+      codex_exe: nil,
+      agy_exe: nil
+    }
+    |> Map.merge(extra)
+    |> Hub.Setup.defaults()
+  end
+
+  defp stamp(path), do: File.lstat!(path, time: :local).mtime
+
+  defp date({{y, mo, d}, {h, mi, _}}),
+    do: :io_lib.format("~4..0B-~2..0B-~2..0B ~2..0B:~2..0B", [y, mo, d, h, mi]) |> to_string()
+
+  defp data_lines(checks), do: Enum.filter(checks, &String.starts_with?(&1.id, "data."))
+
+  defp by_id(checks, id), do: Enum.find(checks, &(&1.id == id)) || flunk("no check #{id}")
+  defp rearm_check(opts), do: Enum.find(Hub.Doctor.checks(opts), &(&1.id == "claude.rearm"))
+
+  defp write!(path, text) do
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, text)
+  end
+
+  test "nothing installed, no hub: the hub fails, every harness is skipped", ctx do
+    checks = Hub.Doctor.checks(opts(ctx))
+
+    assert %{status: :fail, fix: "start the hub: `hubd start`"} = by_id(checks, "hub.socket")
+    assert %{status: :fail} = by_id(checks, "hub.answers")
+    assert %{status: :skipped} = by_id(checks, "hub.build")
+
+    for harness <- ~w(claude amp codex antigravity),
+        do: assert(%{status: :skipped} = by_id(checks, harness))
+
+    assert Hub.Doctor.exit_status(checks) == 1
+    # the home as ~, nowhere the throwaway home's own path
+    refute Enum.any?(checks, &String.contains?(&1.found <> (&1.fix || ""), ctx.home))
+  end
+
+  test "codex.mcp: an older table of the hub's, and the command that updates it", ctx do
+    write!(
+      Path.join(ctx.home, ".codex/config.toml"),
+      "[mcp_servers.hub]\ncommand = \"#{@client}\"\nargs = [\"mcp\"]\n" <>
+        "env_vars = [\"HUB_NAME\", \"HUB_SOCKET\", \"REX_BLOCK\", \"CODEX_HOME\"]\n"
+    )
+
+    earlier = [%{"args" => ["mcp"], "env_vars" => ~w(HUB_NAME HUB_SOCKET REX_BLOCK CODEX_HOME)}]
+    checks = Hub.Doctor.checks(opts(ctx, %{codex_earlier: earlier}))
+    assert %{status: :warn, found: found, fix: fix} = by_id(checks, "codex.mcp")
+    assert found =~ "~/.codex/config.toml: an older table of the hub's (args"
+    assert found =~ "`hubctl hub.setup --codex` updates it"
+    assert fix == "hubctl hub.setup --codex"
+  end
+
+  test "one line per harness for --allow-tools: no rule is ok; a tool a later release added warns",
+       ctx do
+    File.mkdir_p!(Path.join(ctx.home, ".claude"))
+    File.mkdir_p!(Path.join(ctx.home, ".codex"))
+    settings = Path.join(ctx.home, ".claude/settings.json")
+    checks = Hub.Doctor.checks(opts(ctx))
+
+    assert %{status: :ok, found: found, fix: nil} = by_id(checks, "claude.allow")
+
+    assert found =~
+             "~/.claude/settings.json: no hub tool is allowed: each session asks before it uses a hub tool"
+
+    assert %{status: :ok, found: found} = by_id(checks, "codex.allow")
+    assert found =~ "~/.codex/config.toml: no hub tool is allowed"
+
+    write!(settings, ~s({"permissions": {"allow": ["mcp__hub__whoami"]}}))
+
+    write!(
+      Path.join(ctx.data, "hub-setup.json"),
+      Jason.encode!(%{
+        "claude_allow" => %{
+          "tier" => "read",
+          "file" => settings,
+          "tools" => ["whoami"],
+          "wrote" => ["mcp__hub__whoami"]
+        }
+      })
+    )
+
+    assert %{status: :warn, found: found, fix: "hubctl hub.setup --hooks --allow-tools=read"} =
+             by_id(Hub.Doctor.checks(opts(ctx)), "claude.allow")
+
+    assert found =~ "no rule for agents, status, inbox, channel, which a later release added"
+  end
+
+  test "a socket that never answers: a fail line within the time limit, not a hang", ctx do
+    socket = Path.join(ctx.data, "hub.sock")
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
+    on_exit(fn -> :gen_tcp.close(listen) end)
+
+    spawn(fn ->
+      {:ok, _s} = :gen_tcp.accept(listen)
+      Process.sleep(5_000)
+    end)
+
+    {micros, checks} = :timer.tc(fn -> Hub.Doctor.checks(opts(ctx)) end)
+
+    assert %{status: :fail, found: "no answer: no answer within 1000 ms"} =
+             by_id(checks, "hub.answers")
+
+    assert micros < 2_000_000
+  end
+
+  test "a hub that takes the connection and closes it: a fail line, the other hub checks kept",
+       ctx do
+    socket = Path.join(ctx.data, "hub.sock")
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
+    on_exit(fn -> :gen_tcp.close(listen) end)
+
+    spawn(fn ->
+      for _ <- 1..3, {:ok, s} <- [:gen_tcp.accept(listen)], do: :gen_tcp.close(s)
+    end)
+
+    checks = Hub.Doctor.checks(opts(ctx))
+    assert %{status: :fail} = by_id(checks, "hub.answers")
+    # the group goes on: its own lines, not one line for the whole hub
+    assert %{status: socket} = by_id(checks, "hub.socket")
+    assert socket in [:ok, :warn]
+    assert %{status: :ok} = by_id(checks, "hub.folders")
+    refute Enum.any?(checks, &(&1.id == "hub"))
+  end
+
+  describe "the hub's build against this install's" do
+    setup do
+      old = Application.get_env(:hub, :hub, [])
+      on_exit(fn -> Application.put_env(:hub, :hub, old) end)
+      %{hub_config: old}
+    end
+
+    defp hub_build!(ctx, build, upgrade) do
+      Application.put_env(
+        :hub,
+        :hub,
+        Keyword.merge(ctx.hub_config, build: build, upgrade_status: upgrade)
+      )
+
+      opts(ctx, %{socket: Hub.Socket.socket_path(), build: "agent-hub 0.1.0-pre.30 (commit b)"})
+      |> Hub.Doctor.checks()
+      |> by_id("hub.build")
+    end
+
+    test "after an upgrade, the hub restarting by itself: nothing to do, and which is older",
+         ctx do
+      up = %{"installed" => "agent-hub 0.1.0-pre.30 (commit b)", "restarts" => "itself"}
+
+      assert %{status: :warn, found: found, fix: fix} =
+               hub_build!(ctx, "agent-hub 0.1.0-pre.29 (commit a)", up)
+
+      assert found =~ "(the hub is older)"
+
+      assert fix ==
+               "nothing to do: the hub restarts onto this build by itself within about 2 minutes"
+
+      assert %{
+               fix:
+                 "nothing to do: the hub restarts onto this build by itself once the 2 turn(s) it started have ended"
+             } =
+               hub_build!(ctx, "agent-hub 0.1.0-pre.29 (commit a)", Map.put(up, "waiting_for", 2))
+    end
+
+    test "no report from the hub: the usual case first, the stop and start after", ctx do
+      assert %{found: found, fix: fix} = hub_build!(ctx, "agent-hub 0.1.0-pre.31 (commit c)", nil)
+      assert found =~ "(the hub is newer)"
+      assert fix =~ ~r/\Aafter an upgrade the hub restarts itself, usually within a minute or two/
+
+      assert fix =~
+               "if this still shows later: stop the hub and start this install's: `hubd start`"
+    end
+
+    test "a hub that does not restart by itself, and a client of another install", ctx do
+      mine = "agent-hub 0.1.0-pre.30 (commit b)"
+      hub = "agent-hub 0.1.0-pre.29 (commit a)"
+
+      assert %{fix: "this hub does not restart by itself: " <> _} =
+               hub_build!(ctx, hub, %{"installed" => mine, "restarts" => "by_hand"})
+
+      assert %{fix: "nothing to do for the hub (it runs the installed build); " <> _} =
+               hub_build!(ctx, hub, %{"installed" => hub, "restarts" => "itself"})
+    end
+  end
+
+  test "the socket from HUB_SOCKET, as the client takes it, said so in its line", ctx do
+    assert Hub.Doctor.socket("/x/h.sock", "/install/hub.sock") == "/x/h.sock"
+    assert Hub.Doctor.socket("", "/install/hub.sock") == "/install/hub.sock"
+    assert Hub.Doctor.socket(nil, "/install/hub.sock") == "/install/hub.sock"
+
+    socket = Path.join(ctx.tmp_dir, "h.sock")
+    checks = Hub.Doctor.checks(opts(ctx, %{socket: socket, socket_env?: true}))
+    assert %{status: :fail, found: found} = by_id(checks, "hub.socket")
+    assert found == "#{socket}: no socket (no hub has run there) (from HUB_SOCKET)"
+    refute by_id(Hub.Doctor.checks(opts(ctx)), "hub.socket").found =~ "HUB_SOCKET"
+  end
+
+  test "a hub that does not know the question `online`: one skipped line", ctx do
+    socket = Path.join(ctx.data, "hub.sock")
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
+    on_exit(fn -> :gen_tcp.close(listen) end)
+
+    # as a hub of an earlier build answers a question it does not know
+    spawn(fn ->
+      for _ <- 1..4, {:ok, s} <- [:gen_tcp.accept(listen)] do
+        {:ok, _} = :gen_tcp.recv(s, 0, 1000)
+        :gen_tcp.send(s, ~s({"type":"rejected","reason":"hello or attach first"}\n))
+        :gen_tcp.close(s)
+      end
+    end)
+
+    checks = Hub.Doctor.checks(opts(ctx))
+    assert [%{status: :skipped, found: found}] = Enum.filter(checks, &(&1.id =~ ~r/\Asessions/))
+    assert found =~ "does not know the question"
+  end
+
+  test "HUB_SOCKET is named only when it is not the install's own socket", ctx do
+    install = Path.join(ctx.data, "hub.sock")
+    link = Path.join(ctx.tmp_dir, "data-link")
+    File.ln_s!(ctx.data, link)
+
+    refute Hub.Doctor.from_env?(nil, install)
+    refute Hub.Doctor.from_env?("", install)
+    # a release's launcher sets it to the install's own socket
+    refute Hub.Doctor.from_env?(install, install)
+    refute Hub.Doctor.from_env?(Path.join(link, "hub.sock"), install)
+    assert Hub.Doctor.from_env?(Path.join(ctx.tmp_dir, "h.sock"), install)
+    assert Hub.Doctor.from_env?(Path.join(ctx.data, "other.sock"), install)
+    # the same file name in another folder
+    assert Hub.Doctor.from_env?(Path.join(ctx.tmp_dir, "hub.sock"), install)
+  end
+
+  test "the home is shortened as a whole path only", ctx do
+    # a dangling link to a sibling of the home: `/…/home-old` stays as it is
+    File.mkdir_p!(Path.join(ctx.home, ".claude/skills"))
+    File.ln_s!(ctx.home <> "-old/skills/hub", Path.join(ctx.home, ".claude/skills/hub"))
+
+    %{found: found} = by_id(Hub.Doctor.checks(opts(ctx)), "claude.skill")
+    assert found =~ "~/.claude/skills/hub: a link to #{ctx.home}-old/skills/hub"
+    refute found =~ "~-old"
+  end
+
+  test "text from the socket or a file reaches the output as one printable line", ctx do
+    socket = Path.join(ctx.data, "hub.sock")
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
+    on_exit(fn -> :gen_tcp.close(listen) end)
+
+    reply =
+      Jason.encode!(%{"type" => "held_list", "build" => "agent-hub 9\e[2J\nforged ok\u2028x"})
+
+    spawn(fn ->
+      for _ <- 1..3, {:ok, s} <- [:gen_tcp.accept(listen)] do
+        :gen_tcp.recv(s, 0, 1_000)
+        :gen_tcp.send(s, reply <> "\n")
+        :gen_tcp.close(s)
+      end
+    end)
+
+    checks = Hub.Doctor.checks(opts(ctx))
+    assert %{status: :warn, found: found} = by_id(checks, "hub.build")
+    assert found =~ "the hub runs agent-hub 9?[2J?forged ok?x;"
+
+    for c <- checks,
+        text <- [c.found, c.fix],
+        is_binary(text),
+        do: refute(text =~ ~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u)
+  end
+
+  # a hub at the doctor's socket that answers every question with `reply`
+  defp fake_hub(ctx, reply) do
+    socket = Path.join(ctx.data, "hub.sock")
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
+    on_exit(fn -> :gen_tcp.close(listen) end)
+    line = Jason.encode!(reply) <> "\n"
+
+    spawn(fn ->
+      for _ <- 1..3, {:ok, s} <- [:gen_tcp.accept(listen)] do
+        :gen_tcp.recv(s, 0, 1_000)
+        :gen_tcp.send(s, line)
+        :gen_tcp.close(s)
+      end
+    end)
+  end
+
+  test "a folder name taken again and again: a warning naming it, not a failure",
+       ctx do
+    fake_hub(ctx, %{
+      "type" => "held_list",
+      "build" => "agent-hub 9",
+      "reclaimed_often" => [
+        %{"name" => "proj-antigravity", "harness" => "antigravity", "last_hour" => 38},
+        %{"name" => "gone-\e", "harness" => nil, "last_hour" => 12}
+      ],
+      "reclaims_per_hour" => 10
+    })
+
+    assert %{status: :warn, found: found, fix: fix} =
+             by_id(Hub.Doctor.checks(opts(ctx)), "hub.reclaims")
+
+    assert found ==
+             "taken again more than 10 times in the last hour: " <>
+               "proj-antigravity (antigravity, 38 times), gone-? (harness unknown, 12 times)"
+
+    assert fix =~ "for Antigravity, each `agy` run is one"
+    assert fix =~ "Nothing to change in the hub"
+  end
+
+  test "a hub that does not say how often names are taken: skipped", ctx do
+    fake_hub(ctx, %{"type" => "held_list", "build" => "agent-hub 9"})
+
+    assert %{status: :skipped, found: "not known: the hub's answer does not say"} =
+             by_id(Hub.Doctor.checks(opts(ctx)), "hub.reclaims")
+  end
+
+  describe "Claude Code" do
+    test "a hook whose client is not there fails; a dangling skill link is named", ctx do
+      File.mkdir_p!(Path.join(ctx.home, ".claude/skills"))
+
+      File.ln_s!(
+        Path.join(ctx.tmp_dir, "gone/skills/hub"),
+        Path.join(ctx.home, ".claude/skills/hub")
+      )
+
+      {:ok, text, _} = Hub.Setup.Hooks.add(nil, Path.join(ctx.tmp_dir, "old/bin/hub"))
+      write!(Path.join(ctx.home, ".claude/settings.json"), text)
+
+      checks = Hub.Doctor.checks(opts(ctx))
+
+      assert %{status: :ok, found: "found: ~/.claude"} = by_id(checks, "claude")
+      assert %{status: :fail, found: "SessionStart runs " <> rest} = by_id(checks, "claude.hooks")
+      assert rest =~ "which is not there"
+
+      assert %{fix: "hubctl hub.setup --remove-hooks, then hubctl hub.setup --hooks"} =
+               by_id(checks, "claude.hooks")
+
+      assert %{status: :warn, found: found} = by_id(checks, "claude.skill")
+      assert found =~ "dangling"
+      assert %{status: :warn, fix: "hubctl hub.setup --hooks"} = by_id(checks, "claude.mcp")
+    end
+
+    test "the listener's hooks without the one after each tool call: a warning naming the command that adds it",
+         ctx do
+      two =
+        Jason.encode!(%{
+          "hooks" => %{
+            "SessionStart" => [Hub.Setup.Hooks.entry_for("SessionStart", @client)],
+            "Stop" => [Hub.Setup.Hooks.entry_for("Stop", @client)]
+          }
+        })
+
+      write!(Path.join(ctx.home, ".claude/settings.json"), two)
+
+      assert %{status: :warn, found: found, fix: "hubctl hub.setup --hooks"} =
+               by_id(Hub.Doctor.checks(opts(ctx)), "claude.hooks")
+
+      assert found =~
+               "hub hooks on SessionStart and Stop, not after each tool call (PostToolUse, PostToolUseFailure)"
+
+      assert found =~ "hears nothing more until that turn ends"
+
+      # a re-arm entry whose client is gone fails as the others do
+      {:ok, text, _} = Hub.Setup.Hooks.add(two, Path.join(ctx.tmp_dir, "gone/bin/hub"))
+      write!(Path.join(ctx.home, ".claude/settings.json"), text)
+
+      assert %{status: :fail, found: "PostToolUse runs " <> rest} =
+               by_id(Hub.Doctor.checks(opts(ctx)), "claude.hooks")
+
+      assert rest =~ "which is not there"
+    end
+
+    test "SessionStart or Stop there with a Claude Code before 2.1.69: a warning; not read: none",
+         ctx do
+      file = Path.join(ctx.home, ".claude/settings.json")
+
+      for events <- [["SessionStart", "Stop"], ["Stop"], nil] do
+        {:ok, text, _} = Hub.Setup.Hooks.add(nil, @client, :claude, events)
+        write!(file, text)
+
+        on =
+          Enum.join((events || Hub.Setup.Hooks.events()) -- Hub.Setup.Hooks.rearm_events(), ", ")
+
+        assert %{
+                 status: :warn,
+                 found: found,
+                 fix: "upgrade Claude Code, or hubctl hub.setup --remove-hooks"
+               } =
+                 by_id(Hub.Doctor.checks(opts(ctx, %{claude_version: "2.1.68"})), "claude.hooks")
+
+        assert found =~
+                 "hub hooks on #{on}: Claude Code 2.1.68 is older than 2.1.69, which they " <>
+                   "need (`asyncRewake`): it drops that key and runs each as a blocking hook"
+
+        # not read: what it said before the version mattered
+        refute by_id(Hub.Doctor.checks(opts(ctx, %{claude_version: nil})), "claude.hooks").found =~
+                 "asyncRewake"
+      end
+
+      # only the re-arm pair: not this warning
+      {:ok, text, _} = Hub.Setup.Hooks.add(nil, @client, :claude, Hub.Setup.Hooks.rearm_events())
+      write!(file, text)
+
+      refute by_id(Hub.Doctor.checks(opts(ctx, %{claude_version: "2.1.68"})), "claude.hooks").found =~
+               "asyncRewake"
+    end
+
+    test "the re-arm entries and Claude Code's version, the recorded no, the launcher's folder",
+         ctx do
+      file = Path.join(ctx.home, ".claude/settings.json")
+      {:ok, two, _} = Hub.Setup.Hooks.add(nil, @client, :claude, ["SessionStart", "Stop"])
+      write!(file, two)
+
+      # a newer one: the command that adds them
+      assert %{status: :warn, fix: "hubctl hub.setup --hooks"} =
+               by_id(Hub.Doctor.checks(opts(ctx)), "claude.hooks")
+
+      # too old: fine as it is, with the reason (no fix to run but an upgrade)
+      assert %{status: :ok, found: found, fix: nil} =
+               by_id(Hub.Doctor.checks(opts(ctx, %{claude_version: "2.1.100"})), "claude.hooks")
+
+      assert found =~
+               "Claude Code 2.1.100 is older than 2.1.139: no listening again inside a turn; " <>
+                 "nothing to do but upgrade Claude Code, then hubctl hub.setup --hooks"
+
+      # not read: left out, and --rearm adds them for a Claude Code known to be new enough
+      assert %{status: :warn, found: found, fix: "hubctl hub.setup --hooks --rearm"} =
+               by_id(Hub.Doctor.checks(opts(ctx, %{claude_version: nil})), "claude.hooks")
+
+      assert found =~
+               "Claude Code's version could not be read: the re-arm entries are left out; " <>
+                 "`hubctl hub.setup --hooks --rearm` adds them if your Claude Code is 2.1.139 or later"
+
+      # left out by choice: said, and fine
+      record = Path.join(ctx.data, "hub-setup.json")
+      File.mkdir_p!(ctx.data)
+      File.write!(record, Jason.encode!(%{mode: :link, home: ctx.home, rearm: false}))
+      File.chmod!(record, 0o600)
+
+      assert %{status: :ok, found: found} = by_id(Hub.Doctor.checks(opts(ctx)), "claude.hooks")
+      assert found =~ "left out by choice (hubctl hub.setup --no-rearm, recorded)"
+      assert rearm_check(opts(ctx)) == nil
+
+      # a record it cannot read: the hub adds nothing at start, and a recorded no is not seen
+      File.write!(record, "{\"mode\": ")
+
+      assert %{status: :warn, found: found, fix: fix} = rearm_check(opts(ctx))
+
+      assert found =~
+               "hub-setup.json is not valid JSON: the hub adds no hook entries at its start"
+
+      assert found =~ "(--no-rearm) is not seen by hubctl hub.setup --hooks"
+      assert fix =~ "with --no-rearm, if that was your choice"
+      File.rm!(record)
+
+      # all four, with a Claude Code that runs them without their args
+      {:ok, four, _} = Hub.Setup.Hooks.add(nil, @client)
+      write!(file, four)
+
+      assert %{
+               status: :warn,
+               found: found,
+               fix: "upgrade Claude Code, or hubctl hub.setup --no-rearm"
+             } =
+               by_id(Hub.Doctor.checks(opts(ctx, %{claude_version: "2.1.100"})), "claude.hooks")
+
+      assert found =~ "Claude Code 2.1.100 runs the client there without them"
+      assert %{status: :ok} = by_id(Hub.Doctor.checks(opts(ctx)), "claude.hooks")
+      assert rearm_check(opts(ctx)) == nil
+
+      # off macOS with neither HUB_HOME nor HUB_SOCKET, the launcher looks in macOS's folder
+      assert %{status: :warn, found: found} = rearm_check(opts(ctx, %{darwin?: false}))
+      assert found =~ "neither HUB_SOCKET nor HUB_HOME is set, and off macOS"
+      assert found =~ "listens again only at the end of its turn"
+
+      assert rearm_check(opts(ctx, %{darwin?: false, rearm_env: %{"HUB_HOME" => "~/c"}})) ==
+               nil
+
+      # the settings' own env counts, as Claude Code gives it to its hooks
+      write!(
+        file,
+        four
+        |> Jason.decode!()
+        |> Map.put("env", %{"HUB_SOCKET" => "/abs/hub.sock"})
+        |> Jason.encode!()
+      )
+
+      assert rearm_check(opts(ctx, %{darwin?: false})) == nil
+
+      # none of it without the re-arm entries
+      write!(file, two)
+      assert rearm_check(opts(ctx, %{darwin?: false})) == nil
+    end
+
+    test "all in place: every check ok", ctx do
+      File.mkdir_p!(Path.join(ctx.home, ".claude/skills"))
+      File.ln_s!(Path.join(ctx.rel, "skills/hub"), Path.join(ctx.home, ".claude/skills/hub"))
+      {:ok, text, _} = Hub.Setup.Hooks.add(nil, @client)
+      write!(Path.join(ctx.home, ".claude/settings.json"), text)
+
+      write!(
+        Path.join(ctx.home, ".claude.json"),
+        Jason.encode!(%{
+          "mcpServers" => %{
+            "hub" => %{
+              "type" => "stdio",
+              "command" => @client,
+              "args" => ["mcp", "--harness", "claude"],
+              "env" => %{}
+            }
+          }
+        })
+      )
+
+      checks = Hub.Doctor.checks(opts(ctx))
+
+      for id <- ~w(claude claude.skill claude.mcp claude.hooks),
+          do: assert(%{status: :ok} = by_id(checks, id))
+    end
+  end
+
+  describe "Antigravity" do
+    setup ctx do
+      File.mkdir_p!(Hub.Setup.Antigravity.config_dir(ctx.home))
+      :ok
+    end
+
+    defp antigravity!(ctx, server_listen, hook_listen) do
+      config = Hub.Setup.Antigravity.config_dir(ctx.home)
+
+      write!(
+        Path.join(config, "mcp_config.json"),
+        Jason.encode!(%{
+          "mcpServers" => %{"hub" => Hub.Setup.Antigravity.server(@client, server_listen)}
+        })
+      )
+
+      write!(
+        Path.join(config, "hooks.json"),
+        Jason.encode!(%{"hub" => Hub.Setup.Antigravity.hook(@client, hook_listen)})
+      )
+    end
+
+    test "a hook that asks for listen while the server does not offer it fails", ctx do
+      antigravity!(ctx, false, true)
+      checks = Hub.Doctor.checks(opts(ctx))
+
+      assert %{status: :ok} = by_id(checks, "antigravity.mcp")
+      assert %{status: :ok, found: found} = by_id(checks, "antigravity.hook")
+      assert found =~ "with --listen"
+      assert %{status: :fail, fix: fix} = by_id(checks, "antigravity.listen")
+      assert fix =~ "--antigravity --listen"
+    end
+
+    test "both with --listen, as recorded: ok; not recorded: named", ctx do
+      antigravity!(ctx, true, true)
+
+      assert %{status: :warn, found: found} =
+               by_id(Hub.Doctor.checks(opts(ctx)), "antigravity.listen")
+
+      assert found =~ "setup recorded listening off"
+
+      write!(
+        Path.join(ctx.data, "hub-setup.json"),
+        ~s({"mode":"link","antigravity_listen":true}\n)
+      )
+
+      assert %{status: :ok} = by_id(Hub.Doctor.checks(opts(ctx)), "antigravity.listen")
+    end
+
+    # a connection present as `name` for agy process `process`, its server offering `listen`
+    # or not, held by a process of its own until the test ends
+    defp agy_online!(name, process, offers_listen) do
+      {:ok, _} = Hub.register(%{name: name, kind: "session", harness: "antigravity"})
+      test = self()
+
+      pid =
+        spawn(fn ->
+          Hub.Presence.register(name, false, [], %{key: process}, %{
+            holder: true,
+            offers_listen: offers_listen
+          })
+
+          send(test, :registered)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive :registered
+      on_exit(fn -> Process.exit(pid, :kill) end)
+    end
+
+    test "open agy sessions whose server does not offer listen, while the hook asks: named",
+         ctx do
+      antigravity!(ctx, true, true)
+      agy_online!("agy-old", "4100001@Mon Jan  1 00:00:00 2001", false)
+      agy_online!("agy-new", "4100002@Mon Jan  1 00:00:00 2001", true)
+      checks = Hub.Doctor.checks(opts(ctx, %{socket: Hub.Socket.socket_path()}))
+
+      assert %{status: :warn, found: found, fix: "restart that agy session"} =
+               by_id(checks, "antigravity.sessions")
+
+      assert found =~ ~r/does not offer \(started before listening was set up\): agy-old\z/
+
+      assert %{found: "2 name(s) online, 2 agy session(s), 1 of them offering `listen`"} =
+               by_id(checks, "sessions.antigravity")
+
+      # the server entry without --listen: a restart alone gives the same server again
+      antigravity!(ctx, false, true)
+      checks = Hub.Doctor.checks(opts(ctx, %{socket: Hub.Socket.socket_path()}))
+      assert %{status: :fail} = by_id(checks, "antigravity.listen")
+      assert %{status: :warn, fix: fix} = by_id(checks, "antigravity.sessions")
+
+      assert fix ==
+               "first give the server entry `listen` (the fix of antigravity.listen), then restart that agy session"
+
+      # the hub's answer itself: names and counts, nothing else
+      assert {:ok, %{"type" => "online_list", "names" => rows}} =
+               Hub.Doctor.query(Hub.Socket.socket_path(), 1000, "online")
+
+      for row <- rows,
+          do:
+            assert(
+              Map.keys(row) -- ~w(name harness sessions listening agy agy_listen shared clients) ==
+                []
+            )
+
+      assert %{"agy" => 1, "agy_listen" => 0} = Enum.find(rows, &(&1["name"] == "agy-old"))
+
+      # the hook does not ask for listen: nothing to restart for
+      antigravity!(ctx, false, false)
+      checks = Hub.Doctor.checks(opts(ctx, %{socket: Hub.Socket.socket_path()}))
+      refute Enum.any?(checks, &(&1.id == "antigravity.sessions"))
+    end
+
+    test "a name held by Codex's shared background server: said, with what --no-daemon gives",
+         ctx do
+      {:ok, _} = Hub.register(%{name: "plain-codex", kind: "session", harness: "codex"})
+      test = self()
+
+      pid =
+        spawn(fn ->
+          Hub.Presence.register("plain-codex", false, [], %{}, %{shared: true})
+          send(test, :registered)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive :registered
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      checks = Hub.Doctor.checks(opts(ctx, %{socket: Hub.Socket.socket_path()}))
+
+      assert %{found: "1 name(s) online, 0 session(s), 0 listening"} =
+               by_id(checks, "sessions.codex")
+
+      assert %{status: :ok, found: found, fix: fix} = by_id(checks, "sessions.codex.shared")
+
+      assert found =~
+               "1 of these name(s) belong to a plain `codex` under its shared background server"
+
+      assert found =~ "with no push"
+      assert fix =~ "codex --no-daemon"
+
+      assert {:ok, %{"names" => rows}} =
+               Hub.Doctor.query(Hub.Socket.socket_path(), 1000, "online")
+
+      assert %{"shared" => 1, "sessions" => 0} = Enum.find(rows, &(&1["name"] == "plain-codex"))
+    end
+
+    test "--listen without the call limit off and the background setting: named", ctx do
+      antigravity!(ctx, true, true)
+      config = Hub.Setup.Antigravity.config_dir(ctx.home)
+
+      write!(
+        Path.join(config, "mcp_config.json"),
+        Jason.encode!(%{
+          "mcpServers" => %{
+            "hub" => %{
+              "command" => @client,
+              "args" => ["mcp", "--harness", "antigravity", "--listen"]
+            }
+          }
+        })
+      )
+
+      checks = Hub.Doctor.checks(opts(ctx))
+      assert %{status: :warn} = by_id(checks, "antigravity.mcp")
+      assert %{status: :warn, found: found} = by_id(checks, "antigravity.listen")
+      assert found =~ "timeoutSeconds -1"
+    end
+  end
+
+  describe "Amp's MCP entry (amp.mcp)" do
+    defp amp_settings!(ctx, json),
+      do: write!(Path.join(ctx.home, ".config/amp/settings.json"), json)
+
+    defp amp_mcp(ctx), do: by_id(Hub.Doctor.checks(opts(ctx, %{amp: "~/.config/amp"})), "amp.mcp")
+
+    test "none: the `amp mcp add` line setup prints; this client's: ok", ctx do
+      File.mkdir_p!(Path.join(ctx.home, ".config/amp"))
+      assert %{status: :warn, found: found, fix: fix} = amp_mcp(ctx)
+      assert found =~ "no MCP server named hub"
+      assert fix == Hub.Setup.Amp.add_line(@client)
+
+      amp_settings!(
+        ctx,
+        ~s({"amp.mcpServers":{"hub":{"command":"#{@client}","args":["mcp","--harness","amp"]}}})
+      )
+
+      assert %{status: :ok, fix: nil} = amp_mcp(ctx)
+    end
+
+    test "another install's client, a server setup did not print, a file it cannot read", ctx do
+      amp_settings!(
+        ctx,
+        ~s({"amp.mcpServers":{"hub":{"command":"/old/bin/hub","args":["mcp","--harness","amp"]}}})
+      )
+
+      assert %{status: :warn, found: found, fix: fix} = amp_mcp(ctx)
+      assert found =~ "runs /old/bin/hub, not #{@client}"
+      assert fix == "amp mcp remove hub, then " <> Hub.Setup.Amp.add_line(@client)
+
+      amp_settings!(
+        ctx,
+        ~s({"amp.mcpServers":{"hub":{"command":"npx","args":["x"],"env":{"TOKEN":"SECRET-VALUE"}}}})
+      )
+
+      assert %{status: :warn, found: found, fix: fix} = amp_mcp(ctx)
+      assert found =~ "a server named hub that setup did not print (npx)"
+      refute found =~ "SECRET-VALUE"
+      assert fix =~ "amp mcp remove hub"
+
+      # a token inside the command line itself, or in its arguments: only the first word shows
+      amp_settings!(
+        ctx,
+        ~s({"amp.mcpServers":{"hub":{"command":"env TOKEN=SECRET-IN-COMMAND /x/hub","args":["--key","SECRET-IN-ARGS"]}}})
+      )
+
+      assert %{status: :warn, found: found} = amp_mcp(ctx)
+      assert found =~ "a server named hub that setup did not print (env …)"
+      refute found =~ "SECRET"
+
+      # split before anything is cleaned: a tab or a control character ends the first word too;
+      # a first word that sets a variable is not shown at all
+      for {command, shown} <- [
+            {"env\tTOKEN=SECRET /x/hub", "env …"},
+            {"env\u0001TOKEN=SECRET /x/hub", "env …"},
+            {"API_KEY=SECRET /x/hub", "…"},
+            {"  ", "(empty)"}
+          ] do
+        amp_settings!(
+          ctx,
+          JSON.encode!(%{"amp.mcpServers" => %{"hub" => %{"command" => command}}})
+        )
+
+        assert %{found: found} = amp_mcp(ctx)
+        assert found =~ "did not print (#{shown})"
+        refute found =~ "SECRET"
+      end
+
+      amp_settings!(ctx, "{not json")
+      assert %{status: :warn, found: found, fix: nil} = amp_mcp(ctx)
+      assert found =~ "cannot be read"
+    end
+
+    test "no Amp: no amp.mcp line", ctx do
+      refute Enum.any?(Hub.Doctor.checks(opts(ctx)), &(&1.id == "amp.mcp"))
+    end
+  end
+
+  describe "sessions: the first message, and clients older than the install" do
+    # a connection of `name` held by a process of its own, as the hub registers an attach
+    defp present!(name, harness, view, number \\ %{}) do
+      # once per name: a second connection of the same name finds it
+      _ = Hub.register(%{name: name, kind: "session", harness: harness})
+      test = self()
+
+      pid =
+        spawn(fn ->
+          Hub.Presence.register(name, false, [], number, view)
+          send(test, :registered)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive :registered
+      on_exit(fn -> Process.exit(pid, :kill) end)
+    end
+
+    defp online(ctx), do: Hub.Doctor.checks(opts(ctx, %{socket: Hub.Socket.socket_path()}))
+
+    test "a `codex --no-daemon` before its first message: no session yet, and what to do", ctx do
+      present!("fresh-codex", "codex", %{role: "mcp", client: "agent-hub 2 (commit abc)"})
+
+      assert %{status: :ok, found: found, fix: fix} = by_id(online(ctx), "sessions.codex")
+
+      assert found =~
+               "1 name(s) online, 0 session(s), 0 listening; 1 of these name(s) have no session yet (fresh-codex)"
+
+      assert found =~ "gets push only from then on"
+      assert fix =~ "type one message in that Codex session"
+    end
+
+    test "names whose MCP servers or listeners run an older client: by harness, with what brings each to the new one",
+         ctx do
+      mine = "agent-hub 2 (commit abc)"
+      present!("alpha", "claude", %{role: "mcp", client: "agent-hub 1 (commit old)"})
+      present!("alpha", "claude", %{role: "listener", client: mine})
+      present!("beta", "amp", %{role: "listener", client: "agent-hub 1 (commit old)"})
+      present!("gamma", "codex", %{role: "mcp", client: mine})
+
+      checks = online(ctx)
+      assert %{status: :warn, found: found, fix: fix} = by_id(checks, "sessions.clients")
+
+      assert found ==
+               "2 name(s) run a hub client other than this install's (#{mine}): " <>
+                 "amp: beta (listener); claude: alpha (MCP server)"
+
+      refute found =~ "agent-hub 1"
+      assert fix =~ "Amp: restart Amp"
+      assert fix =~ "Claude Code: a listener takes the new client at its next delivery"
+      refute fix =~ "Codex"
+    end
+
+    test "every client this install's: no line", ctx do
+      present!("gamma", "codex", %{role: "mcp", client: "agent-hub 2 (commit abc)"})
+      refute Enum.any?(online(ctx), &(&1.id == "sessions.clients"))
+    end
+
+    test "an attach's role and build reach the `online` answer; one not in the build's form does not",
+         ctx do
+      _a = Hub.Test.Helpers.attach("delta", role: "listener", client: "agent-hub 2 (commit abc)")
+      _b = Hub.Test.Helpers.attach("delta", role: "boss", client: "cli\n2")
+
+      assert {:ok, %{"names" => rows}} =
+               Hub.Doctor.query(Hub.Socket.socket_path(), 1000, "online")
+
+      %{"clients" => clients} = Enum.find(rows, &(&1["name"] == "delta"))
+
+      assert Enum.sort_by(clients, &inspect/1) ==
+               Enum.sort_by(
+                 [
+                   %{"role" => "listener", "client" => "agent-hub 2 (commit abc)"},
+                   %{"role" => nil, "client" => nil}
+                 ],
+                 &inspect/1
+               )
+
+      _ = ctx
+    end
+  end
+
+  describe "the caller's name (from `hub doctor`)" do
+    defp caller(ctx, json), do: Hub.Doctor.checks(opts(ctx, %{caller_name: json}))
+
+    test "the client's line, as it sent it", ctx do
+      json =
+        ~s|{"id":"caller.name","status":"warn","found":"HUB_NAME (x) is not used here","fix":"give the command --as NAME"}|
+
+      assert %{
+               status: :warn,
+               found: "HUB_NAME (x) is not used here",
+               fix: "give the command --as NAME"
+             } =
+               by_id(caller(ctx, json), "caller.name")
+    end
+
+    test "none, or not in the client's form: no line", ctx do
+      for json <- [
+            nil,
+            "not json",
+            ~s({"id":"other","status":"ok","found":"x"}),
+            ~s({"id":"caller.name","status":"fail","found":"x"}),
+            ~s({"id":"caller.name","status":"ok","found":"two\nlines"}),
+            ~s({"id":"caller.name","status":"ok","found":"x","fix":7})
+          ] do
+        refute Enum.any?(caller(ctx, json), &(&1.id == "caller.name")), inspect(json)
+      end
+    end
+  end
+
+  describe "the data folder" do
+    test "nothing to clear away: no line (the database, the hub's own copies, the log)", ctx do
+      for name <- ~w(hub.db hub.db-wal hub.db.0.1.0-pre.36-abcdef0.bak hub.setup),
+          do: write!(Path.join(ctx.data, name), String.duplicate("x", 500_000))
+
+      write!(Path.join(ctx.data, "logs/hub.log"), "a line\n")
+      assert data_lines(Hub.Doctor.checks(opts(ctx))) == []
+    end
+
+    test "a crash dump: its size and date, that it may hold calls' text, and the rm line", ctx do
+      data = Path.join(ctx.home, "Library/Application Support/agent-hub")
+      dump = Path.join(data, "erl_crash.dump")
+      write!(dump, String.duplicate("x", 250_000))
+      checks = Hub.Doctor.checks(opts(ctx, %{data_dir: data}))
+
+      assert by_id(checks, "data.crash_dump") == %{
+               id: "data.crash_dump",
+               status: :warn,
+               found:
+                 "~/Library/Application Support/agent-hub/erl_crash.dump: a crash dump of an earlier hub, " <>
+                   "0.3 MB, from #{date(stamp(dump))}; it may hold calls' text",
+               fix:
+                 "keep it for a bug report if you want one, then remove it: " <>
+                   "rm ~/'Library/Application Support/agent-hub/erl_crash.dump'"
+             }
+
+      # a warning, not a failure
+      refute Enum.any?(data_lines(checks), &(&1.status == :fail))
+    end
+
+    test "a dump outside the home is named by its whole path; a small one is under 0.1 MB", ctx do
+      write!(Path.join(ctx.data, "erl_crash.dump"), "x")
+      check = by_id(Hub.Doctor.checks(opts(ctx)), "data.crash_dump")
+
+      assert check.found =~
+               ~r/erl_crash\.dump: a crash dump of an earlier hub, under 0\.1 MB, from /
+
+      assert check.fix =~ ~r/then remove it: rm '?#{Regex.escape(ctx.data)}\/erl_crash\.dump'?$/
+    end
+
+    test "a folder or a link with the dump's name is not a dump: no line", ctx do
+      File.mkdir_p!(Path.join(ctx.data, "erl_crash.dump"))
+      assert data_lines(Hub.Doctor.checks(opts(ctx))) == []
+
+      File.rmdir!(Path.join(ctx.data, "erl_crash.dump"))
+      write!(Path.join(ctx.tmp_dir, "elsewhere"), "x")
+      File.ln_s!(Path.join(ctx.tmp_dir, "elsewhere"), Path.join(ctx.data, "erl_crash.dump"))
+      assert data_lines(Hub.Doctor.checks(opts(ctx))) == []
+    end
+
+    test "copies made by hand: how many, their size, the four oldest names", ctx do
+      # dated in order, pre.9 the oldest: shown by date, not by name
+      for {v, i} <- Enum.with_index(~w(pre.9 pre.10 pre.11 pre.12 pre.13 pre.14)) do
+        path = Path.join(ctx.data, "hub.db.before-0.1.0-#{v}")
+        write!(path, String.duplicate("x", 600_000))
+        File.touch!(path, 1_765_000_000 + i * 86_400)
+      end
+
+      # not copies of a regular file: a folder and a link with the name
+      File.mkdir_p!(Path.join(ctx.data, "hub.db.before-dir"))
+      File.ln_s!("hub.db", Path.join(ctx.data, "hub.db.before-link"))
+
+      assert by_id(Hub.Doctor.checks(opts(ctx)), "data.copies") == %{
+               id: "data.copies",
+               status: :warn,
+               found:
+                 "6 database copies made by hand in #{ctx.data} take 3.6 MB: " <>
+                   "hub.db.before-0.1.0-pre.9, hub.db.before-0.1.0-pre.10, " <>
+                   "hub.db.before-0.1.0-pre.11, hub.db.before-0.1.0-pre.12 and 2 more",
+               fix: "remove the ones you no longer need"
+             }
+    end
+
+    test "one copy: said as one", ctx do
+      write!(Path.join(ctx.data, "hub.db.before-0.1.0-pre.36"), "x")
+
+      assert by_id(Hub.Doctor.checks(opts(ctx)), "data.copies").found ==
+               "1 database copy made by hand in #{ctx.data} takes under 0.1 MB: hub.db.before-0.1.0-pre.36"
+    end
+
+    test "a data folder that is not there: no line", ctx do
+      assert data_lines(Hub.Doctor.checks(opts(ctx, %{data_dir: Path.join(ctx.tmp_dir, "none")}))) ==
+               []
+    end
+  end
+
+  describe "the caller" do
+    test "a folder in `hub listen off`'s list covers the current folder", ctx do
+      file = Path.join([ctx.data, "hub", "listen-off", "folders"])
+      {real, 0} = System.cmd("pwd", ["-P"], cd: ctx.home)
+      write!(file, real)
+      File.chmod!(file, 0o600)
+
+      assert %{status: :warn, fix: fix} = by_id(Hub.Doctor.checks(opts(ctx)), "caller.listen")
+
+      assert fix ==
+               "/prefix/bin/hub listen on #{String.trim(real)} (it and every folder below it)"
+    end
+
+    test "a list others can write is not read: the hook listens nowhere", ctx do
+      file = Path.join([ctx.data, "hub", "listen-off", "folders"])
+      write!(file, "/elsewhere\n")
+      File.chmod!(file, 0o622)
+
+      assert %{status: :fail, found: found} = by_id(Hub.Doctor.checks(opts(ctx)), "caller.listen")
+      assert found =~ "writable by group or others"
+    end
+
+    test "the folder is matched by its real path too (the list holds real paths)", ctx do
+      file = Path.join([ctx.data, "hub", "listen-off", "folders"])
+      # as `hub listen off` writes it: the real path (/tmp is a link on macOS)
+      {real, 0} = System.cmd("pwd", ["-P"], cd: ctx.work)
+      write!(file, real)
+      File.chmod!(file, 0o600)
+      link = Path.join(ctx.tmp_dir, "via-link")
+      File.ln_s!(ctx.work, link)
+
+      assert %{status: :warn} = by_id(Hub.Doctor.checks(opts(ctx, %{dir: link})), "caller.listen")
+    end
+
+    test "HUB_LISTEN=off here is named, without printing the environment", ctx do
+      checks = Hub.Doctor.checks(opts(ctx, %{hub_listen: "off"}))
+      assert %{status: :warn} = by_id(checks, "caller.listen_env")
+      assert %{status: :ok} = by_id(checks, "caller.listen")
+    end
+  end
+
+  describe "it changes nothing" do
+    # every path under `root` with its type, size, mode and times
+    defp listing(root) do
+      for path <- [root | Path.wildcard(Path.join(root, "**"), match_dot: true)] do
+        {:ok, s} = File.lstat(path, time: :posix)
+        {path, s.type, s.size, s.mode, s.mtime, s.ctime}
+      end
+      |> Enum.sort()
+    end
+
+    test "the throwaway home and data folder are the same after a run", ctx do
+      # something of every harness in place, some of it wrong
+      File.mkdir_p!(Path.join(ctx.home, ".claude/skills"))
+
+      File.ln_s!(
+        Path.join(ctx.tmp_dir, "gone/skills/hub"),
+        Path.join(ctx.home, ".claude/skills/hub")
+      )
+
+      {:ok, text, _} = Hub.Setup.Hooks.add(nil, @client)
+      write!(Path.join(ctx.home, ".claude/settings.json"), text)
+      write!(Path.join(ctx.home, ".codex/config.toml"), "")
+      File.mkdir_p!(Path.join(ctx.home, ".config/amp"))
+      File.mkdir_p!(Hub.Setup.Antigravity.config_dir(ctx.home))
+      write!(Path.join(ctx.data, "hub-setup.json"), ~s({"mode":"link"}\n))
+
+      before = listing(ctx.tmp_dir)
+      checks = Hub.Doctor.checks(opts(ctx, %{amp: "~/.config/amp"}))
+      assert length(checks) > 10
+      assert listing(ctx.tmp_dir) == before
+    end
+
+    test "against the running hub: an answer, and its tables and presence unchanged", ctx do
+      tables = fn ->
+        %{rows: names} =
+          Hub.Repo.query!(
+            "select name from sqlite_master where type = 'table' and name like 'hub%' order by name"
+          )
+
+        for [name] <- names, do: {name, Hub.Repo.query!(~s(select * from "#{name}")).rows}
+      end
+
+      # every entry of the hub's presence registry: names, waits, listens
+      presence = fn ->
+        Registry.select(Hub.Presence, [{{:"$1", :"$2", :"$3"}, [], [{{:"$1", :"$2", :"$3"}}]}])
+        |> Enum.sort()
+      end
+
+      before = {tables.(), presence.()}
+      checks = Hub.Doctor.checks(opts(ctx, %{socket: Hub.Socket.socket_path()}))
+
+      assert %{status: :ok} = by_id(checks, "hub.answers")
+      assert %{status: s, fix: fix} = by_id(checks, "hub.build")
+      assert s in [:ok, :warn]
+      if s == :warn, do: assert(fix =~ ~r/\Aafter an upgrade the hub restarts itself/)
+      assert %{status: :ok} = by_id(checks, "hub.wake_cap")
+      assert %{status: :ok} = by_id(checks, "hub.reclaims")
+      # the question `online` was answered too
+      assert Enum.any?(checks, &(&1.id =~ ~r/\Asessions/ and &1.status == :ok))
+      assert {tables.(), presence.()} == before
+    end
+  end
+
+  describe "Codex's trust of the hub's hooks" do
+    defp codex_hooks!(ctx, before \\ []) do
+      {:ok, text, _} = Hub.Setup.Hooks.add(nil, Hub.Setup.Hooks.command(@client, :codex), :codex)
+      json = Jason.decode!(text)
+
+      json =
+        update_in(json, ["hooks", "SessionStart"], &(before ++ &1))
+
+      path = Path.join(ctx.home, ".codex/hooks.json")
+      write!(path, Jason.encode!(json))
+      {path, json}
+    end
+
+    defp trusted(path, json, event, gi, extra \\ "") do
+      hook = json |> get_in(["hooks", event]) |> Enum.at(gi)
+      hash = Hub.Setup.CodexTrust.hash(event, hook, hd(hook["hooks"]))
+      label = event |> String.replace(~r/(?<!^)([A-Z])/, "_\\1") |> String.downcase()
+
+      "[hooks.state.#{Jason.encode!("#{path}:#{label}:#{gi}:0")}]\ntrusted_hash = #{Jason.encode!(hash)}\n" <>
+        extra
+    end
+
+    test "both trusted: ok; one not: named, with /hooks and t", ctx do
+      {path, json} = codex_hooks!(ctx)
+      config = Path.join(ctx.home, ".codex/config.toml")
+
+      write!(
+        config,
+        trusted(path, json, "SessionStart", 0) <> trusted(path, json, "UserPromptSubmit", 0)
+      )
+
+      assert %{status: :ok, found: found} = by_id(Hub.Doctor.checks(opts(ctx)), "codex.trust")
+      assert found =~ "Codex trusts the hub's hooks (SessionStart, UserPromptSubmit)"
+
+      write!(config, trusted(path, json, "SessionStart", 0))
+
+      assert %{status: :warn, found: found, fix: fix} =
+               by_id(Hub.Doctor.checks(opts(ctx)), "codex.trust")
+
+      assert found =~ "hub hooks not trusted: UserPromptSubmit; Codex skips them without a word"
+      assert fix =~ "in Codex: /hooks, then t"
+    end
+
+    test "a hook put before ours moves its place: trusted no more; turned off: named", ctx do
+      other = %{"hooks" => [%{"type" => "command", "command" => "echo hi"}]}
+      {path, json} = codex_hooks!(ctx)
+      config = Path.join(ctx.home, ".codex/config.toml")
+      trust = trusted(path, json, "SessionStart", 0) <> trusted(path, json, "UserPromptSubmit", 0)
+      {_path, _} = codex_hooks!(ctx, [other])
+      write!(config, trust)
+
+      assert %{status: :warn, found: found} = by_id(Hub.Doctor.checks(opts(ctx)), "codex.trust")
+      assert found =~ "not trusted: SessionStart"
+
+      {path, json} = codex_hooks!(ctx)
+
+      write!(
+        config,
+        trusted(path, json, "SessionStart", 0, "enabled = false\n") <>
+          trusted(path, json, "UserPromptSubmit", 0)
+      )
+
+      assert %{status: :warn, found: found, fix: fix} =
+               by_id(Hub.Doctor.checks(opts(ctx)), "codex.trust")
+
+      assert found =~ "turned off in Codex: SessionStart"
+      assert fix =~ "space"
+    end
+
+    test "a record it cannot read: cannot tell, and the fix says what to do", ctx do
+      codex_hooks!(ctx)
+      write!(Path.join(ctx.home, ".codex/config.toml"), "[hooks.state\n")
+
+      assert %{status: :skipped, found: found, fix: fix} =
+               by_id(Hub.Doctor.checks(opts(ctx)), "codex.trust")
+
+      assert found =~ "cannot tell whether Codex trusts the hub's hooks"
+      assert fix =~ "if they do nothing: in Codex: /hooks, then t"
+    end
+  end
+
+  test "the text and the JSON", ctx do
+    checks = Hub.Doctor.checks(opts(ctx))
+    text = Hub.Doctor.text(checks)
+
+    assert text =~ ~r/^fail     hub\.socket +.+$/m
+    assert text =~ ~r/^ +fix: start the hub: `hubd start`$/m
+    assert text =~ ~r/\d+ ok, \d+ warn, \d+ fail, \d+ skipped\z/
+
+    assert %{"ok" => false, "checks" => list} = Jason.decode!(Hub.Doctor.json(checks))
+    assert %{"id" => "hub.socket", "status" => "fail", "found" => _, "fix" => _} = hd(list)
+    assert length(list) == length(checks)
+
+    no_fail = Enum.reject(checks, &(&1.status == :fail))
+    assert %{"ok" => true} = Jason.decode!(Hub.Doctor.json(no_fail))
+  end
+
+  describe "the command's arguments" do
+    test "a usage error exits 2, under mix and from a release; --dir must be a folder", ctx do
+      for argv <- [["--bogus"], ["extra"], ["--dir", Path.join(ctx.tmp_dir, "none")]] do
+        error = assert_raise Mix.Error, fn -> Mix.Tasks.Hub.Doctor.flags!(argv) end
+        # Mix.raise/2 keeps `exit_status` here
+        assert error.mix == 2
+        assert error.message =~ "usage: mix hub.doctor [--dir DIR] [--json]"
+      end
+
+      assert %{dir: dir, json: true} = Mix.Tasks.Hub.Doctor.flags!(["--dir", ctx.work, "--json"])
+      assert dir == ctx.work
+
+      Application.put_env(:hub, :cli_via, :release)
+      on_exit(fn -> Application.delete_env(:hub, :cli_via) end)
+
+      err =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          assert Hub.ReleaseCLI.main(["hub.doctor", "--bogus"]) == 2
+        end)
+
+      assert err =~ "usage: hubctl hub.doctor [--dir DIR] [--json]"
+    end
+  end
+end

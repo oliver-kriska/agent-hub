@@ -1,0 +1,30 @@
+# gitleaks configuration for this repository (script/secrets-scan.sh).
+#
+# The default rules, one rule of this project's own, and allowlists for false positives only.
+# A real finding is never allowlisted and never printed (the scan runs with --redact): it is
+# taken out of the tree, rotated where it was ever live, and a person decides what else to do.
+# Each allowlist names its file and the shape of the line, with a one-line reason.
+
+title = "hub"
+
+[extend]
+useDefault = true
+
+# A hub name's secret (Hub.Tools new_secret/0) and a launch token (one-launch token of the
+# sessions the old project started): 32 random bytes, base64url without padding, 43 characters. No
+# default rule knows the shape. A literal one in the tree is a fixture at best.
+[[rules]]
+id = "hub-name-secret"
+description = "A 43-character base64url value: the shape of a hub name's secret or a launch token"
+regex = '''(?:^|[^A-Za-z0-9_\-/+.])([A-Za-z0-9_-]{43})(?:[^A-Za-z0-9_\-/+=.]|$)'''
+secretGroup = 1
+entropy = 4.5
+
+# test/hub/setup/antigravity_test.exs: a hooks.json fixture whose command carries a fake
+# Authorization header, to check that a refusal message never prints a hook's command
+[[allowlists]]
+description = "fixture: a fake curl Authorization header in a hooks.json the setup must not echo"
+condition = "AND"
+paths = ['''(^|/)test/hub/setup/antigravity_test\.exs$''']
+regexTarget = "line"
+regexes = ['''~s\(\{"hub": \{"Stop": \[\{"command": "curl -H 'Authorization: ''']

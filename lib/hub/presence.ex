@@ -1,0 +1,675 @@
+defmodule Hub.Presence do
+  @moduledoc """
+  Live socket connections of attached endpoints, by name (several per name are fine: an MCP
+  session plus a CLI call). `offer/2` hands an event to them; a connection takes it if it
+  pushes events to its agent, or if one of its tool calls is waiting for it.
+  """
+
+  def child_spec(_), do: Registry.child_spec(keys: :duplicate, name: __MODULE__)
+
+  @doc """
+  The calling connection is present as `name`. A push connection takes pushed events of the
+  `kinds` it declared (`Hub.Tools.push_kinds/1`); the others only what their waits ask for.
+  `number`: its agent process's key and the session number it stated (`Hub.Numbers`).
+  `seen`: the folder, description and block its attach sent (`Hub.Tools.attach_view/1`), for
+  `sessions/1`.
+  """
+  def register(name, push?, kinds, number \\ %{}, seen \\ %{}) do
+    Registry.register(__MODULE__, name, %{
+      push: push?,
+      kinds: if(push?, do: kinds, else: []),
+      number_key: number[:key],
+      number: number[:number],
+      folder: seen[:folder],
+      block: seen[:block],
+      description: seen[:description],
+      holder: seen[:holder] == true,
+      # an MCP server under Codex's shared app server, as its attach said (`shared/1`)
+      shared: seen[:shared] == true,
+      # an Antigravity MCP server started with `--listen`, which lists the tool `listen`
+      offers_listen: seen[:offers_listen] == true,
+      # "mcp" or "listener", and the client build that runs it, as its attach said (`clients/1`)
+      role: seen[:role],
+      client: seen[:client],
+      # the harness its attach named (`Hub.Conn`), for `codex_push_only?/2`
+      harness: seen[:harness],
+      # attach order, for the newest connection's description (`described/1`)
+      at: System.unique_integer([:monotonic, :positive])
+    })
+  end
+
+  @doc """
+  Whether what `name` hears of `kind` comes only by Codex push connections (`CodexPush`,
+  harness "codex"): one takes it, every one that does is Codex, and no wait is open. Such a
+  connection gets no quiet line along (each event it takes is a turn of its own), so a quiet
+  line to that name is seen at its next `inbox` read alone.
+  """
+  def codex_push_only?(name, kind) do
+    pushers = for {_pid, v} <- lookup(name), pushes?(v, kind), do: v[:harness]
+
+    pushers != [] and Enum.all?(pushers, &(&1 == "codex")) and
+      lookup({:waiting, name}) == []
+  end
+
+  @doc """
+  The connections of `name`, each `%{"role", "client"}`: what its attach said it is ("mcp",
+  "listener", or nil for a CLI command) and the client build it sent. For `hub.doctor`, which
+  compares the builds with the install's.
+  """
+  def clients(name) do
+    for {_pid, v} <- lookup(name), do: %{"role" => v[:role], "client" => v[:client]}
+  end
+
+  @doc """
+  The sessions present as `name` now: one per session number its connections count as
+  (`Hub.Numbers.of/1`), each `%{number, key, listening, folder, description, block}`, and how many
+  connections count as none (`unnumbered`: a person's shell, an MCP server on its start-up
+  number, an older client; such a connection is reached by the name and can take an unbound
+  request beside the sessions), with the description one of those sent (`unnumbered_description`:
+  a listening one's first, then the newest that sent one).
+  A holder (an Antigravity MCP server's own connection, which takes nothing) is neither.
+  A child session (a subagent's conversation, `Hub.Numbers.child?/1`) is left out unless
+  `children: true`: it takes only what is bound to it and works for its parent, so `agents`
+  does not list it; a call can still be bound to it (`--session`).
+
+  `listening` is `listening/1` for that number's connections alone: "push" when one takes
+  pushed requests, "waiting" when one has a wait open, else "none". `key` is its agent
+  process's (`PID@START`, with `#THREAD` for an Amp thread); `folder` and `description` are
+  what its connections' attaches sent, a listening connection's first; `block` the Rex pane's
+  block the newest connection that sent one sent (a resumed session's new pane). In memory only.
+  """
+  def sessions(name, opts \\ []) do
+    children? = opts[:children] == true
+
+    waits = MapSet.new(lookup({:waiting, name}), &elem(&1, 0))
+
+    {numbered, rest} =
+      lookup(name)
+      |> Enum.reject(fn {_pid, v} -> v[:holder] end)
+      |> Enum.map(fn {pid, v} -> {Hub.Numbers.of(v), how(pid, v, waits), v} end)
+      |> Enum.reject(fn {number, _, _} ->
+        not children? and is_binary(number) and Hub.Numbers.child?(number)
+      end)
+      |> Enum.split_with(fn {number, _, _} -> is_binary(number) end)
+
+    sessions =
+      numbered
+      |> Enum.group_by(&elem(&1, 0))
+      |> Enum.map(fn {number, conns} -> session(number, conns) end)
+
+    %{sessions: sessions, unnumbered: length(rest), unnumbered_description: described(rest)}
+  end
+
+  defp how(pid, v, waits) do
+    cond do
+      pushes?(v, "request") -> "push"
+      MapSet.member?(waits, pid) -> "waiting"
+      true -> "none"
+    end
+  end
+
+  @rank %{"push" => 0, "waiting" => 1, "none" => 2}
+
+  defp session(number, conns) do
+    [{_, listening, _} | _] = conns = Enum.sort_by(conns, fn {_, how, _} -> @rank[how] end)
+    values = Enum.map(conns, &elem(&1, 2))
+
+    %{
+      number: number,
+      listening: listening,
+      key: Enum.find_value(values, & &1[:number_key]),
+      folder: Enum.find_value(values, & &1[:folder]),
+      description: described(conns),
+      block: values |> Enum.sort_by(&(-(&1[:at] || 0))) |> Enum.find_value(& &1[:block])
+    }
+  end
+
+  # what these connections' attaches sent: a listening connection's first, then the newest
+  # connection that sent one (one that sent none is passed by)
+  defp described(conns) do
+    conns
+    |> Enum.sort_by(fn {_, how, v} -> {@rank[how], -(v[:at] || 0)} end)
+    |> Enum.find_value(fn {_, _, v} -> v[:description] end)
+  end
+
+  def online?(name), do: lookup(name) != []
+
+  @doc """
+  Whether another session of `name` than `number` (or a connection with no number) listens
+  for requests now: one that takes pushed requests or has a wait open, so the offer round that
+  goes on when the caller declines can hand it an unbound request. Not a holder or a child
+  session, which take none; not one that listens for nothing (an idle MCP server), which the
+  round hands nothing; not one of session `number`'s own: each connection of a session is
+  handed what the session is, so its batch showing it too is as usual.
+  """
+  def listener_beside?(name, number) do
+    waits = MapSet.new(lookup({:waiting, name}), &elem(&1, 0))
+
+    Enum.any?(lookup(name), fn {pid, v} ->
+      n = Hub.Numbers.of(v)
+
+      pid != self() and not v[:holder] and not (is_binary(n) and Hub.Numbers.child?(n)) and
+        not (is_binary(number) and n == number) and how(pid, v, waits) != "none"
+    end)
+  end
+
+  @doc """
+  How a request to `name` reaches it now: "push" (a connection that takes pushed requests: a
+  Claude Code channel, the Amp plugin's inbox), "waiting" (a `next` or `inbox --wait` is
+  waiting on a connection), or "none" (no connection, or only ones that hear nothing new:
+  an MCP server without push, a CLI command, an `ask` waiting for its own answer). Over the
+  connections a request not bound to a session is offered to (`reach/2`): a holder and a child
+  session take none, so they count for nothing here, as in what `ask` and `status` say.
+  """
+  def listening(name), do: reach(name, nil).listening
+
+  @doc """
+  `listening/1` for a call bound to session `number` (nil: not bound): over the connections
+  such a request is offered to (`reach/2`), "none" when none of them listens.
+  """
+  def listening_in(name, number), do: reach(name, number).listening
+
+  @doc """
+  How a request for session `number` (nil: not bound yet) reaches `name` now, over exactly the
+  connections `takers/4` offers it to: for a number, that number's and those with no number;
+  not bound, all but a child session's. A holder takes nothing. `%{listening, by, listeners,
+  numbers}`: the best of "push", "waiting", "none"; the numbers (nil: no number) of the
+  connections that listen that way, and of all that listen either way; and the numbers of all
+  those connections.
+  """
+  def reach(name, number) do
+    waits = MapSet.new(lookup({:waiting, name}), &elem(&1, 0))
+
+    conns =
+      lookup(name)
+      |> Enum.reject(fn {_pid, v} -> v[:holder] end)
+      |> Enum.map(fn {pid, v} -> {how(pid, v, waits), Hub.Numbers.of(v)} end)
+      |> Enum.filter(fn {_how, n} -> for?(number || :bind, n, nil) end)
+
+    listening = conns |> Enum.map(&elem(&1, 0)) |> Enum.min_by(&@rank[&1], fn -> "none" end)
+    by = for {how, n} <- conns, how == listening and how != "none", uniq: true, do: n
+
+    listeners = for {how, n} <- conns, how != "none", uniq: true, do: n
+
+    %{
+      listening: listening,
+      by: by,
+      listeners: listeners,
+      numbers: conns |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+    }
+  end
+
+  @doc """
+  The same for events of `kind`: "push" when a push connection of `name` takes that kind
+  (`hub say` asks for "line"), "waiting" when any connection of `name` waits. For "request",
+  `listening/1`, which is what `agents`, `ask` and `status` show.
+  """
+  def listening(name, "request"), do: listening(name)
+
+  def listening(name, kind) do
+    cond do
+      Enum.any?(lookup(name), fn {_, v} -> pushes?(v, kind) end) -> "push"
+      lookup({:waiting, name}) != [] -> "waiting"
+      true -> "none"
+    end
+  end
+
+  @doc "The calling connection waits for anything new for `name` (its `ref`)."
+  def waiting(name, ref), do: Registry.register(__MODULE__, {:waiting, name}, ref)
+
+  @doc "That wait ended."
+  def done_waiting(name, ref), do: Registry.unregister_match(__MODULE__, {:waiting, name}, ref)
+
+  # -- what a session's waits were (in memory, `Hub.Listened`) ---------------------------------
+  #
+  # By `{name, session number}` (nil: a connection that sends no number): when the first wait
+  # for new items (`inbox` with wait_seconds, `next`, a hook) began in that session, and when
+  # and why its last one ended. Kept for a day after its last change (`sweep_listened/1`); a hub
+  # restart forgets it, so a session in a turn then reads as one with no listener until its
+  # next wait.
+
+  @doc false
+  def create_listened_table do
+    if :ets.whereis(Hub.Listened) == :undefined do
+      :ets.new(Hub.Listened, [:named_table, :public, :set])
+      :ets.insert(Hub.Listened, {:started, DateTime.utc_now()})
+    end
+  end
+
+  @doc "Since when the hub knows of waits (its start; nil without the hub tree)."
+  def listened_since do
+    case guard(fn -> :ets.lookup(Hub.Listened, :started) end) do
+      [{:started, at}] -> at
+      _ -> nil
+    end
+  end
+
+  @doc "A wait for new items began on a connection of `name` in session `number`."
+  def wait_began(name, number) do
+    guard(fn ->
+      now = DateTime.utc_now()
+
+      case :ets.lookup(Hub.Listened, {name, number}) do
+        [{key, first, ended, why, _}] -> :ets.insert(Hub.Listened, {key, first, ended, why, now})
+        [] -> :ets.insert(Hub.Listened, {{name, number}, now, nil, nil, now})
+      end
+    end)
+  end
+
+  @doc """
+  That wait ended, and why: "delivered" (it took something new), "timeout" (its own timer),
+  "cancelled" (the client gave it up) or "closed" (the connection went).
+  """
+  def wait_ended(name, number, why) do
+    guard(fn ->
+      now = DateTime.utc_now()
+
+      case :ets.lookup(Hub.Listened, {name, number}) do
+        [{key, first, _, _, _}] -> :ets.insert(Hub.Listened, {key, first, now, why, now})
+        [] -> :ok
+      end
+    end)
+  end
+
+  @doc """
+  What is known of the waits of `name` in session `number` (nil if it had none since the hub
+  started): `%{since: first wait, ended_at: last end or nil, ended: why or nil}`.
+  """
+  def listened(name, number) do
+    case guard(fn -> :ets.lookup(Hub.Listened, {name, number}) end) do
+      [{_, first, ended, why, _}] -> %{since: first, ended_at: ended, ended: why}
+      _ -> nil
+    end
+  end
+
+  @doc "What is known of the waits of each of `name`'s sessions: `[{number, listened}]`."
+  def listened_all(name) do
+    case guard(fn -> :ets.match_object(Hub.Listened, {{name, :_}, :_, :_, :_, :_}) end) do
+      rows when is_list(rows) ->
+        for {{_, number}, first, ended, why, _} <- rows,
+            do: {number, %{since: first, ended_at: ended, ended: why}}
+
+      _ ->
+        []
+    end
+  end
+
+  @doc "Forgets what changed last more than `max_age_s` ago."
+  def sweep_listened(max_age_s) do
+    cut = DateTime.add(DateTime.utc_now(), -max_age_s, :second)
+
+    # only the row as read: one a wait changed meanwhile stays
+    guard(fn ->
+      for {_, _, _, _, at} = row <- :ets.tab2list(Hub.Listened),
+          DateTime.compare(at, cut) == :lt,
+          do: :ets.delete_object(Hub.Listened, row)
+    end)
+
+    :ok
+  end
+
+  # without the hub tree (a mix task) there is no table
+  defp guard(fun) do
+    fun.()
+  rescue
+    ArgumentError -> nil
+  end
+
+  @doc """
+  The calling connection holds a `listen` of Antigravity conversation `number`: `{seq, ref}`,
+  `seq` the order it started in. Gone with the connection's process.
+  """
+  def listening_for(number, {_seq, _ref} = held),
+    do: Registry.register(__MODULE__, {:listen, number}, held)
+
+  @doc "That `listen` ended."
+  def done_listening(number, ref),
+    do: Registry.unregister_match(__MODULE__, {:listen, number}, {:_, ref})
+
+  @doc "The `listen`s held for conversation `number`: `[{connection pid, {seq, ref}}]`."
+  def listens(number) do
+    if Process.whereis(__MODULE__), do: Registry.lookup(__MODULE__, {:listen, number}), else: []
+  end
+
+  @doc "Whether a `listen` of conversation `number` is held now."
+  def listening_for?(number), do: listens(number) != []
+
+  @doc "Names with at least one push connection that takes events of `kind`."
+  def push_names(kind) do
+    if Process.whereis(__MODULE__) do
+      Registry.select(__MODULE__, [{{:"$1", :_, :"$2"}, [], [{{:"$1", :"$2"}}]}])
+      |> Enum.flat_map(fn {name, v} ->
+        if is_binary(name) and pushes?(v, kind), do: [name], else: []
+      end)
+      |> Enum.uniq()
+    else
+      []
+    end
+  end
+
+  @doc "The push connections that name `kind`, as `{name, session number or nil}`."
+  def push_keys(kind) do
+    if Process.whereis(__MODULE__) do
+      Registry.select(__MODULE__, [{{:"$1", :_, :"$2"}, [], [{{:"$1", :"$2"}}]}])
+      |> Enum.flat_map(fn {name, v} ->
+        if is_binary(name) and pushes?(v, kind), do: [{name, Hub.Numbers.of(v)}], else: []
+      end)
+      |> Enum.uniq()
+    else
+      []
+    end
+  end
+
+  defp pushes?(%{push: true, kinds: kinds}, kind), do: kind in kinds
+  defp pushes?(_, _), do: false
+
+  @doc """
+  Whether a push connection of `name` takes what is for session `number` (one of that
+  number, or one without a number, which is reached by its name).
+  """
+  def pushes_for?(name, number) do
+    Enum.any?(lookup(name), fn {_, v} ->
+      v[:push] == true and (is_nil(number) or Hub.Numbers.of(v) in [nil, number])
+    end)
+  end
+
+  @doc "The session numbers `name`'s connections count as now (`Hub.Numbers`), without nil."
+  def numbers(name) do
+    lookup(name)
+    |> Enum.map(fn {_, v} -> Hub.Numbers.of(v) end)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+  end
+
+  @doc """
+  The session numbers of `name`'s connections that listen for requests now (a push connection
+  that takes them, or one with a waiting `next`, inbox wait or hook listener), of those a
+  request not bound to a session is offered to (`reach/2`). A connection with no number is
+  no session: not counted.
+  """
+  def listening_numbers(name), do: Enum.reject(reach(name, nil).listeners, &is_nil/1)
+
+  @doc "Whether any connection, of any name, counts as session `number` now."
+  def serving?(number), do: MapSet.member?(served(), number)
+
+  @doc "The session numbers any connection, of any name, counts as now."
+  def served do
+    for {_name, v} <- connections(), number = Hub.Numbers.of(v), into: MapSet.new(), do: number
+  end
+
+  @doc "Whether a connection of agent process `key` is present (`Hub.Numbers`)."
+  def agent_present?(key), do: Enum.any?(connections(), fn {_, v} -> v[:number_key] == key end)
+
+  @doc "The agent processes (`PID@START`, `Hub.Numbers`) some connection belongs to now."
+  def agent_processes do
+    for {_, %{number_key: key}} <- connections(),
+        is_binary(key),
+        into: MapSet.new(),
+        do: Hub.Numbers.process(key)
+  end
+
+  # every connection's `{name, value}` (not the waits)
+  defp connections do
+    if Process.whereis(__MODULE__) do
+      Registry.select(__MODULE__, [{{:"$1", :_, :"$2"}, [], [{{:"$1", :"$2"}}]}])
+      |> Enum.filter(fn {name, v} -> is_binary(name) and is_map(v) end)
+    else
+      []
+    end
+  end
+
+  @doc """
+  The names connections of agent process `process` (`PID@START`, any of its threads too) are
+  present under; none for nil.
+  """
+  def process_names(nil), do: []
+
+  def process_names(process) do
+    for {name, %{number_key: key}} <- connections(),
+        is_binary(key) and Hub.Numbers.process(key) == process,
+        uniq: true,
+        do: name
+  end
+
+  @doc """
+  How many connections of `name` are MCP servers under Codex's shared app server, as their
+  attaches said: such a connection has no session number and no push.
+  """
+  def shared(name), do: Enum.count(lookup(name), fn {_pid, v} -> v[:shared] == true end)
+
+  @doc """
+  The names held by connections under Codex's shared app server, each with the folder its
+  attach sent: `[{name, folder}]`, a name once per folder (`Hub.SharedMail`).
+  """
+  def shared_held do
+    for {name, %{shared: true, folder: folder}} <- connections(),
+        is_binary(folder),
+        uniq: true,
+        do: {name, folder}
+  end
+
+  @doc "Every name with a connection now, each once."
+  def online_names, do: connections() |> Enum.map(&elem(&1, 0)) |> Enum.uniq()
+
+  @doc "The agent processes (`PID@START`) the connections of `name` belong to, each once."
+  def processes(name) do
+    for {_pid, %{number_key: key}} <- lookup(name),
+        is_binary(key),
+        uniq: true,
+        do: Hub.Numbers.process(key)
+  end
+
+  @doc """
+  Whether an `agy` process of `processes` (`PID@START`, nil ones skipped) lists the tool
+  `listen` (its MCP server was started with `--listen`), as far as the hub knows: a live
+  connection of it said so at attach, or a connection of it called `listen`
+  (`Hub.Numbers.listen_called/1`) while one of its connections is present. An `agy` left
+  running across a setup that turned listening on, or one whose server is not attached (yet),
+  does not: its conversations are not told to call `listen`.
+  """
+  def offers_listen?(processes) do
+    processes = processes |> List.wrap() |> Enum.reject(&is_nil/1)
+
+    processes != [] and
+      Enum.any?(connections(), fn {_name, v} ->
+        with key when is_binary(key) <- v[:number_key],
+             process = Hub.Numbers.process(key),
+             true <- process in processes do
+          v[:offers_listen] == true or Hub.Numbers.listen_called?(process)
+        else
+          _ -> false
+        end
+      end)
+  end
+
+  @doc "The names under which connections counting as session `number` are present."
+  def names_of(number) do
+    for {name, v} <- connections(), Hub.Numbers.of(v) == number, uniq: true, do: name
+  end
+
+  @doc "Each connection of `name` that holds a `listen` looks whether to wake its conversation."
+  def poke_listens(name) do
+    for {pid, _v} <- lookup(name), do: send(pid, :poke_listens)
+    :ok
+  end
+
+  @doc "Pids of the connections present as `name`."
+  def holders(name), do: Enum.map(lookup(name), &elem(&1, 0))
+
+  @doc "Leave presence as `name` (the calling connection)."
+  def leave(name) do
+    Registry.unregister(__MODULE__, {:waiting, name})
+    Registry.unregister(__MODULE__, name)
+  end
+
+  # Mix tasks run without the hub tree: nobody is connected there.
+  defp lookup(name) do
+    if Process.whereis(__MODULE__), do: Registry.lookup(__MODULE__, name), else: []
+  end
+
+  @doc """
+  Offer an event to every connection of `name`. Returns how many took it. An answer goes
+  first to the connections whose `ask` waits for it, alone when one takes it; so does the
+  word that a call is not running (`not_running`), to an `ask` on that call that hears it.
+
+  A connection can be busy for a while: each of its own database steps can wait up to the
+  query timeout (30 s) on a busy database. A connection that has not taken the event by the deadline (`:offer_timeout_ms`,
+  default 5 s) counts as not delivered, and the caller retries (a session's request or answer
+  is retried with backoff and stays in `inbox`). The deadline travels with the offer, so a
+  connection that reaches the offer late drops it instead of delivering what the caller has
+  already counted as not delivered: the retry is then the only delivery.
+  """
+  def offer(name, event, to \\ :any), do: taken(takers(name, event, fn -> true end, to))
+
+  # `takers/4` gives a list, or `:held` (an `ask` to several wrote it and holds it unmarked
+  # until its result is shown: taken, by one wait) or `:handed_back` (only with a `still_due?`
+  # that can say no, which `offer/3` never passes). Its callers only ask `> 0`: shown, or left
+  # for `inbox` and the sweep. `:held` counts as taken, so a caller does not take back and
+  # offer again, every sweep, what a wait already has.
+  @doc false
+  def taken(took) when is_list(took), do: length(took)
+  def taken(:held), do: 1
+  def taken(:handed_back), do: 0
+
+  @doc "An answer offered only to `name`'s connections whose `ask` waits for it (the first round)."
+  def offer_waiting(name, event, to \\ :any), do: length(offer_each(name, event, :waiting, to))
+
+  @doc """
+  `offer/2`, returning how each connection that took the event took it: `%{"how" => "push" |
+  "waiting", "harness" => …}` (the harness when the connection said one at attach), with
+  `"session"`: the taker's session number, when it has one.
+
+  `to` says which of `name`'s connections it is for (`Hub.Numbers`):
+  - `:any`: every one, as before numbers existed;
+  - a number: the connections that count as that number, and those without a number;
+  - `:bind`: a request not bound to a number yet. Connections are offered it one at a time;
+    once one with a number takes it, connections with another number are skipped, so it
+    reaches one session.
+  A connection without a number is always reached by its name, as before numbers existed
+  (an older client, a person's shell, a start-up number the hub did not take): it can take a bound event
+  beside the session it is bound to. An answer's first round (the `ask` that waits for it)
+  goes by call id alone: the connection waiting on a call is its asker, whatever number it
+  counts as now.
+  """
+  @spec takers(String.t(), map(), (-> boolean()), :any | :bind | String.t()) ::
+          [map()] | :handed_back | :held
+  def takers(name, event, still_due? \\ fn -> true end, to \\ :any) do
+    Process.put({__MODULE__, :offered}, (Process.get({__MODULE__, :offered}) || 0) + 1)
+
+    # An `ask --wait` for this answer takes it first and alone: the same answer pushed to the
+    # name's other connections as well (an Amp plugin's `mcp --push` beside the thread's own
+    # `hub ask --wait`) would reach that session twice. Anything else, or an answer no ask
+    # took, goes to every connection at once. Left open: an ask that starts waiting between
+    # the two rounds gets it in the second, beside the push (twice, as before this change).
+    # `still_due?` is asked before that second round of an answer: false (an `await` handed it
+    # back meanwhile) returns `:handed_back` and offers it to none. This narrows the window, it
+    # does not close it: an `await` that hands it back while the second round is under way
+    # (each connection up to `offer_timeout_ms`) still gets it beside the push.
+    # The word that a call is not running goes the same way: an `ask` that waits on that call
+    # and hears the word takes it alone (`Hub.Conn`'s `heard/2`), so a session with a push
+    # listener beside it is told once; with no such ask, every connection gets it as before.
+    # So does a hold: an `ask` on that call that ends at it, or hears it, takes it alone.
+    case match?(
+           %{"meta" => %{"kind" => kind}} when kind in ["answer", "not_running", "held"],
+           event
+         ) &&
+           offer_each(name, event, :waiting, to) do
+      [_ | _] = took -> held(took)
+      [] -> if still_due?.(), do: held(offer_each(name, event, :any, to)), else: :handed_back
+      false -> offer_each(name, event, :any, to)
+    end
+  end
+
+  # `:held`: an `ask` to several that confirms (`ack`) wrote the answer and holds it unmarked
+  # until its result is shown (`Hub.Conn`); no other connection is offered it meanwhile
+  defp held(took) do
+    case Enum.reject(took, &(&1 == :held)) do
+      [] when took != [] -> :held
+      rest -> rest
+    end
+  end
+
+  @doc """
+  How many items this process has offered (`takers/4`) since it last asked; counting starts
+  again at 0. For the sweep's line about a slow pass (`Hub.Sweeper`).
+  """
+  def offered, do: Process.put({__MODULE__, :offered}, 0) || 0
+
+  defp offer_each(name, event, which, to) do
+    # One connection at a time, each with its own deadline: a connection stalled on the
+    # database does not make the next one (often idle) drop the offer as late.
+    {took, _bound, told} =
+      Enum.reduce(lookup(name), {[], nil, []}, fn {pid, v}, {took, bound, told} ->
+        number = Hub.Numbers.of(v)
+
+        # a holder (an Antigravity MCP server's own connection) takes nothing
+        if pid == self() or v[:holder] or (which != :waiting and not for?(to, number, bound)) do
+          {took, bound, told}
+        else
+          case offer_one(pid, event, which) do
+            [how] ->
+              # the number the connection counted as when it took it (a report may land
+              # between the read above and the offer)
+              number = how["session"] || number
+              how = if number, do: Map.put(how, "session", number), else: how
+              {[how | took], bound || number, told}
+
+            {:capped, t} ->
+              {took, bound, [t | told]}
+
+            :held ->
+              {[:held | took], bound, told}
+
+            [] ->
+              {took, bound, told}
+          end
+        end
+      end)
+
+    # a session's wake cap held it: its sender is told only if no connection took it
+    if took == [], do: Hub.WakeCap.tell(told)
+    Enum.reverse(took)
+  end
+
+  # Whether a connection counting as `number` is offered an event for `to`; `bound`: the
+  # number of the first connection that took a `:bind` offer.
+  # A child session (`Hub.Numbers.child?/1`) takes only what is bound to its own number.
+  defp for?(to, number, bound) do
+    if is_binary(number) and Hub.Numbers.child?(number),
+      do: to == number,
+      else: for_any?(to, number, bound)
+  end
+
+  defp for_any?(:any, _number, _bound), do: true
+  defp for_any?(_to, nil, _bound), do: true
+  defp for_any?(:bind, number, bound), do: is_nil(bound) or number == bound
+  defp for_any?(to, number, _bound) when is_binary(to), do: number == to
+
+  @doc "`event` offered to the one connection `pid`, of whatever number: whether it took it."
+  def offer_to(pid, event), do: offer_one(pid, event, :any) != []
+
+  defp offer_one(pid, event, which) do
+    timeout = Hub.config()[:offer_timeout_ms] || 5_000
+    deadline = System.monotonic_time(:millisecond) + timeout
+
+    try do
+      # After an in-time check the connection writes, and a write to a client that is slow
+      # to read can block up to the socket's send timeout. The caller waits that out (plus
+      # a second for the reply), so a write that went through is never counted as "not
+      # delivered" and sent again; one that times out closes the connection instead.
+      grace = Hub.Conn.send_timeout_ms() + 1_000
+
+      case GenServer.call(pid, {:offer, event, deadline, which}, timeout + grace) do
+        %{} = how -> [how]
+        # a connection that says only that it took it (none does now)
+        true -> [%{}]
+        # not taken: this session's wake cap held it (`Hub.WakeCap.held/4`, `:defer`)
+        {:capped, told} -> {:capped, told}
+        :held -> :held
+        _ -> []
+      end
+    catch
+      :exit, _ -> []
+    end
+  end
+end

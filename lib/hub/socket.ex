@@ -1,0 +1,2344 @@
+defmodule Hub.Socket do
+  @moduledoc """
+  The hub's only listener: a Unix socket (0600, this OS user only; JSON lines). Nothing is
+  exposed on the network; other machines are reached through Rex (`Hub.Peers`).
+
+  An endpoint connects with `{"type":"attach","name":…,"harness":…,"push":bool}` as its first
+  line: a Claude Code / Amp / Codex session through `priv/hub/hub.exs mcp`, or a one-off CLI
+  call. A push connection may add `"push_kinds":[…]`, the kinds of event it renders
+  (`Hub.Tools.push_kinds/1`); without it, it gets the four a pre.11 client knows, and the
+  welcome says which it gets (`"push_kinds"`). Any attach may add `"folder"`, the client's
+  working folder, which `agents` shows for a session (`Hub.Tools.attach/1`). A name is
+  owned: the first attach gets a secret (once, in `welcome`; `bin/hub` keeps it in
+  `var/hub/names/NAME`), later attaches must send it or take the name over
+  (`Hub.Tools.attach/1`). It is stamped as `session` (or its registered kind). Same-user
+  trust still bounds this: anyone who can open the socket can read the secret files too, so
+  ownership keeps sessions from colliding by mistake, not a hostile local user out.
+
+  Every `welcome` says which build is running (`"build"`, `Hub.Build`), so a client can tell a
+  hub that was not restarted after an upgrade, and, from a hub that watches its install
+  (`Hub.Upgrade`), what is installed and whether the hub restarts onto it by itself
+  (`"upgrade"`), so the client knows which side needs a restart, if any.
+
+  **The wire only grows.** Sessions keep an older `hub mcp` or `next` running across an
+  upgrade (`Hub.Upgrade` restarts the hub, never its clients), so a hub must serve the
+  clients of earlier releases: message types and fields are only ever added, never removed,
+  renamed or given another meaning. test/hub/wire_compat_test.exs pins what a pre.8 client
+  sends and reads.
+  """
+  use GenServer
+  require Logger
+
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+
+  def socket_path, do: Application.fetch_env!(:hub, :hub_socket)
+
+  @impl true
+  def init(_opts) do
+    path = socket_path()
+
+    with {:path, nil} <- {:path, path_error(path)},
+         {:ok, lsock} <- open(path) do
+      File.chmod!(path, 0o600)
+      {:ok, %File.Stat{inode: inode, uid: uid}} = File.lstat(path)
+      if why = open_dirs(path, uid), do: Logger.warning("hub: " <> why, plain: true)
+      me = self()
+      acceptor = spawn_link(fn -> accept_loop(lsock, me) end)
+      {:ok, %{lsock: lsock, acceptor: acceptor, inode: inode}}
+    else
+      {:path, why} -> stop(:socket_path_too_long, why)
+      {:error, why} -> stop(:listen_failed, why)
+    end
+  end
+
+  defp stop(tag, why) do
+    Logger.error("hub: cannot listen: " <> why)
+    {:stop, {tag, why}}
+  end
+
+  @doc """
+  The reason a Unix socket path cannot be used (`sun_path`: 104 bytes with its NUL on macOS
+  and the BSDs, 108 on Linux), or nil. `:gen_tcp` itself only says `:einval` or `:badarg`.
+  """
+  def path_error(path) do
+    limit = if match?({:unix, :linux}, :os.type()), do: 107, else: 103
+
+    if byte_size(path) > limit,
+      do:
+        "socket path too long (#{byte_size(path)} bytes, limit #{limit}): #{path}; " <>
+          "set a shorter `config :hub, hub_socket:`"
+  end
+
+  @doc """
+  Binds the listening socket at `path`. A file already there is removed only when it is a
+  socket nothing answers on (one a dead hub left). If a hub answers, this one refuses rather
+  than unlink the live socket from under its attached sessions; anything else (not a socket,
+  or it cannot be checked) is left in place too.
+
+  Best effort: two hubs started in the same few microseconds can still both get past the
+  check; one started by mistake later cannot.
+  """
+  def open(path) do
+    result =
+      with :ok <- mkdirs(dirs(path)),
+           {:error, :eaddrinuse} <- listen(path),
+           :stale <- probe(path, 1) do
+        File.rm(path)
+        listen(path)
+      end
+
+    case result do
+      {:error, reason} when not is_binary(reason) ->
+        {:error, "cannot listen on #{path}: #{inspect(reason)}"}
+
+      result ->
+        result
+    end
+  end
+
+  # The socket's directory and hub/names under it (where bin/hub keeps the names' secrets).
+  defp dirs(path) do
+    dir = Path.dirname(path)
+    [dir, Path.join(dir, "hub"), Path.join([dir, "hub", "names"])]
+  end
+
+  # Every directory this creates (missing parents too) is 0700; one already there is left as
+  # it is: the hub does not chmod what it did not make.
+  defp mkdirs(dirs) do
+    Enum.reduce_while(dirs, :ok, fn dir, :ok ->
+      missing =
+        dir
+        |> Stream.iterate(&Path.dirname/1)
+        |> Enum.take_while(&(not File.exists?(&1)))
+
+      with :ok <- File.mkdir_p(dir),
+           :ok <- Enum.reduce_while(missing, :ok, &chmod_private/2) do
+        {:cont, :ok}
+      else
+        {:error, reason} -> {:halt, {:error, "cannot create #{dir}: #{inspect(reason)}"}}
+      end
+    end)
+  end
+
+  defp chmod_private(dir, :ok) do
+    case File.chmod(dir, 0o700) do
+      :ok -> {:cont, :ok}
+      error -> {:halt, error}
+    end
+  end
+
+  @doc """
+  One line naming the hub's directories that others could change (writable by group or
+  others, or owned by someone other than the hub's user `uid` or root), or nil. Whoever can
+  change them can replace the socket or read and plant the names' secrets; `bin/hub` refuses
+  to send a secret to a socket whose directory others can change.
+  """
+  def open_dirs(path, uid) do
+    bad =
+      for dir <- dirs(path),
+          {:ok, %File.Stat{mode: mode, uid: owner}} <- [File.stat(dir)],
+          Bitwise.band(mode, 0o022) != 0 or owner not in [uid, 0],
+          do: "#{dir} (#{Integer.to_string(Bitwise.band(mode, 0o777), 8)})"
+
+    if bad != [],
+      do:
+        "directories others can change: #{Enum.join(bad, ", ")}; the socket and the " <>
+          "names' secrets are not private there (chmod go-w, or move the socket)"
+  end
+
+  defp listen(path),
+    do:
+      :gen_tcp.listen(0, [
+        :binary,
+        ifaddr: {:local, path},
+        packet: :line,
+        active: false,
+        reuseaddr: true,
+        # macOS also answers ECONNREFUSED when the queue is full: a busy hub must not look dead
+        backlog: 128,
+        buffer: 1_048_576
+      ])
+
+  # Only a socket is ever removed (Linux refuses a connect to a plain file with ECONNREFUSED
+  # too). The live hub's `Hub.Conn` for the probe stops once it sees the close. A listener that
+  # answers is asked once more after 100 ms: a restart of this process in the same BEAM can
+  # come before the port of the one that died is closed.
+  defp probe(path, retries) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :other}} ->
+        connect_probe(path, retries)
+
+      {:ok, %File.Stat{type: type}} ->
+        {:error, "#{path} is not a socket (#{type}); left in place"}
+
+      {:error, :enoent} ->
+        :stale
+
+      {:error, reason} ->
+        cannot_check(path, reason)
+    end
+  end
+
+  defp connect_probe(path, retries) do
+    case :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 1_000) do
+      {:ok, sock} when retries > 0 ->
+        :gen_tcp.close(sock)
+        Process.sleep(100)
+        probe(path, retries - 1)
+
+      {:ok, sock} ->
+        :gen_tcp.close(sock)
+        {:error, already(path)}
+
+      {:error, reason} when reason in [:econnrefused, :enoent] ->
+        :stale
+
+      {:error, reason} ->
+        cannot_check(path, reason)
+    end
+  end
+
+  defp already(path),
+    do:
+      "a hub is already listening on #{path}; stop it first, or set another " <>
+        "`config :hub, hub_socket:`"
+
+  @doc """
+  The refusal line when a hub answers on `path`, else nil: the early check of a hub start,
+  before it writes anything. Read-only: it connects and closes (the live hub's `Hub.Conn`
+  stops at the close); a socket nobody answers on, a missing one or anything it cannot
+  check is left for `open/1` to judge.
+  """
+  def live(path) do
+    with {:ok, %File.Stat{type: :other}} <- File.lstat(path),
+         {:ok, sock} <- :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 1_000) do
+      :gen_tcp.close(sock)
+      already(path)
+    else
+      _ -> nil
+    end
+  end
+
+  defp cannot_check(path, reason),
+    do: {:error, "#{path} exists and cannot be checked (#{inspect(reason)}); left in place"}
+
+  # after a failed accept (no file descriptor left, `:emfile`), before the next try
+  @accept_pause_ms 100
+
+  # Linked to the listener: it must not die over one connection. A connection it cannot hand
+  # over is closed. A failed accept or hand-over is logged once, and the next try waits a pause,
+  # until one works again.
+  @doc false
+  def accept_loop(lsock, owner, accept \\ &:gen_tcp.accept/1, failures \\ 0) do
+    result =
+      case accept.(lsock) do
+        {:ok, sock} ->
+          with {:error, reason} <- hand_over(sock), do: {:error, {:hand_over, reason}}
+
+        other ->
+          other
+      end
+
+    case result do
+      :ok ->
+        if failures > 0, do: Logger.info("hub accepts again, after #{failures} failures")
+        accept_loop(lsock, owner, accept, 0)
+
+      {:error, :closed} ->
+        :ok
+
+      {:error, reason} ->
+        if failures == 0,
+          do:
+            Logger.warning(
+              "hub accept failed: #{inspect(reason)}; tried again every #{@accept_pause_ms} ms"
+            )
+
+        Process.sleep(@accept_pause_ms)
+        accept_loop(lsock, owner, accept, failures + 1)
+    end
+  end
+
+  @doc false
+  # `sock` to a connection process of its own; one that cannot be handed over is closed
+  def hand_over(sock) do
+    with {:ok, pid} <- start_conn(sock),
+         :ok <- give(sock, pid) do
+      send(pid, :go)
+      :ok
+    else
+      {:error, reason, pid} ->
+        stop_conn(pid)
+        :gen_tcp.close(sock)
+        {:error, reason}
+
+      {:error, reason} ->
+        :gen_tcp.close(sock)
+        {:error, reason}
+    end
+  end
+
+  defp start_conn(sock) do
+    case DynamicSupervisor.start_child(Hub.ConnSup, {Hub.Conn, sock}) do
+      {:ok, pid} -> {:ok, pid}
+      {:error, reason} -> {:error, reason}
+      other -> {:error, other}
+    end
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
+  end
+
+  defp give(sock, pid) do
+    with {:error, reason} <- :gen_tcp.controlling_process(sock, pid), do: {:error, reason, pid}
+  end
+
+  defp stop_conn(pid) do
+    DynamicSupervisor.terminate_child(Hub.ConnSup, pid)
+  catch
+    :exit, _ -> Process.exit(pid, :kill)
+  end
+
+  @impl true
+  def terminate(_reason, state) do
+    :gen_tcp.close(state.lsock)
+    path = socket_path()
+
+    # Only our own file: another hub may have bound this path since.
+    case File.lstat(path) do
+      {:ok, %File.Stat{inode: inode}} when inode == state.inode -> File.rm(path)
+      _ -> :ok
+    end
+  end
+end
+
+defmodule Hub.Conn do
+  @moduledoc """
+  One socket connection. Before `attach` nothing is accepted. Tool calls are answered
+  with `tool_result` (possibly later: `ask` and `inbox` can wait for an answer or a request).
+  Events for a pushing connection are written as `{"type":"event",…}`.
+  """
+  use GenServer, restart: :temporary
+  require Logger
+
+  # Ends every refusal or error a busy database caused (see `retry_mark/2`).
+  @retry "; retry in a minute"
+
+  # What one connection may hold at once, far above what a client uses: the CLI waits once per
+  # connection, a hook listener once, an MCP server once per tool call its harness runs at the
+  # same time (a few); `agents` answers in a moment. Past them a tool call is refused, and
+  # says the limit.
+  @max_waits 64
+  @max_async 16
+
+  # A write to a client that does not read blocks this long, then fails and closes the
+  # connection (`send_timeout_close`).
+  @send_timeout_ms 5_000
+  # an `ask` to several's result unconfirmed this long lets its answers go (`hold_answers/4`)
+  @result_ack_ms 60_000
+
+  @doc "How long one socket write may block before the connection is closed."
+  def send_timeout_ms, do: @send_timeout_ms
+
+  # the lists of calls a batch hands over, by what `hub wait-hook` lists (`HubHeld.lists/0`);
+  # not `:previous`, the one line about a previous session's answers, printed every time
+  @shown_lists [:requests, :answers, :cancelled, :undelivered, :lines, :held, :not_running]
+
+  def start_link(sock), do: GenServer.start_link(__MODULE__, sock)
+
+  @impl true
+  def init(sock),
+    do:
+      {:ok,
+       %{
+         sock: sock,
+         mode: nil,
+         ep: nil,
+         push: false,
+         push_kinds: [],
+         # a push listener that confirms each event (`"ack": true` at attach)
+         push_ack: false,
+         read_only: false,
+         authenticated: true,
+         taken_over: false,
+         overflow: false,
+         waits: %{},
+         # `agents` replies being made in a task (`{:async, fun}`), not sent yet: monitor by task
+         async: %{},
+         # what a listener that confirms (`ack`) was sent and has not confirmed, by ref:
+         # `{:offer, from, how, meta, woke, deadline}` or `{:batch, batch, how}` (taken at its `ack` line,
+         # let go by `unconfirmed/1` when the connection ends first)
+         acks: %{},
+         # quiet lines written with an item in `acks`, by its ref: shown at its ack
+         along: %{},
+         tail: nil,
+         # what the client said it is at attach (`"harness"`), recorded with what it takes
+         harness: nil
+       }}
+
+  # A connection of an agent process that closes may be the last sign of that process: when
+  # the process is gone a moment later, its session number is not running (`Hub.Numbers`).
+  @impl true
+  # a refused attach or a taken-over tool call stops with no state (`{:stop, :normal, nil}`)
+  def terminate(_reason, nil), do: :ok
+
+  def terminate(_reason, state) do
+    unconfirmed(state)
+
+    case state do
+      %{mode: :attached, read_only: false, ep: %{number_key: key}} when is_binary(key) ->
+        Hub.Numbers.closed(key)
+
+      _ ->
+        :ok
+    end
+
+    # a wait for new items that the connection's end cut short
+    for {_ref, %{type: :any} = wait} <- Map.get(state, :waits, %{}),
+        do: wait_ended(state, wait, "closed")
+
+    release_held(Map.get(state, :waits, %{}), Map.get(state, :acks, %{}))
+  end
+
+  # When a session's wait for new items began and ended (`Hub.Presence.listened/2`): what `ask`
+  # and `status` say of a callee whose listener is gone now. The end goes under the number the
+  # wait began as (`listened_as`): one changed meanwhile (`/clear`) would leave it open.
+  defp wait_ended(%{ep: %{} = ep}, wait, why) do
+    number = if Map.has_key?(wait, :listened_as), do: wait.listened_as, else: Hub.Numbers.of(ep)
+    Hub.Presence.wait_ended(ep.name, number, why)
+  end
+
+  defp wait_ended(_state, _wait, _why), do: :ok
+
+  # Sent and not confirmed: the listener ended before showing it. Nothing was marked, so it
+  # stays where it was (an offer counts as not taken and is retried); its wake was not used.
+  defp unconfirmed(%{acks: acks} = state) do
+    Enum.each(acks, fn
+      {_ref, {:offer, from, _how, meta, woke, _deadline}} ->
+        GenServer.reply(from, false)
+        give_back(state, meta, woke)
+
+      {_ref, {:batch, batch, _how}} ->
+        give_back_batch(batch[:wake_counted])
+    end)
+  end
+
+  defp unconfirmed(_state), do: :ok
+
+  # A partial ack (`shown`: the call ids the listener printed or kept) marks only those; the
+  # rest stays unmarked and comes with the next wait. Without it, the whole batch.
+  defp shown_only(batch, ids) when is_list(ids) do
+    Map.new(batch, fn
+      {:notes, ns} -> {:notes, Enum.filter(ns, &(&1.call_id in ids))}
+      {k, cs} when k in @shown_lists -> {k, Enum.filter(cs, &(&1.id in ids))}
+      other -> other
+    end)
+  end
+
+  defp shown_only(batch, _ids), do: batch
+
+  @impl true
+  def handle_info(:go, state) do
+    # A client that stops reading must not stall the hub: a write gives up after 5 s and
+    # closes the connection (offers to it then count as not delivered).
+    :inet.setopts(state.sock,
+      active: :once,
+      send_timeout: @send_timeout_ms,
+      send_timeout_close: true
+    )
+
+    Process.send_after(self(), :hello_timeout, Hub.config()[:hello_timeout_ms] || 10_000)
+    {:noreply, state}
+  end
+
+  def handle_info(:hello_timeout, %{mode: nil} = state) do
+    :gen_tcp.close(state.sock)
+    {:stop, :normal, state}
+  end
+
+  def handle_info(:hello_timeout, state), do: {:noreply, state}
+
+  # A line longer than the socket buffer (1 MB) arrives in pieces without a newline: drop
+  # them all, and say so once the line ends (the client cannot be answered by ref).
+  def handle_info({:tcp, sock, line}, state) do
+    state =
+      cond do
+        not String.ends_with?(line, "\n") ->
+          %{state | overflow: true}
+
+        state.overflow ->
+          write(sock, %{"type" => "error", "reason" => "line too long (max 1 MB); dropped"})
+          %{state | overflow: false}
+
+        true ->
+          case JSON.decode(String.trim(line)) do
+            {:ok, msg} when is_map(msg) -> handle_msg(msg, state)
+            _ -> state
+          end
+      end
+
+    if state do
+      :inet.setopts(sock, active: :once)
+      {:noreply, state}
+    else
+      {:stop, :normal, nil}
+    end
+  end
+
+  def handle_info({:tcp_closed, _}, state), do: {:stop, :normal, state}
+  def handle_info(:write_failed, state), do: {:stop, :normal, state}
+  def handle_info({:tcp_error, _, _}, state), do: {:stop, :normal, state}
+
+  # Another session took the name over: leave presence (nothing more is delivered here), end
+  # the tool calls still waiting, and refuse the next one with the reason.
+  def handle_info(:taken_over, %{mode: :attached} = state) do
+    Hub.Presence.leave(state.ep.name)
+
+    # an `ask` to several's held answers: kept in its error result, marked at its `ack`
+    state =
+      Enum.reduce(state.waits, state, fn {ref, wait}, state ->
+        stop_timers(wait)
+        if wait.type == :listen, do: Hub.Presence.done_listening(wait.number, ref)
+        held? = wait[:ack] == true and map_size(wait[:got] || %{}) > 0
+        kept = if held?, do: %{"kept" => true}, else: %{}
+        sent? = result(state.sock, ref, taken_over(state.ep), true, kept) == :ok
+        hold_answers(state, ref, wait, sent?)
+      end)
+
+    {:noreply, %{state | taken_over: true, push: false, waits: %{}}}
+  end
+
+  def handle_info(:taken_over, state), do: {:noreply, state}
+
+  # an offer held for its ack whose offerer stopped waiting (`hold_offer/3`): let go, not taken
+  # The client may reuse ref after an ack; expire only the offer or result that set the timer.
+  def handle_info({:offer_expired, ref, token}, state) do
+    case Map.pop(state.acks, ref) do
+      {{:offer, ^token, how, meta, woke, _deadline}, acks} ->
+        # the one line that shows a push word came too late: an offer held its full time (a
+        # long append queue, a slow Amp); the sweep offers the item again
+        if how["how"] == "push",
+          do:
+            Logger.warning(
+              "hub: a push offer to #{state.ep.name} (#{meta["kind"]} #{meta["call_id"]}) " <>
+                "waited its full time for the client's word; not taken, offered again later",
+              plain: true
+            )
+
+        give_back(state, meta, woke)
+        {:noreply, along_acked(%{state | acks: acks}, ref, false)}
+
+      # an `ask` to several whose result was never confirmed (`hold_answers/4`): let go
+      {{:batch, %{result_token: ^token}, _} = batch, acks} ->
+        release_held(%{}, %{ref => batch})
+        {:noreply, %{state | acks: acks}}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:wait_expired, ref}, state) do
+    case Map.pop(state.waits, ref) do
+      {nil, _} ->
+        {:noreply, state}
+
+      {%{type: :answers} = wait, waits} ->
+        state = %{state | waits: waits}
+
+        case db_safely("ask", fn -> {:reply, Hub.Tools.answers_text(wait), false} end) do
+          {:reply, {text, worst}, _} ->
+            sent? = result(state.sock, ref, text, false, %{"status" => worst}) == :ok
+            {:noreply, hold_answers(state, ref, wait, sent?)}
+
+          {:reply, text, error?} ->
+            result(state.sock, ref, text, error?)
+            {:noreply, hold_answers(state, ref, wait, false)}
+        end
+
+      {wait, waits} ->
+        stop_timers(wait)
+
+        if wait.type == :any, do: Hub.Presence.done_waiting(state.ep.name, ref)
+        timed_out = db_safely("inbox", fn -> Hub.Tools.wait_timeout(wait, state.ep) end)
+
+        # a wait that hands something over at its own timer (what the wake cap held) took it,
+        # as one that ends at an arrival does; else its time ran out
+        ended = if match?({:inbox, _, _}, timed_out), do: "delivered", else: "timeout"
+        if wait.type == :any, do: wait_ended(state, wait, ended)
+
+        state =
+          case timed_out do
+            {:inbox, text, batch} ->
+              send_inbox(state, ref, text, batch, wait[:ack])
+
+            {:reply, text, error?} ->
+              result(state.sock, ref, text, error?)
+              state
+
+            {:reply, text, error?, extra} ->
+              result(state.sock, ref, text, error?, extra)
+              state
+          end
+
+        {:noreply, %{state | waits: waits}}
+    end
+  end
+
+  # A wait held back by the wake cap (`cap_timer/3`): the window has moved, so hand over the
+  # batch if a wake is free, or wait for the next one. Nothing new arrives to trigger this.
+  # a held `listen` never ends on its timer: it looks again and waits on
+  def handle_info({:listen_tick, ref}, state) do
+    case state.waits do
+      %{^ref => %{type: :listen} = wait} ->
+        timer = Process.send_after(self(), {:listen_tick, ref}, wait.poll)
+        state = %{state | waits: Map.put(state.waits, ref, %{wait | timer: timer})}
+        {:noreply, listen_check(state, ref)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  # what another conversation of the name gave back (`Hub.agy_wake_unused/3`, over the cap)
+  def handle_info(:poke_listens, state), do: {:noreply, poke_listens(state)}
+
+  def handle_info({:listen_check, ref}, state) do
+    state =
+      case state.waits do
+        %{^ref => wait} -> %{state | waits: Map.put(state.waits, ref, Map.delete(wait, :poked))}
+        _ -> state
+      end
+
+    {:noreply, listen_check(state, ref)}
+  end
+
+  # a newer `listen` of the same conversation took over: this one ends, as a failure
+  def handle_info({:listen_replaced, ref}, state) do
+    case state.waits do
+      %{^ref => %{type: :listen} = wait} ->
+        stop_timers(wait)
+
+        result(
+          state.sock,
+          ref,
+          "listen ended: a newer listen of this conversation replaced it, and that one " <>
+            "waits on. Do not call `listen` again.",
+          true
+        )
+
+        {:noreply, listen_done(state, ref, wait)}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:wake_cap_free, ref}, state) do
+    case state.waits do
+      %{^ref => %{type: :listen} = wait} ->
+        state = %{state | waits: Map.put(state.waits, ref, Map.delete(wait, :cap_timer))}
+        {:noreply, listen_check(state, ref)}
+
+      %{^ref => %{type: :any} = wait} ->
+        state = %{state | waits: Map.put(state.waits, ref, Map.delete(wait, :cap_timer))}
+        wait = Map.delete(wait, :cap_timer)
+
+        case db_safely("inbox", fn -> Hub.Tools.wait_freed(wait, state.ep) end) do
+          {:inbox, text, batch} ->
+            stop_timers(wait)
+            Hub.Presence.done_waiting(state.ep.name, ref)
+            wait_ended(state, wait, "delivered")
+            state = send_inbox(state, ref, text, batch, wait[:ack])
+            {:noreply, %{state | waits: Map.delete(state.waits, ref)}}
+
+          {:capped, free_in} ->
+            {:noreply, cap_timer(state, ref, free_in)}
+
+          # a busy database: look again shortly
+          {:reply, _text, true} ->
+            {:noreply, cap_timer(state, ref, 5_000)}
+
+          # nothing new (a plain inbox took it): the next offer to this wait arms the timer again
+          :nothing ->
+            {:noreply, state}
+        end
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:async_result, task, ref, text, error?}, state) do
+    result(state.sock, ref, text, error?)
+    {mon, async} = Map.pop(state.async, task)
+    if mon, do: Process.demonitor(mon, [:flush])
+    {:noreply, %{state | async: async}}
+  end
+
+  def handle_info({:DOWN, _mon, :process, task, _why}, state) when is_map_key(state.async, task),
+    do: {:noreply, %{state | async: Map.delete(state.async, task)}}
+
+  def handle_info(:tail_poll, %{mode: :tail} = state), do: tail_poll(state)
+
+  # Crash reports print the last message: an attach line (secret) is redacted there.
+  @impl true
+  def format_status(%{message: {:tcp, sock, _line}} = status),
+    do: %{status | message: {:tcp, sock, "(line redacted)"}}
+
+  def format_status(status), do: status
+
+  # An offer carries the caller's deadline (`Hub.Presence.offer/2`). This connection may reach
+  # it late, after its own database work waited on a busy database; by then the caller has
+  # counted it as not delivered and will retry, so it is dropped here, or the event would
+  # arrive twice. The check comes right before the write, after the wait's own read.
+  @impl true
+  def handle_call({:offer, event, deadline, which}, from, %{mode: :attached} = state) do
+    meta = event["meta"] || %{}
+    # a held `listen` takes nothing from an offer: it looks whether to wake its conversation
+    state = poke_listens(state)
+
+    # The first round of an answer (Hub.Presence.offer/2) is for an `ask` waiting on that very
+    # call. An `inbox --wait` takes anything, so it may be another process of the same name
+    # (a shell beside the Amp thread): it gets the answer only in the second round, with push.
+    waits =
+      if which == :waiting,
+        do: Map.filter(state.waits, fn {_, w} -> w.type in [:answer, :answers] end),
+        else: state.waits
+
+    # It counts as delivered only if the bytes went out; a dead socket hands it back to the
+    # hub, which retries (and the endpoint still finds it in `inbox`).
+    case heard(state.waits, meta) ||
+           Enum.find(waits, fn {_, w} -> Hub.Tools.wants?(w, meta) end) do
+      # a call an `ask` waits on is not running, or is held for its callee's user: the client
+      # that said it hears the word gets one line, and the wait goes on (an older client skips
+      # the frame). Not counted against the wake cap: it is about the session's own call (the
+      # one waited on, by an `ask` to one name or to several).
+      {:heard, ref} ->
+        line = %{"type" => meta["kind"], "ref" => ref, "text" => heard_text(event, meta, state)}
+        sent? = not late?(deadline) and write(state.sock, line) == :ok
+        how({:reply, sent?, state}, state, "waiting")
+
+      {ref, %{type: :answers}} ->
+        if late?(deadline),
+          do: {:reply, false, state},
+          else: answer_part(state, ref, event, meta) |> how(state, "waiting")
+
+      {ref, wait} ->
+        batch? = wait.type == :any and not late?(deadline) and batch_now?(state, meta)
+        shared? = batch? and shared_request?(state, meta)
+
+        cond do
+          late?(deadline) ->
+            {:reply, false, state}
+
+          # this session's wake cap holds items: what comes now goes out with them, as one
+          # batch, by the cap timer's path (`{:wake_cap_free, ref}`), at once when a wake is
+          # free or it is the session's own (an answer); a counted item while the window is
+          # full is held below, and the timer already armed carries it
+          batch? and not shared? ->
+            {:reply, false, free_now(state, ref)}
+
+          true ->
+            case own_wake(state, wait, meta) do
+              # over this session's wake cap: not taken, and the wait goes on; its cap timer
+              # hands the batch over once a wake is free (the sender is told by the round)
+              {:capped, free_in, told} ->
+                {:reply, {:capped, told}, cap_timer(state, ref, free_in)}
+
+              # the counter took long: the item is late now
+              woke ->
+                # an `inbox` wait (`next`, the hook) takes the quiet lines of this session
+                # along: shown once written, or for a listener that confirms, at its ack. Read
+                # before the deadline is checked: a read that ran past it drops the offer.
+                along = if wait.type == :any, do: quiet_along(state), else: []
+                # a request taken on its own while the cap holds others says they are coming
+                # (read after the take, which let go of this one if it was held)
+                wait = if shared?, do: Map.put(wait, :held_beside, held_beside(state)), else: wait
+                {text, along} = Hub.Tools.wait_result(wait, event, along)
+
+                if late?(deadline) do
+                  give_back(state, meta, woke)
+                  {:reply, false, state}
+                else
+                  stop_timers(wait)
+
+                  # an `ask` that waited learns how its call ended (`bin/hub ask --wait`'s exit code);
+                  # one that ended at a hold, that its call is still open
+                  extra =
+                    cond do
+                      wait.type == :answer and meta["kind"] == "held" ->
+                        %{"status" => "delivered", "held" => true}
+
+                      wait.type == :answer ->
+                        %{"status" => meta["status"]}
+
+                      true ->
+                        %{}
+                    end
+
+                  sent? = result(state.sock, ref, text, false, extra) == :ok
+                  unless sent?, do: give_back(state, meta, woke)
+
+                  if wait.type == :any do
+                    Hub.Presence.done_waiting(state.ep.name, ref)
+                    wait_ended(state, wait, if(sent?, do: "delivered", else: "closed"))
+                  end
+
+                  case how(
+                         {:reply, sent?, %{state | waits: Map.delete(state.waits, ref)}},
+                         state,
+                         "waiting"
+                       ) do
+                    # a listener that confirms: taken once it says it showed it
+                    {:reply, %{} = took, new} when wait.type in [:any, :answer] and sent? ->
+                      if wait[:ack] == true do
+                        new = new |> hold_offer(ref, {:offer, from, took, meta, woke, deadline})
+                        {:noreply, hold_along(new, ref, along)}
+                      else
+                        reply_then_mark(from, took, new, along)
+                      end
+
+                    reply ->
+                      reply
+                  end
+                end
+            end
+        end
+
+      # the first round goes to waiting asks only
+      nil when which == :waiting ->
+        {:reply, false, state}
+
+      # only the kinds it renders: any other stays in `inbox` (not taken here). Over the wake
+      # cap it is not taken either: the counter's timer offers it again once a wake is free
+      # (`Hub.WakeCap`), and the first one after a hold says what was held.
+      nil when state.push ->
+        sent? =
+          meta["kind"] in state.push_kinds and not late?(deadline) and
+            case wake(state, meta) do
+              {:capped, _, told} ->
+                {:capped, told}
+
+              {:ok, _token, notice} = woke ->
+                # the database's id: its first read after a boot is a query, here only for an
+                # event that goes out. Without one (a busy database) the event goes out without
+                # a ref, taken at the write
+                db = if state.push_ack, do: push_db()
+                ref = if db, do: "p#{boot()}-#{System.unique_integer([:positive])}"
+                # the quiet lines that go along, read before the deadline is checked as a
+                # wait's are: nothing slow follows the write
+                {along, event} = push_along(state, with_notice(state, event, notice))
+
+                event =
+                  if ref, do: Map.merge(event, %{"ref" => ref, "db" => db}), else: event
+
+                # the event and its lines in one write: all of them out, or the event not
+                lines = Enum.map(along, &Hub.Adapter.Session.line_event/1)
+                sent? = not late?(deadline) and write_all(state.sock, [event | lines]) == :ok
+                unless sent?, do: give_back(state, meta, woke)
+                along = if sent?, do: along, else: []
+
+                if sent? and ref, do: {:ack, ref, woke, along}, else: {:sent, sent?, along}
+            end
+
+        case sent? do
+          # a push listener that confirms: taken at its `ack` line for the event's ref, as a
+          # wait's offer is (let go by `unconfirmed/1` when the connection ends first); the
+          # quiet lines pushed after it are shown at that ack too
+          {:ack, ref, woke, along} ->
+            how = taken_how(state, "push")
+
+            state =
+              state
+              |> hold_offer(ref, {:offer, from, how, meta, woke, deadline})
+              |> hold_along(ref, along)
+
+            {:noreply, state}
+
+          {:sent, sent?, along} ->
+            {:reply, reply, state} = how({:reply, sent?, state}, state, "push")
+            reply_then_mark(from, reply, state, along)
+
+          # false (a kind this connection does not render, or the offer is late) or
+          # `{:capped, told}` (over the wake cap)
+          sent? ->
+            how({:reply, sent?, state}, state, "push")
+        end
+
+      nil ->
+        {:reply, false, state}
+    end
+  end
+
+  def handle_call({:offer, _event, _deadline, _which}, _from, state), do: {:reply, false, state}
+
+  # The quiet lines this session has not seen (`Hub.say/2` with `quiet: true`): they wake
+  # nothing, so they go along with what reaches it for another reason. A failed read sends
+  # none: they wait for the next delivery or `inbox`.
+  defp quiet_along(state) do
+    # those already written with an item that waits for its ack are not sent twice
+    held = state.along |> Map.values() |> List.flatten() |> MapSet.new(& &1.id)
+
+    state.ep.name
+    |> Hub.quiet_lines(Hub.Numbers.of(state.ep))
+    |> Enum.reject(&MapSet.member?(held, &1.id))
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error(
+        "hub: reading quiet lines for #{state.ep.name} failed: #{Exception.message(e)}"
+      )
+
+      []
+  end
+
+  # What goes with an event pushed to `state`'s connection: `{quiet lines, event}`. To a
+  # connection that renders lines, its quiet ones, written in the event's write (each a line
+  # event) and not counted against the wake cap: the event woke it.
+  #
+  # Not to a Codex push connection (`CodexPush`, harness "codex"): it runs `codex queue` for each
+  # event it takes, a turn of its own after the running one, so a line pushed along would start
+  # a turn. Its event says how many wait instead (`quiet_waiting` in its meta, when any), for
+  # the client to name `inbox`, where they are listed.
+  defp push_along(%{harness: "codex"} = state, event) do
+    n =
+      if "line" in state.push_kinds,
+        do: Hub.quiet_waiting(state.ep.name, Hub.Numbers.of(state.ep)),
+        else: 0
+
+    case n do
+      0 ->
+        {[], event}
+
+      n ->
+        {[], Map.update(event, "meta", %{"quiet_waiting" => n}, &Map.put(&1, "quiet_waiting", n))}
+    end
+  end
+
+  defp push_along(state, event) do
+    if "line" in state.push_kinds, do: {quiet_along(state), event}, else: {[], event}
+  end
+
+  # The offerer has its word first: marking the lines shown (a database write each) comes after,
+  # so it adds nothing to the time the offerer waits (`Hub.Presence.offer_one/3`).
+  defp reply_then_mark(_from, reply, state, []), do: {:reply, reply, state}
+
+  defp reply_then_mark(from, reply, state, along) do
+    GenServer.reply(from, reply)
+    Hub.lines_shown(along)
+    {:noreply, state}
+  end
+
+  # Quiet lines written with a result or event that waits for the client's `ack`: shown at that
+  # ack (`along_acked/2`); not shown if it never comes, so they go along with a later delivery.
+  defp hold_along(state, _ref, []), do: state
+
+  defp hold_along(state, ref, along), do: put_in(state.along[ref], along)
+
+  # `shown?` true at the ack that took the item they went with; false drops them unmarked. A
+  # partial ack (`shown`: the call ids the listener printed or kept) marks only those: the
+  # rest goes along with a later delivery.
+  defp along_acked(state, ref, shown?, ids \\ nil) do
+    {along, rest} = Map.pop(state.along, ref, [])
+    along = if is_list(ids), do: Enum.filter(along, &(&1.id in ids)), else: along
+    if shown?, do: Hub.lines_shown(along)
+    %{state | along: rest}
+  end
+
+  defp push_db do
+    Hub.db_id()
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.warning("hub database id failed, a push goes without a ref: #{Exception.message(e)}")
+      nil
+  end
+
+  # the `ask` waiting on the call a `not_running` or `held` event is about, when its client
+  # hears that word (an `ask` that ends at a hold takes the hold as its result instead)
+  defp heard(waits, %{"kind" => kind} = meta) when kind in ~w(not_running held) do
+    Enum.find_value(waits, fn {ref, w} ->
+      if kind in List.wrap(w[:hears]) and not (kind == "held" and w[:ends_on_held] == true) and
+           Hub.Tools.wants?(w, %{meta | "kind" => "answer"}),
+         do: {:heard, ref}
+    end)
+  end
+
+  defp heard(_waits, _meta), do: nil
+
+  # the shell's line for a hold names the call and the callee, not the question (`status` has it)
+  defp heard_text(_event, %{"kind" => "held"} = meta, state),
+    do: Hub.Tools.held_heard_text(meta, state.ep.name)
+
+  defp heard_text(event, _meta, _state), do: event["content"]
+
+  # A hold of the call an `ask` waits on ends that wait as its answer would: the session's
+  # own call, so not counted against its wake cap, as an answer is not
+  defp own_wake(_state, %{type: :answer}, %{"kind" => "held"}), do: {:ok, nil, nil}
+  defp own_wake(state, _wait, meta), do: wake(state, meta)
+
+  # An item other names started counts against this session's wake cap (`Hub.WakeCap`):
+  # `{:ok, token, notice}` (`token`: the wake counted, nil when none was; `notice`: what the
+  # cap held, for the first item pushed after a hold, else nil), or `{:capped, free_in_ms}`
+  # (not counted, and held), or `{:capped, free_in_ms, told}` (not counted, and held; `told`:
+  # what the offer round tells the sender if no connection takes it, `Hub.Presence`). An
+  # answer to a wait for it (`:answer`, `:answers`) never gets here as a counted kind.
+  defp wake(state, meta) do
+    case Hub.WakeCap.item(meta) do
+      nil ->
+        {:ok, nil, nil}
+
+      item ->
+        key = Hub.WakeCap.key(state.ep)
+
+        case Hub.WakeCap.take(key, state.ep.name, item) do
+          {:capped, _} ->
+            {_first, free_in, told} =
+              Hub.WakeCap.held(key, state.ep.name, [elem(item, 1)], :defer)
+
+            {:capped, free_in, told}
+
+          {:ok, token, notice} ->
+            {:ok, token, notice}
+
+          # counted for this session already (another of its connections took it), or not
+          # counted at all (the cap is off, the counter did not answer): free here
+          _ ->
+            {:ok, nil, nil}
+        end
+    end
+  end
+
+  # a wake counted for an item that did not go out (late, or the write failed) goes back
+  # (`Hub.WakeCap.give_back/2` ignores a nil token: nothing was counted)
+  defp give_back(state, _meta, {:ok, token, _}),
+    do: Hub.WakeCap.give_back(Hub.WakeCap.key(state.ep), token)
+
+  defp give_back_wake(state, {:ok, token, _}),
+    do: Hub.WakeCap.give_back_wake(Hub.WakeCap.key(state.ep), token)
+
+  defp give_back_wake(_state, _woke), do: :ok
+
+  # The first item pushed after a hold says, before the hub's frame, what the cap held: a
+  # statement of the hub's, as the batch's `wake_cap` field is for a wait. To a Codex session's
+  # push the count goes in the meta too (`wake_cap_held`): its client builds its line from the
+  # meta and never shows the content (`CodexPush`), and leaves the key out of what it
+  # confirms by, as an offer made again carries no notice. Other push clients key on the meta
+  # (the Amp plugin): they get none.
+  defp with_notice(_state, event, nil), do: event
+
+  defp with_notice(state, %{"content" => content} = event, notice) when is_binary(content) do
+    %{event | "content" => "Hub: " <> Hub.WakeCap.notice(notice) <> ".\n\n" <> content}
+    |> held_meta(state, notice)
+  end
+
+  defp with_notice(state, event, notice), do: held_meta(event, state, notice)
+
+  defp held_meta(event, %{harness: "codex"}, %{held: n}) when is_integer(n) and n > 0,
+    do: Map.put(event, "meta", Map.put(event["meta"] || %{}, "wake_cap_held", n))
+
+  defp held_meta(event, _state, _notice), do: event
+
+  defp batch_now?(state, meta) do
+    case Hub.WakeCap.holding(Hub.WakeCap.key(state.ep)) do
+      :free -> true
+      :full -> not Hub.WakeCap.counted?(meta["kind"])
+      :none -> false
+    end
+  end
+
+  # A request another connection of the name may take is taken here, not declined for the
+  # batch: the batch reads the inbox while the offer round goes on, and both would show it.
+  # What the cap holds stays held, for this session's next batch.
+  defp shared_request?(state, %{"kind" => "request"}),
+    do: Hub.Presence.listener_beside?(state.ep.name, Hub.Numbers.of(state.ep))
+
+  defp shared_request?(_state, _meta), do: false
+
+  defp held_beside(state) do
+    with %{} = held <- Hub.WakeCap.held_now(Hub.WakeCap.key(state.ep)),
+         do: Map.put(held, :beside, true)
+  end
+
+  # A wait of a session whose cap holds items takes the batch now (`{:wake_cap_free, ref}`).
+  defp free_now(state, ref) do
+    case state.waits do
+      %{^ref => %{cap_timer: :now}} ->
+        state
+
+      %{^ref => wait} ->
+        if is_reference(timer = wait[:cap_timer]), do: Process.cancel_timer(timer)
+        send(self(), {:wake_cap_free, ref})
+        %{state | waits: Map.put(state.waits, ref, Map.put(wait, :cap_timer, :now))}
+
+      _ ->
+        state
+    end
+  end
+
+  # A new `listen` of conversation `number`: held first, then an older one on this connection
+  # ends (the order they started in decides). Then it looks at once.
+  defp listen_start(number, ref, ep) do
+    # the call proves the tool: this `agy`'s conversations are told to call `listen` again
+    if is_binary(ep.number_key),
+      do: Hub.Numbers.listen_called(Hub.Numbers.process(ep.number_key))
+
+    seq = System.unique_integer([:monotonic])
+    Hub.Presence.listening_for(number, {seq, ref})
+
+    # one per connection: an older one here ends. One on another connection (another `agy` that
+    # has the conversation open, or a client re-sending its held listen after a hub restart)
+    # stays held beside it: the wake marks (`Hub.agy_wake/1`) wake the conversation once.
+    for {pid, {other_seq, other}} <- Hub.Presence.listens(number),
+        pid == self() and other_seq < seq,
+        do: send(pid, {:listen_replaced, other})
+
+    send(self(), {:listen_check, ref})
+  end
+
+  # Would the hub wake the conversation now (`Hub.agy_wake/1`)? Then the one result, and the
+  # wake given back if it cannot be written. Over the cap it waits for the cap's timer; with
+  # nothing new, or a busy database, for the next offer or its own timer.
+  defp listen_check(state, ref) do
+    case state.waits do
+      %{^ref => %{type: :listen, number: number} = wait} ->
+        case db_safely("listen", fn -> Hub.agy_wake(number) end) do
+          # No ack, unlike a push listener that confirms: a result written is a wake given.
+          # A cancel that crosses it (the client has dropped the call and sends `unwait` for
+          # a ref already answered) loses that one wake rather than risking two. The
+          # conversation went on without the listen or ended: a turn that goes on has the
+          # hook, whose reminder keeps its own mark, not this one (`mail/3`), and an ended
+          # one has nobody to wake. With an ack, a lost ack would wake it a second time for
+          # the same mail, a model step for nothing.
+          #
+          # No longer held before the result goes out: a Stop hook that asks as soon as the
+          # conversation has it reads `listening` false.
+          %{wake: true} = woke ->
+            stop_timers(wait)
+            state = listen_done(state, ref, wait)
+            text = Hub.Tools.listen_text(woke[:notice])
+            sent? = result(state.sock, ref, text, false, %{"woke" => true}) == :ok
+            unless sent?, do: Hub.agy_wake_unused(number, woke.undo, woke[:claimed] || [])
+            state
+
+          %{wake: false, why: {:capped, free_in}} ->
+            cap_timer(state, ref, free_in)
+
+          _ ->
+            state
+        end
+
+      _ ->
+        state
+    end
+  end
+
+  defp listen_done(state, ref, wait) do
+    Hub.Presence.done_waiting(state.ep.name, ref)
+    Hub.Presence.done_listening(wait.number, ref)
+    %{state | waits: Map.delete(state.waits, ref)}
+  end
+
+  # an offer asks each held `listen` to look, once however many come before it looks
+  defp poke_listens(state) do
+    waits =
+      Map.new(state.waits, fn
+        {ref, %{type: :listen} = wait} when not is_map_key(wait, :poked) ->
+          send(self(), {:listen_check, ref})
+          {ref, Map.put(wait, :poked, true)}
+
+        other ->
+          other
+      end)
+
+    %{state | waits: waits}
+  end
+
+  # a wait's own timer and its cap timer, if it has one
+  defp stop_timers(wait) do
+    Process.cancel_timer(wait.timer)
+    if is_reference(timer = wait[:cap_timer]), do: Process.cancel_timer(timer)
+  end
+
+  # One cap timer per wait: when it fires, the wait takes what the cap held, if a wake is free.
+  defp cap_timer(state, ref, free_in) do
+    case state.waits do
+      %{^ref => %{cap_timer: _}} ->
+        state
+
+      %{^ref => wait} ->
+        # never sooner than 100 ms: a counter that cannot say when spins no loop
+        timer = Process.send_after(self(), {:wake_cap_free, ref}, max(free_in + 1, 100))
+        %{state | waits: Map.put(state.waits, ref, Map.put(wait, :cap_timer, timer))}
+
+      _ ->
+        state
+    end
+  end
+
+  # A taken offer says how this connection took it, for the `delivered` event's meta.
+  defp how({:reply, true, new_state}, state, how), do: {:reply, taken_how(state, how), new_state}
+  defp how(reply, _state, _how), do: reply
+
+  # with the session number this connection counts as (`Hub.Numbers`), when it has one
+  defp taken_how(state, how) do
+    taken =
+      if state.harness, do: %{"how" => how, "harness" => state.harness}, else: %{"how" => how}
+
+    case state.ep && Hub.Numbers.of(state.ep) do
+      number when is_binary(number) -> Map.put(taken, "session", number)
+      _ -> taken
+    end
+  end
+
+  defp conn_harness(h) when is_binary(h),
+    do: if(Regex.match?(~r/\A[A-Za-z0-9._-]{1,40}\z/, h), do: h)
+
+  defp conn_harness(_), do: nil
+
+  # One answer of an `ask` to several callees: its own line now (delivered once written), and
+  # the tool's result when it was the last one. A wait with `ack` and `hold` holds it unmarked
+  # (`:held`, in `Hub.HeldAnswers`) until the result is shown: the set is taken at the result's
+  # `ack` (`hold_answers/4`), let go at a release (`release_held/2`).
+  defp answer_part(state, ref, event, meta) do
+    wait = state.waits[ref]
+    id = String.to_integer(meta["call_id"])
+
+    line = %{
+      "type" => "answer",
+      "ref" => ref,
+      "call_id" => id,
+      "status" => meta["status"],
+      "text" => event["content"],
+      # held until the result's `ack`: a result that does not come so leaves it to come again
+      "held_answer" => wait[:ack] == true
+    }
+
+    reg? = wait[:ack] == true and match?({:ok, _}, Registry.register(Hub.HeldAnswers, id, nil))
+
+    if write(state.sock, line) == :ok do
+      wait = %{wait | got: Map.put(wait.got, id, meta["status"])}
+      took = if wait[:ack], do: :held, else: true
+
+      if map_size(wait.got) == map_size(wait.calls) do
+        stop_timers(wait)
+        {text, worst} = Hub.Tools.answers_text(wait)
+        sent? = result(state.sock, ref, text, false, %{"status" => worst}) == :ok
+        state = %{state | waits: Map.delete(state.waits, ref)}
+        {:reply, took, hold_answers(state, ref, wait, sent?)}
+      else
+        {:reply, took, %{state | waits: Map.put(state.waits, ref, wait)}}
+      end
+    else
+      if reg?, do: Registry.unregister(Hub.HeldAnswers, id)
+      {:reply, false, state}
+    end
+  end
+
+  # The answers an `ask` to several with `ack` showed in its result: one batch under the wait's
+  # ref, taken at its `ack`, let go (and offered again) by `release_held/2` at an unwait, a
+  # close, the next tool call after a takeover, or the 60 s timer.
+  # `got` has each call's status, all `Hub.taken/2` needs to mark it.
+  defp hold_answers(state, ref, %{ack: true, got: got}, true) when map_size(got) > 0 do
+    answers = for {id, status} <- got, do: %Hub.Call{id: id, status: status}
+    token = make_ref()
+    batch = %{requests: [], answers: answers, result_token: token}
+    ms = Hub.config()[:result_ack_ms] || @result_ack_ms
+    Process.send_after(self(), {:offer_expired, ref, token}, ms)
+
+    put_in(state.acks[ref], {:batch, batch, taken_how(state, "waiting")})
+  end
+
+  defp hold_answers(state, ref, %{ack: true} = wait, false) do
+    release_held(%{ref => wait}, %{})
+    state
+  end
+
+  defp hold_answers(state, _ref, _wait, _sent?), do: state
+
+  # An `ask` to several that ended unconfirmed (`unwait`, a close): what it held goes the
+  # normal way now (the hook's waiter, push, `inbox`), not at the next retry a minute later.
+  defp release_held(waits, acks) do
+    case held_ids(waits, acks) do
+      [] ->
+        :ok
+
+      ids ->
+        Enum.each(ids, &Registry.unregister(Hub.HeldAnswers, &1))
+        db_safely("release", fn -> Hub.reoffer_answers(ids) end)
+    end
+  end
+
+  defp held_ids(waits, acks) do
+    held = for {_, %{type: :answers, ack: true, got: got}} <- waits, id <- Map.keys(got), do: id
+    given = for {_, {:batch, %{result_token: _, answers: cs}, _}} <- acks, c <- cs, do: c.id
+    Enum.uniq(held ++ given)
+  end
+
+  defp late?(deadline), do: System.monotonic_time(:millisecond) > deadline
+
+  # Held until its ack or the connection's end, and no longer than its offerer waits
+  # (`Hub.Presence.offer_one/3`): a listener that never says leaves nothing behind, its wake given back.
+  defp hold_offer(state, ref, {:offer, from, _how, _meta, _woke, deadline} = offer) do
+    wait = deadline + @send_timeout_ms + 1_000 - System.monotonic_time(:millisecond)
+    Process.send_after(self(), {:offer_expired, ref, from}, max(wait, 0) + 1)
+    put_in(state.acks[ref], offer)
+  end
+
+  # per VM: a push ref from before a restart never names one of this hub's (a child passes the
+  # plugin's late word on to its new connection)
+  defp boot do
+    with nil <- :persistent_term.get({__MODULE__, :boot}, nil) do
+      boot = Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false)
+      :persistent_term.put({__MODULE__, :boot}, boot)
+      boot
+    end
+  end
+
+  # ---------------------------------------------------------------- protocol
+
+  # The attach line carries the name's secret: a failure here is logged by its message only,
+  # never with the line (see also `format_status/1`).
+  defp handle_msg(%{"type" => "attach"} = msg, %{mode: nil} = state) do
+    attach(msg, %{state | harness: conn_harness(msg["harness"])})
+  rescue
+    e ->
+      Logger.error("hub attach of #{inspect(msg["name"])} failed: #{Exception.message(e)}")
+      reject(state, "hub error attaching" <> retry_if_busy(e))
+  end
+
+  # the listener showed what this ref sent: an offer is taken now, a batch marked
+  defp handle_msg(%{"type" => "ack", "ref" => ref} = msg, %{mode: :attached} = state) do
+    refused? = msg["taken"] == false
+
+    case Map.pop(state.acks, ref) do
+      # refused (`"taken": false`) is a word for a pushed event only: a wait's offer or an inbox
+      # batch was printed to its session, so such a line is no ack at all (kept as it was)
+      {{:offer, _, how, _, _, _}, _} when refused? and :erlang.map_get("how", how) != "push" ->
+        state
+
+      {{:batch, _, _}, _} when refused? ->
+        state
+
+      # later than its offerer waits (`Hub.Presence.offer_one/3`): counted as not taken there
+      # and offered again, so its wake is not used either; refused (the Amp plugin's word for
+      # one it may have shown already): not taken, at once, so the offerer does not wait it out
+      {{:offer, from, how, meta, woke, deadline}, acks} ->
+        taken? =
+          cond do
+            late?(deadline + @send_timeout_ms + 1_000) ->
+              give_back(state, meta, woke)
+              false
+
+            refused? ->
+              GenServer.reply(from, false)
+              give_back(state, meta, woke)
+              if meta["kind"] == "answer", do: Hub.answer_refused_async(meta["call_id"], self())
+              false
+
+            true ->
+              GenServer.reply(from, how)
+              # taken, and told in the turn of another item taken with it (the Codex push joins
+              # what waits together): one turn counts one wake, so this item's goes back; only
+              # the wake: the item was taken, and a held notice it carried was said in that turn
+              if msg["joined"] == true and is_map(how) and how["how"] == "push",
+                do: give_back_wake(state, woke)
+
+              true
+          end
+
+        along_acked(%{state | acks: acks}, ref, taken?, msg["shown"])
+
+      {{:batch, batch, how}, acks} ->
+        taken(shown_only(batch, msg["shown"]), how)
+        Enum.each(batch.answers, &Registry.unregister(Hub.HeldAnswers, &1.id))
+        %{state | acks: acks}
+
+      {nil, _} ->
+        state
+    end
+  end
+
+  # the client gave up the tool call `ref` (MCP `notifications/cancelled`): its wait ends with
+  # nothing written, and what was written and not yet confirmed is put back as on a close
+  defp handle_msg(%{"type" => "unwait", "ref" => ref}, %{mode: :attached} = state) do
+    {wait, waits} = Map.pop(state.waits, ref)
+    if wait, do: stop_timers(wait)
+    if wait[:type] in [:any, :listen], do: Hub.Presence.done_waiting(state.ep.name, ref)
+    if wait[:type] == :any, do: wait_ended(state, wait, "cancelled")
+    if wait[:type] == :listen, do: Hub.Presence.done_listening(wait.number, ref)
+    {held, acks} = Map.split(state.acks, [ref])
+    unconfirmed(%{state | acks: held})
+    release_held(if(wait, do: %{ref => wait}, else: %{}), held)
+    along_acked(%{state | waits: waits, acks: acks}, ref, false)
+  end
+
+  defp handle_msg(%{"type" => "tool", "ref" => ref}, %{mode: :attached, taken_over: true} = state) do
+    result(state.sock, ref, taken_over(state.ep), true)
+    :gen_tcp.close(state.sock)
+    # it ends with no state: what it held unconfirmed is let go here, not in terminate
+    unconfirmed(state)
+    release_held(%{}, state.acks)
+    nil
+  end
+
+  # A ref still open here (a wait, or a result not confirmed) names that one: a second call
+  # under it would orphan the first's timers and held answers. Clients number their refs.
+  defp handle_msg(
+         %{"type" => "tool", "ref" => ref, "name" => name},
+         %{mode: :attached, waits: waits, acks: acks} = state
+       )
+       when is_map_key(waits, ref) or is_map_key(acks, ref) do
+    result(
+      state.sock,
+      ref,
+      "#{tool_name(name)} refused: ref #{inspect(ref)} is still open on this connection (a wait, or a " <>
+        "result not confirmed yet); give each tool call a ref of its own",
+      true
+    )
+
+    state
+  end
+
+  defp handle_msg(
+         %{"type" => "tool", "ref" => ref, "name" => name} = msg,
+         %{mode: :attached} = state
+       ) do
+    unless state.read_only, do: touch(state.ep.name)
+
+    reply =
+      try do
+        cond do
+          state.read_only and name not in Hub.Tools.read_only() ->
+            {:reply, "#{tool_name(name)} needs an attached (registered) connection", true}
+
+          map_size(state.waits) >= @max_waits and Hub.Tools.waits?(name, msg["args"] || %{}) ->
+            {:reply,
+             "#{name} refused: this connection already holds #{@max_waits} open waits, the " <>
+               "most one connection may; let one end first (its answer, its time, or `unwait`)",
+             true}
+
+          name == "agents" and map_size(state.async) >= @max_async ->
+            {:reply,
+             "agents refused: this connection already has #{@max_async} `agents` calls " <>
+               "being answered, the most one connection may; wait for their results", true}
+
+          not state.authenticated and name not in Hub.Tools.secretless() ->
+            {:reply,
+             "#{state.ep.name} is owned by another session; #{tool_name(name)} needs its secret " <>
+               "(bin/hub keeps it in hub/names/#{state.ep.name} next to the hub socket)", true}
+
+          true ->
+            Hub.Tools.handle(name, msg["args"] || %{}, state.ep)
+        end
+      rescue
+        e ->
+          Logger.error("hub tool #{tool_name(name)} failed: #{Exception.message(e)}")
+          {:reply, "hub error handling #{tool_name(name)}" <> retry_if_busy(e), true}
+      end
+
+    case reply do
+      {:reply, text, error?} ->
+        result(state.sock, ref, text, error?)
+        state
+
+      {:reply, text, error?, extra} ->
+        result(state.sock, ref, text, error?, extra)
+        state
+
+      # a closed call's outcome for `await`: handed back only if the client got it, and with
+      # `ack` only once it says it showed it (as a batch: no offerer waits on it)
+      {:outcome, text, call} ->
+        {batch, how} = {%{requests: [], answers: [call]}, taken_how(state, "waiting")}
+
+        cond do
+          result(state.sock, ref, text, false, %{"status" => call.status}) != :ok ->
+            state
+
+          msg["ack"] == true ->
+            put_in(state.acks[ref], {:batch, batch, how})
+
+          true ->
+            taken(batch, how)
+            state
+        end
+
+      # delivered only if the client got it: otherwise it stays in the inbox. A wait that found
+      # something new at once (its batch has `wait_since`) was a listener all the same, for
+      # what an asker is told of this session (`Hub.Tools.callee/2`): begun and ended now.
+      {:inbox, text, batch} ->
+        if Map.has_key?(batch, :wait_since) do
+          Hub.Presence.wait_began(state.ep.name, Hub.Numbers.of(state.ep))
+          wait_ended(state, %{}, "delivered")
+        end
+
+        send_inbox(state, ref, text, batch, msg["ack"] == true)
+
+      {:async, fun} ->
+        me = self()
+
+        # the result goes back whatever happens in the task, so the count comes down again
+        Task.Supervisor.start_child(Hub.TaskSup, fn ->
+          {:reply, text, error?} =
+            try do
+              db_safely(name, fn ->
+                {text, error?} = fun.()
+                {:reply, text, error?}
+              end)
+            catch
+              kind, reason ->
+                Logger.error(
+                  "hub tool #{tool_name(name)} failed: #{Exception.format_banner(kind, reason)}"
+                )
+
+                {:reply, "hub error handling #{tool_name(name)}", true}
+            end
+
+          send(me, {:async_result, self(), ref, text, error?})
+        end)
+        |> case do
+          # watched too: a task killed from outside sends nothing, and the count comes down
+          {:ok, pid} -> %{state | async: Map.put(state.async, pid, Process.monitor(pid))}
+          _ -> state
+        end
+
+      {:wait, wait, ms, then_dispatch} ->
+        # An `ask` that waits learns its call id at once, so a client that loses the hub
+        # while waiting can say which call to look for (clients skip lines they do not know).
+        case wait do
+          %{type: :answer, call_id: id} ->
+            write(
+              state.sock,
+              put_if(
+                %{"type" => "accepted", "ref" => ref, "call_id" => id},
+                wait[:warning],
+                "warning",
+                wait[:warning]
+              )
+              # where the callee stands (`Hub.Tools.callee/2`)
+              |> put_if(wait[:callee], "callee", wait[:callee])
+            )
+
+          %{type: :answers, calls: calls} ->
+            ids = calls |> Map.keys() |> Enum.sort()
+
+            write(
+              state.sock,
+              put_if(
+                %{"type" => "accepted", "ref" => ref, "call_ids" => ids},
+                wait[:warning],
+                "warning",
+                wait[:warning]
+              )
+              |> put_if(wait[:callees] not in [nil, []], "callees", wait[:callees])
+            )
+
+          _ ->
+            :ok
+        end
+
+        # an `ask` (or `await`) of a client that hears `not_running` or `held` gets that word
+        # mid-wait and waits on (`heard/2`); one whose client asks `ends_on: ["held"]` (the MCP
+        # server: a tool call shows nothing before it returns) ends at a hold of its one call
+        # instead. Keys an older hub does not read; an older client sends neither.
+        hears = Enum.filter(List.wrap(msg["hears"]), &(&1 in ~w(not_running held)))
+
+        wait =
+          if wait.type in [:answer, :answers] and hears != [],
+            do: Map.put(wait, :hears, hears),
+            else: wait
+
+        wait =
+          if wait.type == :answer and "held" in List.wrap(msg["ends_on"]),
+            do: Map.put(wait, :ends_on_held, true),
+            else: wait
+
+        # a listener that confirms what it showed (`send_inbox/5`, the offer); an `ask` to several
+        # only with `hold` too: the MCP client shows its lines in the result, the CLI prints each
+        wait =
+          if msg["ack"] == true and
+               (wait.type in [:any, :answer] or (wait.type == :answers and msg["hold"] == true)),
+             do: Map.put(wait, :ack, true),
+             else: wait
+
+        tick = if wait.type == :listen, do: :listen_tick, else: :wait_expired
+        timer = Process.send_after(self(), {tick, ref}, ms)
+        Enum.each(List.wrap(then_dispatch), &Hub.dispatch_async/1)
+        # a wait for anything new hears a new request: `agents` lists the name as waiting
+        if wait.type in [:any, :listen], do: Hub.Presence.waiting(state.ep.name, ref)
+
+        wait =
+          if wait.type == :any do
+            number = Hub.Numbers.of(state.ep)
+            Hub.Presence.wait_began(state.ep.name, number)
+            Map.put(wait, :listened_as, number)
+          else
+            wait
+          end
+
+        if wait.type == :listen, do: listen_start(wait.number, ref, state.ep)
+        {capped, wait} = Map.pop(wait, :capped)
+        state = %{state | waits: Map.put(state.waits, ref, Map.put(wait, :timer, timer))}
+        if capped, do: cap_timer(state, ref, capped), else: state
+    end
+  end
+
+  defp handle_msg(%{"type" => "tail"} = msg, %{mode: nil} = state), do: start_tail(msg, state)
+  defp handle_msg(%{"type" => "held"}, %{mode: nil} = state), do: held_list(state)
+  defp handle_msg(%{"type" => "online"}, %{mode: nil} = state), do: online_list(state)
+  defp handle_msg(%{"type" => "stats"} = msg, %{mode: nil} = state), do: stats(msg, state)
+  defp handle_msg(%{"type" => "mail"} = msg, %{mode: nil} = state), do: mail(msg, state)
+
+  defp handle_msg(%{"type" => "shared_mail"} = msg, %{mode: nil} = state),
+    do: shared_mail(msg, state)
+
+  defp handle_msg(%{"type" => "session_name"} = msg, %{mode: nil} = state),
+    do: session_name(msg, state)
+
+  defp handle_msg(%{"type" => "channels"}, %{mode: nil} = state), do: channels_list(state)
+  defp handle_msg(%{"type" => "export"} = msg, %{mode: nil} = state), do: export_page(msg, state)
+
+  # The reason's words are part of the wire: a client reads exactly this text as "a hub that
+  # does not know this message" (an older one), so they stay, `hello` included.
+  defp handle_msg(_msg, %{mode: nil} = state), do: reject(state, "hello or attach first")
+  defp handle_msg(_msg, state), do: state
+
+  # ---------------------------------------------------------------- held
+
+  # `hub held`: every call held now for a person (`Hub.held_calls/0`), as one reply, then the
+  # connection closes. Like a tail: no name, no presence, nothing written.
+  defp held_list(state) do
+    calls =
+      for c <- Hub.held_calls() do
+        c
+        |> Hub.held_view()
+        |> Map.new(fn
+          {k, %DateTime{} = at} -> {k, DateTime.to_iso8601(at)}
+          pair -> pair
+        end)
+      end
+
+    reply =
+      put_upgrade(%{
+        "type" => "held_list",
+        "host" => Hub.host(),
+        "build" => Hub.Build.current(),
+        "now" => DateTime.to_iso8601(DateTime.utc_now()),
+        "calls" => calls,
+        # not holds: items a session's wake cap keeps queued (`Hub.WakeCap`), apart from them
+        "wake_capped" =>
+          for c <- Hub.WakeCap.capped() do
+            %{
+              "name" => c.name,
+              "session" => c.session,
+              "held" => c.held,
+              "until" => DateTime.to_iso8601(c.until)
+            }
+          end
+      })
+      |> with_reclaims()
+
+    write(state.sock, reply)
+    :gen_tcp.close(state.sock)
+    nil
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub held failed: #{Exception.message(e)}")
+      reject(state, "hub error reading the held calls" <> @retry)
+  end
+
+  # Folder names taken again and again (`Hub.Stats.reclaimed_often/1`), for the doctor: a
+  # program that starts a harness in one folder over and over. Its read failing costs the held
+  # calls nothing: the keys are left out, and the doctor says it does not know.
+  defp with_reclaims(reply) do
+    rows =
+      for r <- Hub.Stats.reclaimed_often() do
+        %{"name" => r.name, "harness" => r.harness, "last_hour" => r.last_hour}
+      end
+
+    Map.merge(reply, %{
+      "reclaimed_often" => rows,
+      "reclaims_per_hour" => Hub.Stats.reclaims_per_hour()
+    })
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.warning("hub held: the names taken again were not read: #{Exception.message(e)}")
+      reply
+  end
+
+  # ---------------------------------------------------------------- online
+
+  # `hub.doctor`: who is online now, by name: its harness, how many sessions it has
+  # (`Hub.Presence.sessions/1`) and how many of them listen; for an Antigravity name also how
+  # many `agy` processes hold it and how many of their servers offer `listen`
+  # (`Hub.Presence.offers_listen?/1`), so the doctor can name one started before
+  # `hub.setup --antigravity --listen`; and how many of its connections are MCP servers under
+  # Codex's shared app server (`Hub.Presence.shared/1`), which have no session and no push;
+  # and which client build runs each of its MCP servers and listeners (`clients`). One reply, then the connection closes: no name, no
+  # presence, nothing written; no folders, descriptions, process keys or session contents.
+  defp online_list(state) do
+    names = Enum.sort(Hub.Presence.online_names())
+    harnesses = Hub.harnesses(names)
+
+    rows =
+      for name <- names do
+        %{sessions: sessions} = Hub.Presence.sessions(name)
+
+        row = %{
+          "name" => name,
+          "harness" => harnesses[name],
+          "sessions" => length(sessions),
+          "listening" => Enum.count(sessions, &(&1.listening != "none")),
+          # MCP servers under Codex's shared app server (`Hub.Presence.shared/1`)
+          "shared" => Hub.Presence.shared(name),
+          # its MCP servers and listeners, each with its client build (`Hub.Presence.clients/1`)
+          "clients" => Hub.Presence.clients(name)
+        }
+
+        if harnesses[name] == "antigravity" do
+          agy = Hub.Presence.processes(name)
+
+          Map.merge(row, %{
+            "agy" => length(agy),
+            "agy_listen" => Enum.count(agy, &Hub.Presence.offers_listen?([&1]))
+          })
+        else
+          row
+        end
+      end
+
+    write(state.sock, %{"type" => "online_list", "host" => Hub.host(), "names" => rows})
+    :gen_tcp.close(state.sock)
+    nil
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub online failed: #{Exception.message(e)}")
+      reject(state, "hub error reading who is online" <> @retry)
+  end
+
+  # ---------------------------------------------------------------- stats
+
+  # `hub stats`: a read-only summary of this hub's ledger (`Hub.Stats`): counts, times and
+  # names, never a message's text. One reply, then the connection closes: no name, no
+  # presence, nothing written.
+  defp stats(msg, state) do
+    case Hub.Stats.options(msg) do
+      {:ok, opts} ->
+        write(state.sock, %{"type" => "stats", "stats" => Hub.Stats.summary(opts)})
+        :gen_tcp.close(state.sock)
+        nil
+
+      {:error, why} ->
+        reject(state, why)
+    end
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub stats failed: #{Exception.message(e)}")
+      reject(state, "hub error reading its ledger" <> @retry)
+  end
+
+  # ---------------------------------------------------------------- session_name
+
+  # A `hub` command in an `agy` agent's terminal, where `ps` shows no process above it (the
+  # probe of 2026-12-07): which name the `agy` process running conversation `session`
+  # (`antigravity:<id>`, from ANTIGRAVITY_CONVERSATION_ID) holds (`Hub.session_name/1`), so the
+  # command attaches as that name, with its secret from this user's store, and nobody gives
+  # `--as`. One reply, then the connection closes: no name, no presence, nothing written.
+  # Anyone who can open the socket may ask (it is this OS user's alone); beyond `agents`, which
+  # lists each name's connected sessions with their numbers, it gives the name for a
+  # conversation that has no connection now, or a subagent's, to one who knows its id (a UUID).
+  # `name` is null when the hub cannot tell: the client then does what it did before. The
+  # holder is found by its key: the MCP server sends its `agy` as `session_agent`.
+  defp session_name(%{"session" => number}, state) when is_binary(number) do
+    if Hub.Numbers.stated(%{"session" => number, "session_from" => "env"}).number do
+      write(state.sock, %{"type" => "session_name", "name" => Hub.session_name(number)})
+      :gen_tcp.close(state.sock)
+      nil
+    else
+      reject(state, "session_name: not a session number")
+    end
+  end
+
+  defp session_name(_msg, state), do: reject(state, "session_name: not a session number")
+
+  # ---------------------------------------------------------------- mail
+
+  # `hub antigravity-hook`, before every model call: whether session `session` has something
+  # unread (`Hub.mail/2`), one bit and an opaque mark, then the connection closes. Like `held`:
+  # no name, no presence, nothing written or taken. Anyone who can open the socket may ask
+  # (it is this OS user's alone), and learns no text, sender or count. `root`: the number of
+  # the session's root (an Antigravity child states it); another one makes it a child.
+  # `agent`: the session's agent process (`pid`, `started`), whose names count too: a
+  # conversation that never attached is still reached by the name its `agy` holds.
+  # `listening` (whether a `listen` of the conversation waits) is there only when that `agy`'s
+  # MCP server lists `listen` (`"listen": true` at its attach).
+  defp mail(%{"session" => number} = msg, state) when is_binary(number) do
+    if Hub.Numbers.stated(%{"session" => number, "session_from" => "hook"}).number do
+      process = process(msg["agent"])
+      seen(number, process, state.sock)
+      {new?, mark} = Hub.mail(number, Hub.Numbers.child_of?(number, msg["root"]), process)
+
+      # `listening` only when the conversation's `agy` lists the tool `listen` (its MCP server
+      # said so at attach): the hook tells a conversation to call `listen` only then, so no
+      # key, no line. The `agy` the hook sent, else the newest the number was seen under (an
+      # older one that lists `listen` says nothing of a resumed conversation's new `agy`).
+      offers? =
+        Hub.Presence.offers_listen?(process || List.first(Hub.Numbers.processes_by_time(number)))
+
+      reply =
+        %{"type" => "mail", "new" => new?, "mark" => mark}
+        |> put_if(offers?, "listening", Hub.Presence.listening_for?(number))
+
+      write(state.sock, reply)
+
+      :gen_tcp.close(state.sock)
+      nil
+    else
+      reject(state, "mail: not a session number")
+    end
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub mail failed: #{Exception.message(e)}")
+      reject(state, "hub error reading the mail" <> @retry)
+  end
+
+  defp mail(_msg, state), do: reject(state, "mail: not a session number")
+
+  # `hub codex-hook` under Codex's shared app server, at a prompt: what waits for the shared
+  # names of its folder (`Hub.SharedMail`), counts only, nothing marked. Like `online`: no
+  # name, no presence, nothing written.
+  defp shared_mail(%{"folder" => folder}, state)
+       when is_binary(folder) and byte_size(folder) <= 1024 do
+    if String.valid?(folder) and Path.type(folder) == :absolute and
+         not String.match?(folder, ~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u) do
+      write(state.sock, %{"type" => "shared_mail", "names" => Hub.SharedMail.counts(folder)})
+      :gen_tcp.close(state.sock)
+      nil
+    else
+      reject(state, "shared_mail: not a folder")
+    end
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub shared_mail failed: #{Exception.message(e)}")
+      reject(state, "hub error reading the mail" <> @retry)
+  end
+
+  defp shared_mail(_msg, state), do: reject(state, "shared_mail: not a folder")
+
+  # An Antigravity conversation's hook asked from under its `agy`: marked in memory for
+  # `session_name` (`Hub.Numbers.seen/2`), so a `hub` command in that conversation's terminal
+  # finds the name before the conversation has used a hub tool. Only when the hub's own `ps`
+  # shows the asking process under that process, and that process calls itself `agy` (the
+  # asker's pid comes from the socket, not from the message; `Hub.AgentProc.above?/2`): a
+  # process elsewhere that names another `agy`, or its own shell, marks nothing.
+  #
+  # The check runs before the reply: it needs the asker alive, and the hook exits as soon as
+  # it has its answer. It runs once per conversation and process an hour, passed or failed
+  # (`Hub.Numbers.seen_check?/2`), and one at a time in the whole hub (another question
+  # meanwhile goes without), so the hook waits for it once (one `ps`, about 30 ms, killed after
+  # a second), not at every model call.
+  defp seen("antigravity:" <> _ = number, process, sock) when is_binary(process) do
+    if Hub.Numbers.seen_check?(number, process) and Hub.Numbers.check_start() do
+      try do
+        case Hub.AgentProc.above?(Hub.AgentProc.peer_pid(sock), process) do
+          true ->
+            Hub.Numbers.seen(number, process)
+            Hub.Numbers.checked(number, process, :passed)
+
+          false ->
+            Hub.Numbers.checked(number, process, :failed)
+
+          :error ->
+            Hub.Numbers.checked(number, process, :error)
+        end
+      after
+        Hub.Numbers.check_done()
+      end
+    end
+  end
+
+  defp seen(_number, _process, _sock), do: :ok
+
+  # the agent process a hook stated (`PID@START`), or nil
+  defp process(agent) do
+    case Hub.AgentProc.key(agent) do
+      key when is_binary(key) -> Hub.Numbers.process(key)
+      _ -> nil
+    end
+  end
+
+  # ---------------------------------------------------------------- channels
+
+  # `hub channels`: every channel with a post (`Hub.channels/0`), as one reply, then the
+  # connection closes. Like `held`: no name, no presence, nothing written.
+  defp channels_list(state) do
+    channels =
+      for c <- Hub.channels() do
+        %{
+          "channel" => c.channel,
+          "last_at" => DateTime.to_iso8601(c.last_at),
+          "posts_day" => c.posts_day
+        }
+      end
+
+    reply =
+      put_upgrade(%{
+        "type" => "channels_list",
+        "host" => Hub.host(),
+        "build" => Hub.Build.current(),
+        "now" => DateTime.to_iso8601(DateTime.utc_now()),
+        "channels" => channels
+      })
+
+    write(state.sock, reply)
+    :gen_tcp.close(state.sock)
+    nil
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub channels failed: #{Exception.message(e)}")
+      reject(state, "hub error reading the channels" <> @retry)
+  end
+
+  # ---------------------------------------------------------------- export
+
+  # `hub export DIR` (`Hub.Export`): one page of threads as call ids (`"what": "threads"`, the
+  # default), of calls and their events (`"calls"`) or of channel posts (`"posts"`), as one
+  # reply, then the connection closes. Like `held`: no name, no presence, nothing written. The
+  # reply names the hub's data folder and socket, which the client refuses to write into.
+  defp export_page(msg, state) do
+    with {:ok, opts} <- Hub.Export.options(msg),
+         {:ok, page} <- export_what(msg["what"], opts) do
+      reply =
+        page
+        |> Map.merge(%{
+          "type" => "export_page",
+          "host" => Hub.host(),
+          "build" => Hub.Build.current(),
+          "data_dirs" => export_data_dirs()
+        })
+        |> put_upgrade()
+
+      write(state.sock, reply)
+      :gen_tcp.close(state.sock)
+      nil
+    else
+      {:error, why} -> reject(state, why)
+    end
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub export failed: #{Exception.message(e)}")
+      reject(state, "hub error reading the ledger" <> @retry)
+  end
+
+  defp export_what(what, opts) when what in [nil, "threads"],
+    do: {:ok, Hub.Export.threads_page(opts)}
+
+  defp export_what("calls", opts), do: {:ok, Hub.Export.calls_page(opts)}
+  defp export_what("posts", opts), do: {:ok, Hub.Export.posts_page(opts)}
+  defp export_what(_, _), do: {:error, "what must be threads, calls or posts"}
+
+  defp export_data_dirs do
+    db = Hub.repo().config()[:database]
+
+    [db && Path.dirname(Path.expand(db)), Path.dirname(Path.expand(Hub.Socket.socket_path()))]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+  end
+
+  # ---------------------------------------------------------------- tail
+
+  # `hub tail` (Hub.Tail): no name, no presence, nothing written; this connection only reads
+  # the ledger and writes it out. Lines it gets after the first are ignored. A client that
+  # stops reading blocks only this process, for at most `send_timeout_ms`; then the write
+  # fails and the connection closes (`write/2`). Nothing is queued for it in the hub: the
+  # next read starts from its cursor, so a client that comes back asks again from its last
+  # printed id and loses nothing.
+  defp start_tail(msg, state) do
+    with {:ok, filter} <- Hub.Tail.filter(msg),
+         {:ok, cursor} <- tail_cursor(msg["after"]),
+         {:ok, n} <- tail_lines(msg["n"]) do
+      # Read first: a database error refuses the tail before anything else is written.
+      last = Hub.Tail.last_id()
+
+      # Without `after`: from just before the last n events; the reads page through them.
+      cursor = cursor || Hub.Tail.scrollback_cursor(filter, n, last)
+
+      welcome =
+        %{
+          "type" => "tail_welcome",
+          "host" => Hub.host(),
+          "build" => Hub.Build.current(),
+          "hub_pid" => System.pid(),
+          "last_id" => last,
+          # a client filtering by channel checks this: an older hub ignores the filter
+          "channels" => true
+        }
+        |> put_upgrade()
+
+      tail = %{filter: filter, cursor: cursor, follow: msg["follow"] != false, caught_up: false}
+
+      if write(state.sock, welcome) == :ok do
+        send(self(), :tail_poll)
+        %{state | mode: :tail, tail: tail}
+      else
+        nil
+      end
+    else
+      {:error, reason} -> reject(state, "tail: " <> reason)
+    end
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub tail failed: #{Exception.message(e)}")
+      reject(state, "hub error starting the tail" <> @retry)
+  end
+
+  defp tail_cursor(nil), do: {:ok, nil}
+  defp tail_cursor(id) when is_integer(id) and id >= 0, do: {:ok, id}
+  defp tail_cursor(_), do: {:error, "after must be an event id (0 or more)"}
+
+  defp tail_lines(nil), do: {:ok, 50}
+  defp tail_lines(n) when is_integer(n) and n >= 0, do: {:ok, min(n, Hub.Tail.max_lines())}
+  defp tail_lines(_), do: {:error, "n must be a number of events (0 or more)"}
+
+  # One read past the cursor. A full page reads again at once (catching up); otherwise the
+  # cursor moves to the ledger's end as read before the query (past events the filter left
+  # out) and the next read comes after `tail_poll_ms`.
+  defp tail_poll(%{tail: tail} = state) do
+    hi = Hub.Tail.last_id()
+    rows = Hub.Tail.after_id(tail.filter, tail.cursor, hi)
+    full? = length(rows) == Hub.Tail.page_size()
+    cursor = if full?, do: List.last(rows)["id"], else: max(hi, tail.cursor)
+
+    with :ok <- write_rows(state.sock, rows),
+         :ok <- caught_up(state.sock, tail, full?, cursor) do
+      tail = %{tail | cursor: cursor, caught_up: tail.caught_up or not full?}
+
+      cond do
+        full? -> send(self(), :tail_poll)
+        tail.follow -> Process.send_after(self(), :tail_poll, Hub.config()[:tail_poll_ms] || 500)
+        true -> :ok
+      end
+
+      if tail.caught_up and not tail.follow do
+        :gen_tcp.close(state.sock)
+        {:stop, :normal, state}
+      else
+        {:noreply, %{state | tail: tail}}
+      end
+    else
+      {:error, _} ->
+        Logger.info("hub: closed a tail that stopped reading (at event #{tail.cursor})")
+        {:stop, :normal, state}
+    end
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub tail read failed (retrying): #{Exception.message(e)}")
+      Process.send_after(self(), :tail_poll, 1_000)
+      {:noreply, state}
+  end
+
+  # Once, when the scrollback and any catching up are written: where live begins.
+  defp caught_up(sock, %{caught_up: false}, false, cursor),
+    do: write(sock, %{"type" => "caught_up", "id" => cursor})
+
+  defp caught_up(_sock, _tail, _full?, _cursor), do: :ok
+
+  defp write_rows(sock, rows) do
+    Enum.reduce_while(rows, :ok, fn row, :ok ->
+      case write(sock, %{"type" => "ledger_event", "event" => row}) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp attach(msg, state) do
+    started = System.monotonic_time(:millisecond)
+
+    case Hub.Tools.attach(msg) do
+      {:ok, ep, info} ->
+        attached(ep, info, msg, state, started)
+
+      {:error, :named_attach_rollback} ->
+        Logger.warning("hub: named attach transaction returned :rollback", plain: true)
+        reject(state, "the hub could not finish attaching this session" <> @retry)
+
+      {:error, reason} ->
+        reject(state, reason)
+    end
+  end
+
+  # The claim is committed. Whatever fails from here on (a busy database in `holds?` or
+  # `wake`), the client does not get a new secret, so it is put back before the error goes on
+  # to `handle_msg`'s rescue.
+  defp attached(ep, info, msg, state, started) do
+    # A read-only connection (`register: false`) is not present for delivery either.
+    read_only? = msg["register"] == false
+    number = Hub.Tools.trusted_start(ep, Hub.Numbers.stated(msg))
+    # an Antigravity MCP server's own connection (`holder`): it holds the name for its `agy`
+    # process and takes nothing, so it neither pushes nor counts as listening; only a
+    # connection with no number is one
+    holder? = msg["holder"] == true and is_nil(number.number)
+    push? = msg["push"] == true and not read_only? and not holder?
+    kinds = if push?, do: Hub.Tools.push_kinds(msg["push_kinds"]), else: []
+    ep = %{ep | number: number.number, number_from: number.from, number_key: number.key}
+
+    # A read-only connection states nothing about its session either. One whose process now
+    # serves another session (`/clear`, a new thread) leaves the old number not running.
+    unless read_only? do
+      with {:moved, old} <- Hub.Numbers.report(number),
+           do: Hub.not_running_async(old, :moved)
+
+      Hub.Tools.follow_session(ep, number)
+
+      view =
+        Hub.Tools.attach_view(msg)
+        |> Map.put(:holder, holder?)
+        |> Map.put(:harness, state.harness)
+        |> Map.put(:offers_listen, msg["listen"] == true)
+
+      Hub.Presence.register(ep.name, push?, kinds, number, view)
+      Hub.Numbers.named(number.number, ep.name)
+    end
+
+    # A takeover that committed between our claim and our presence found nobody to tell.
+    if read_only? or Hub.Tools.holds?(ep.name, info.hash) do
+      state = %{state | push_kinds: kinds, push_ack: push? and msg["ack"] == true}
+      send_welcome(ep, info, state, read_only?, push?, started)
+    else
+      Hub.Presence.leave(ep.name)
+      reject(state, "#{ep.name} was taken over while attaching; attach again")
+    end
+  rescue
+    e ->
+      Hub.Presence.leave(ep.name)
+      if info[:secret], do: lost_welcome(ep.name, info, "the attach failed after the claim")
+      reraise e, __STACKTRACE__
+  end
+
+  # A new secret is committed before the welcome carries it out. If the client is gone by then
+  # (it waits 60 s; see `attach_deadline_ms`) or the write fails, nobody holds the secret, so
+  # the rotation is put back instead of locking the name until a `--takeover`. A busy database
+  # can make each step of an attach take up to the query timeout (30 s), so the hub gives up
+  # on a welcome it could only send after `attach_deadline_ms` (45 s), below the client's wait;
+  # checked after the last database step, right before the write.
+  defp send_welcome(ep, info, state, read_only?, push?, started) do
+    # The secret is written here once and nowhere else (no log, no ledger).
+    welcome =
+      %{
+        "type" => "welcome",
+        "name" => ep.name,
+        "kind" => ep.kind,
+        "host" => Hub.host(),
+        "build" => Hub.Build.current(),
+        # this hub routes by session number: a client's hook listeners may then listen per
+        # session under one name (a client sees an older hub by its absence)
+        "numbers" => true,
+        # `ask` takes `re` and `replaces`: a client must not send them to a hub without this,
+        # which would ignore them and open a plain call
+        "re" => true,
+        # `ask` takes `session` (`--session`): without this, an older hub would ignore it and
+        # send the call to whichever session takes it first
+        "session" => true,
+        # `say` takes `quiet`: without this, an older hub would ignore it and send a line that
+        # wakes its receiver
+        "quiet_lines" => true
+      }
+      |> put_upgrade()
+      |> put_if(info[:source], "source", info[:source])
+      |> put_if(info[:secret], "secret", info[:secret])
+      |> put_if(info[:took_over], "took_over", %{"connected_holders" => info[:holders]})
+      |> put_if(push?, "push_kinds", state.push_kinds)
+      |> put_listening(ep)
+
+    # Woken before the welcome: once a client sees it, wake has picked what was waiting, so
+    # calls the client makes next are not dispatched twice. Its offers to this connection
+    # queue behind this message, so they still arrive after the welcome.
+    unless read_only?, do: Hub.wake(ep.name, Hub.Numbers.of(ep))
+    deadline = Hub.config()[:attach_deadline_ms] || 45_000
+
+    if info[:secret] && System.monotonic_time(:millisecond) - started > deadline do
+      unless read_only?, do: Hub.Presence.leave(ep.name)
+      lost_welcome(ep.name, info, "the hub took too long")
+      reject(state, "the hub took too long to attach #{ep.name} (database busy)" <> @retry)
+    else
+      if write(state.sock, welcome) != :ok and info[:secret],
+        do: lost_welcome(ep.name, info, "the write failed")
+
+      attached_state(ep, info, state, read_only?, push?)
+    end
+  end
+
+  defp attached_state(ep, info, state, read_only?, push?) do
+    %{
+      state
+      | mode: :attached,
+        ep: ep,
+        push: push?,
+        read_only: read_only?,
+        authenticated: Map.get(info, :authenticated, true)
+    }
+  end
+
+  defp lost_welcome(name, info, why) do
+    if Hub.Tools.undo_rotation(name, info) do
+      Logger.warning(
+        "hub: the welcome for #{name} did not reach the client (#{why}); its new secret was " <>
+          "withdrawn and the name's previous owner (if any) holds it again",
+        plain: true
+      )
+    else
+      Logger.warning(
+        "hub: the welcome for #{name} did not reach the client (#{why}); " <>
+          "the name has changed hands since, nothing to undo",
+        plain: true
+      )
+    end
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error(
+        "hub: the welcome for #{name} did not reach the client (#{why}) and its new secret " <>
+          "could not be withdrawn (#{Exception.message(e)}); attach with --takeover to use the name"
+      )
+  end
+
+  defp taken_over(ep) do
+    "#{ep.name} was taken over by another session (--takeover); this connection no longer " <>
+      "holds the name and its calls stopped. Attach again with the new secret, or take the " <>
+      "name back with --takeover."
+  end
+
+  defp put_upgrade(map) do
+    case Hub.Upgrade.status() do
+      nil -> map
+      status -> Map.put(map, "upgrade", status)
+    end
+  end
+
+  # An Amp desktop thread's name (its key names the thread): whether anything listens for it,
+  # so the thread's shell can say so when it is nothing (its hub plugin loaded before an
+  # upgrade, still listening under the folder's name). Only there: a Claude Code session
+  # listens between turns, and has no connection while its shell runs a command.
+  defp put_listening(welcome, ep) do
+    if Hub.AgentProc.thread(ep.agent_key),
+      do: Map.put(welcome, "listening", Hub.Presence.listening_in(ep.name, Hub.Numbers.of(ep))),
+      else: welcome
+  end
+
+  defp put_if(map, nil, _key, _value), do: map
+  defp put_if(map, false, _key, _value), do: map
+  defp put_if(map, _, key, value), do: Map.put(map, key, value)
+
+  defp reject(state, reason) do
+    write(state.sock, retry_mark(%{"type" => "rejected", "reason" => reason}, reason))
+    :gen_tcp.close(state.sock)
+    nil
+  end
+
+  # The database work a connection does outside a tool's own rescue. A failure there (the
+  # database busy past the pool's queue limit) fails this one reply, not the connection and
+  # every wait on it.
+  # Database errors only: a programming error still crashes the connection.
+  defp db_safely(name, fun) do
+    fun.()
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub tool #{tool_name(name)} failed: #{Exception.message(e)}")
+      {:reply, "hub error handling #{tool_name(name)}" <> @retry, true}
+  end
+
+  # An inbox reply holds the dispatch slots of the requests it lists not yet delivered, from
+  # before the write until they are marked delivered: the sweep's `undelivered` notice never
+  # goes out for a request this reply has just written (`Hub.holding/2`).
+  # A listener that confirms (`ack`) has the batch marked only when it says it showed it, and
+  # the slots are held to the write only: between the write and the ack, the sweep or another
+  # connection of the name may see those requests as not delivered (shown twice at most).
+  defp send_inbox(state, ref, text, batch, ack) do
+    pending = for c <- batch.requests, c.status == "pending", do: c.id
+
+    Hub.holding(pending, fn ->
+      cond do
+        result(state.sock, ref, text, false) != :ok ->
+          # the wake this batch counted (`Hub.Tools`) was not used
+          give_back_batch(batch[:wake_counted])
+          state
+
+        ack == true ->
+          put_in(state.acks[ref], {:batch, batch, taken_how(state, "inbox")})
+
+        true ->
+          taken(batch, taken_how(state, "inbox"))
+          state
+      end
+    end)
+  end
+
+  defp give_back_batch({key, token}), do: Hub.WakeCap.give_back(key, token)
+  defp give_back_batch(_), do: :ok
+
+  # The reply reached the client; if marking it taken fails, the requests stay listed and the
+  # answers are handed out again (at least once), so only log it.
+  defp taken(batch, how) do
+    Hub.taken(batch, how)
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub could not mark an inbox reply as taken: #{Exception.message(e)}")
+  end
+
+  # last_seen only: a call goes on without it.
+  defp touch(name) do
+    Hub.touch(name)
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub could not record last_seen for #{name}: #{Exception.message(e)}")
+  end
+
+  defp result(sock, ref, text, error?, extra \\ %{}) do
+    line =
+      Map.merge(extra, %{
+        "type" => "tool_result",
+        "ref" => ref,
+        "text" => text,
+        "is_error" => error?
+      })
+
+    write(sock, if(error?, do: retry_mark(line, text), else: line))
+  end
+
+  # A refusal or error that a busy database caused, not the request: the same request may work
+  # later. `"retry": true` tells a client (`bin/hub next`) to keep going instead of ending.
+  defp retry_mark(line, text) when is_binary(text) do
+    if String.ends_with?(text, @retry), do: Map.put(line, "retry", true), else: line
+  end
+
+  defp retry_mark(line, _text), do: line
+
+  # A tool's name as the client sent it, for a log line or an error reply: one printable line
+  # of at most 64 characters (control, format and separator characters become "?"); a value
+  # that is not a string is shown as such, so the line itself cannot raise.
+  @doc false
+  def tool_name(name) when is_binary(name) do
+    name
+    |> String.replace_invalid("?")
+    |> String.replace(~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, "?")
+    |> String.slice(0, 64)
+  end
+
+  def tool_name(name), do: name |> inspect(limit: 5, printable_limit: 64) |> tool_name()
+
+  # Only a busy database is worth retrying (and marked so); a programming error would fail
+  # the same way every time, so `next` should end on it.
+  defp retry_if_busy(%DBConnection.ConnectionError{}), do: @retry
+  defp retry_if_busy(%Exqlite.Error{}), do: @retry
+  defp retry_if_busy(_), do: ""
+
+  # A failed write (closed, or `send_timeout` hit) ends the connection: it leaves Presence,
+  # so nothing more is offered to a client that is gone.
+  defp write(sock, map), do: write_all(sock, [map])
+
+  # several lines in one write: all out, or the write failed
+  defp write_all(sock, maps) do
+    with {:error, _} = error <- :gen_tcp.send(sock, Enum.map(maps, &[JSON.encode!(&1), "\n"])) do
+      send(self(), :write_failed)
+      error
+    end
+  end
+end

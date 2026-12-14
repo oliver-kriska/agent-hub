@@ -1,0 +1,94 @@
+# The live check of the hub hooks in Claude Code
+
+With the two hub hooks installed, an idle interactive Claude Code session hears a request by
+itself, under its hub name or else its folder name (`<folder>-claude`): no launch flag, no consent dialog, no `hub next` for the model to
+start. This check shows it in one real session of yours, with your own settings and your
+other hooks, against the hub you use every day. Do it once before you take the
+`--dangerously-load-development-channels server:amp-bridge` flag out of your launchers.
+
+The hooks were checked on v0.1.0-pre.13 with project settings in a sandbox folder and Claude
+Code 2.1.330. Not checked there: the
+hooks written into your own `~/.claude/settings.json` beside your other hooks. That is what
+this checklist is for.
+
+For the channel route (`hub mcp --push`, a dialog on every launch) see
+`docs/hub-push-check.md`. It is not needed for the switch.
+
+## Before
+
+The hub runs (v0.1.0-pre.12 or later) and `hub` is the user-level MCP server of Claude Code
+(`claude mcp get hub`). Then, once:
+
+```sh
+hubctl hub.setup --hooks --dry-run    # prints the exact JSON it would add
+hubctl hub.setup --hooks
+```
+
+That adds one SessionStart and one Stop entry to `~/.claude/settings.json` and changes
+nothing else. `hubctl hub.setup --remove-hooks` takes them out. A session that was already
+running gets the hooks at its next start.
+
+What it arms: every terminal Claude Code session, under its hub name (`HUB_NAME`, or a Rex
+pane rex-agents named), else under the name the hub keeps for it from its folder
+(`<folder>-claude`). `hub listen off FOLDER` turns a folder off. A woken turn is an ordinary turn with nobody typing: it can do
+whatever that session's permissions allow. Every session with the hooks starts a hub client
+at each start and turn end; one that arms keeps it running while idle.
+
+## Start the session (you, in a pane of your own)
+
+```sh
+cd CHECKOUT/var/agent-sandbox && HUB_NAME=listen-check claude
+```
+
+`CHECKOUT` is the folder of your clone of this repository.
+
+If Claude Code asks whether to trust the folder, that is your call; a folder you have not
+trusted runs no hooks. Leave the session idle at its prompt.
+
+## The checklist
+
+The caller is the manager session or any shell: `hub --as CALLER …` (Homebrew:
+`/opt/homebrew/bin/hub`). Nobody but you types in the `listen-check` session.
+
+| # | who | does | passed when |
+|---|---|---|---|
+| 1 | caller | `agents` | `listen-check` is listed with `"harness":"claude"`, `"online":true` and `"listening":"waiting"`. |
+| 2 | caller | `ask listen-check "Answer with the word idle-ok."` while the session is idle | The session starts a turn by itself. Claude Code shows the delivery under a "Stop hook feedback" label (older versions: "Stop hook blocking error"); the text starts with "hub: a delivery from the agent hub". The session answers call N. |
+| 3 | caller | `status N` | `answered`, with `"answer":"idle-ok"` and `"answer_from":"listen-check"`. A caller waiting on `next` is woken with it. |
+| 4 | you | give the session a long task, for example "run `sleep 90` in Bash, then say done" | (setup for row 5) |
+| 5 | caller | while row 4 runs: `ask listen-check "Answer with the word busy-ok."` | It is answered without you typing, during the turn or right after it ends. Note which. |
+| 6 | caller | `ask listen-check "Wait two minutes, then answer late-ok."`, then once `status M` says `delivered`, `cancel M` | The session is told the call was withdrawn. A later `answer` from it is refused with "call M is already cancelled". |
+| 7 | you | restart the hub in its own terminal while the session is idle: Ctrl-C (or `hubd stop` from any terminal), then `hubd start` | Without touching the session, `agents` shows `listen-check` as `waiting` again within about 20 s of the hub being back. |
+| 8 | caller | after row 7: `ask listen-check "Answer with the word restart-ok."` | Answered, as in rows 2 and 3. |
+| 9 | you | `/exit` | `agents` shows `listen-check` offline within about 15 s; no `hub` process of that session is left (`pgrep -f "wait-hook"` lists none for it). |
+
+**Passed** means rows 1–3, 5, 6 and 8 hold. If a request does not wake the session, look
+before you call it failed: the caller's `status N` (`pending` means nothing took it;
+`delivered` means the hook printed it), the session's transcript, and
+`HUB_HOOK_DEBUG=/abs/path/file` set before `claude`, which makes each hook append one line
+saying why it did or did not arm.
+
+Row 7 needs v0.1.0-pre.12 or later installed: before that, a `hubd start` while the hub was
+still up could break it.
+
+## Results (2026-11-23, v0.1.0-pre.13, the user's own settings)
+
+| # | result |
+|---|---|
+| 1 | Passed: harness claude, online, `"listening":"waiting"`; two hook entries in `~/.claude/settings.json`. |
+| 2, 3 | Passed: asked 08:58:46, answered "idle-ok" 08:58:56 with nobody typing; the caller's `next` was woken with it. |
+| 6 | Passed: delivered, cancelled 7 s later. After its two minutes the session's `answer` was refused (the hub had cancelled the call); on the next wake, right after that turn ended, it was told the caller withdrew the call (`cancel_shown` in the hub's log). A cancel does not interrupt a running turn. |
+| 4, 5 | Passed: asked 09:33:07 while `sleep 90` ran, answered "busy-ok" 09:33:26, nobody typing. Claude Code had put the `sleep` in the background ("1 background task"), so the turn had ended and the listener was armed: the hub delivered in the same second. This shows a session with a background command still hears; a delivery during a foreground turn waits for the turn's end, as row 6 showed. |
+| 7 | Passed: about 20 s after the hub was back, `listen-check` showed `waiting` again with nobody touching it; so did four other sessions on the hooks. An open call to another session survived the restart. |
+| 8 | Passed: asked 09:41:17, answered "restart-ok" 09:41:22. |
+| 9 | Passed: after `/exit` the name was offline and no `wait-hook` process of that session was left. |
+
+Seen on the way, and explained since: the answer to row 8 was marked delivered to the
+caller's hook listener and the caller's session never showed it. The caller had run `/restart`
+a few minutes before. `/restart` replaces Claude Code in place (same process); the listener
+armed before it lives on, keeps the name, and nothing reads its output. It takes the next
+delivery and loses it, and the session stays deaf until its process exits. Reproduced on Claude
+Code 2.1.330. Until the fix is in a release: do not use `/restart` in a session that should
+hear the hub; exit and start it again. A deaf session shows as `"listening":"none"` while idle.
+A pane restarted by its terminal, `/exit` and a new `claude`, and `claude --resume` are new
+processes and are not affected.

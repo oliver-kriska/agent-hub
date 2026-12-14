@@ -1,0 +1,33 @@
+#!/bin/sh
+# usage: pgrun <stderr_file> [--stdin <input_file>] <program> [args...]
+#
+# Launch helper for agent turns:
+#   * puts <program> into its own process group (pgid == pid; the pid is preserved across
+#     both execs, so the os_pid the BEAM sees is the group id) so the hub can kill the
+#     whole tree with `kill -TERM -<pid>` on timeout;
+#   * detaches stdin by default (claude -p would otherwise wait on the port's open
+#     stdin pipe), or reads the explicitly requested input file through EOF;
+#   * truncates stderr to a file so stdout stays a clean JSON envelope per invocation.
+err="$1"
+shift
+input=/dev/null
+if [ "$1" = "--stdin" ]; then
+  input="$2"
+  shift 2
+fi
+# The stderr file is the user's alone: it holds what the turn printed, and a checkout's turn
+# folder sits under a home other local accounts may list (umask 022 would make it 0644). Only
+# a file is made private: a new one is created 0600 (in a subshell, so the program keeps the
+# umask it was given), a regular file already there is chmod 600. Anything else is left as it
+# is and written through as before: /dev/null (a caller that keeps no stderr, the macOS
+# notifier), another device, a FIFO, or a link (chmod would change what it points at).
+if [ -L "$err" ]; then
+  :
+elif [ ! -e "$err" ]; then
+  (umask 077 && : >"$err") || exit 1
+elif [ -f "$err" ]; then
+  chmod 600 "$err" || exit 1
+fi
+# Erlang's erl_child_setup already calls setsid() for port programs, which makes us a
+# session and group leader (setpgrp then fails with EPERM); only call it if we aren't one.
+exec /usr/bin/perl -e 'if (getpgrp(0) != $$) { setpgrp(0, 0) or die "setpgrp: $!\n" } exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n"' -- "$@" <"$input" 2>"$err"

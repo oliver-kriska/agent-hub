@@ -1,0 +1,127 @@
+#!/bin/sh
+# Agent hub CLI / MCP server shipped with the release: the same commands as a checkout's
+# bin/hub (see priv/hub/hub.exs), run on the release's own Erlang and Elixir, so the
+# machine needs no Elixir install. The socket is $HUB_SOCKET, else the release's own
+# (HUB_HOME/hub.sock, else ~/Library/Application Support/agent-hub/hub.sock on macOS).
+# Works through a symlink (e.g. ~/bin/hub -> <release>/bin/hub), and names itself by that
+# path in the answer commands it prints (`answer_with`): Homebrew links /opt/homebrew/bin/hub
+# here, a path that stays the same across upgrades while the release's own path does not.
+
+# `wait-hook --rearm` runs after every tool call of a Claude Code session (`hub.setup --hooks`)
+# and has work only after the session's hub listener delivered something: that listener left a
+# mark for its session (`HubRearm` in priv/hub/client/claude_code.exs), the Claude Code process that spawned
+# this hook without a shell (the entry's exec form). Looked for here, before anything else and
+# with shell builtins only: no mark, nothing started (about 5 ms instead of a runtime's 150).
+# The socket's folder as the client finds it: HUB_SOCKET (a bare name: the current folder),
+# else HUB_HOME's (a leading ~ is the home, as the client's Path.expand takes it; a relative
+# one is the current folder's on both sides), else the release's default on macOS (elsewhere
+# that default's mark is not found here: the session arms again at its next Stop, as without
+# the hook; `hub doctor` says so).
+if [ "${1:-}" = wait-hook ] && [ "${2:-}" = --rearm ]; then
+  if [ -n "${HUB_SOCKET:-}" ]; then
+    rearm_socket=$HUB_SOCKET
+  else
+    rearm_home=${HUB_HOME:-${HOME:-}/Library/Application Support/agent-hub}
+    # shellcheck disable=SC2088 # the quoted ~ is the pattern: a literal ~ that HUB_HOME
+    # held (unexpanded) is what gets expanded here
+    case $rearm_home in "~") rearm_home=${HOME:-} ;; "~/"*) rearm_home=${HOME:-}/${rearm_home#"~/"} ;; esac
+    rearm_socket=$rearm_home/hub.sock
+  fi
+  case $rearm_socket in */*) rearm_dir=${rearm_socket%/*} ;; *) rearm_dir=. ;; esac
+  [ -e "$rearm_dir/hub/rearm/$PPID" ] || exit 0
+fi
+set -e
+case "$0" in
+  /*) HUB_INVOKED_AS="$0" ;;
+  */*) HUB_INVOKED_AS="$PWD/$0" ;;
+  *) HUB_INVOKED_AS="" ;;
+esac
+export HUB_INVOKED_AS
+# No crash dump from a client, ever: it would hold the name's secret and land in whatever
+# directory the session works in.
+ERL_CRASH_DUMP_SECONDS=0
+export ERL_CRASH_DUMP_SECONDS
+# +Bd: Ctrl-C ends a client at once (`tail`, a waiting `ask` or `next`): no BEAM BREAK menu.
+# The rest: a client's process and port tables sized for a client, not the BEAM's defaults (1,048,576
+# processes and 65,536 ports, allocated at start: about 33 MB of every client's memory), and
+# two schedulers, not one per core (about 8 MB more). A Claude Code session's listener
+# (`wait-hook`) and MCP server live as long as the session: about 90 MB each became about
+# 50 MB. A client runs a few dozen processes and a few ports. ELIXIR_ERL_OPTIONS from the
+# environment comes last and wins.
+ELIXIR_ERL_OPTIONS="+Bd +P 65536 +Q 16384 +S 2:2${ELIXIR_ERL_OPTIONS:+ $ELIXIR_ERL_OPTIONS}"
+export ELIXIR_ERL_OPTIONS
+self="$0"
+hops=0
+while [ -h "$self" ]; do
+  hops=$((hops + 1))
+  [ "$hops" -le 40 ] || { echo "hub: too many symlinks at $0" >&2; exit 1; }
+  link="$(readlink "$self")"
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+root="$(CDPATH='' cd "$(dirname "$self")/.." && pwd -P)"
+
+# The client's modules were compiled when the release was built (mix.exs,
+# compile_hub_client: priv/hub/ebin), so a start compiles nothing (evaluating hub.exs took
+# about 2 s, and Antigravity waits for its hook before every model call). All of them are
+# loaded now, as evaluating the file did: a client that outlives an upgrade, which deletes
+# this release, loads nothing more from it. A damaged install, with no ebin, without HubCli or
+# with a beam that does not load, says so in one line and exits 1. The last line is hub.exs's
+# own last line.
+script='
+  Application.load(:hub)
+  socket =
+    case System.get_env("HUB_SOCKET") do
+      s when s in [nil, ""] -> Application.fetch_env!(:hub, :hub_socket)
+      s -> s
+    end
+  System.put_env("HUB_SOCKET", socket)
+  dir = Application.app_dir(:hub, "priv/hub")
+  ebin = Path.join(dir, "ebin")
+  beams =
+    case File.ls(ebin) do
+      {:ok, files} -> for f <- files, Path.extname(f) == ".beam", do: String.to_atom(Path.rootname(f))
+      {:error, _} -> []
+    end
+  # ebin is in a folder named hub: on the code path, OTP takes it for the :hub application
+  # (a folder name up to its first "-" names one), so app_dir(:hub) above comes first and
+  # nothing after this line asks for a folder of :hub (test/hub/app_boundary_test.exs).
+  loaded = HubCli in beams and Code.prepend_path(ebin) == true and :code.ensure_modules_loaded(beams) == :ok
+  if not loaded do
+    IO.puts(:stderr, "hub: this install of agent-hub has no usable hub client in #{ebin}: reinstall agent-hub")
+    System.halt(1)
+  end
+  :persistent_term.put({HubCli, :dir}, dir)
+  HubCli.run_or_gone(fn -> HubCli.main(System.argv()) end)
+'
+
+# The runtime is started here as `bin/hubd eval` starts it, without the three scripts between
+# (bin/hubd with its env.sh, the release's elixir, erts' erl): they ran about ten small
+# programs, about 60 ms of every command's 200, and a hook is a command (Antigravity waits for
+# its hook before every model call). The same emulator, boot file, config and arguments as the
+# line `ELIXIR_CLI_DRY_RUN=1 bin/hubd eval` prints, less the cookie (a client never starts
+# distribution), with the environment the client reads: RELEASE_ROOT (the client and
+# config/runtime.exs take this install as a release only when it is :code.root_dir(), which
+# ROOTDIR makes it) and RELEASE_SYS_CONFIG (the config provider looks it up), both this
+# install's own whatever the environment holds (a client started under another release
+# inherits that one's). Shell builtins only; anything not as expected before the exec (a file
+# missing, a sys.config that bin/hubd would copy first) goes the long way, as before.
+direct() {
+  erts='' vsn='' runtime=
+  { read -r erts vsn < "$root/releases/start_erl.data"; } 2>/dev/null || [ -n "${vsn:-}" ] || return 1
+  rel="$root/releases/$vsn"
+  bindir="$root/erts-$erts/bin"
+  [ -n "$erts" ] && [ -n "$vsn" ] && [ -x "$bindir/erlexec" ] && [ -f "$rel/start_clean.boot" ] &&
+    [ -f "$rel/vm.args" ] || return 1
+  { read -r _ && read -r runtime; } 2>/dev/null < "$rel/sys.config" || return 1
+  [ "$runtime" = "%% RUNTIME_CONFIG=false" ] || return 1
+  ROOTDIR="$root" BINDIR="$bindir" EMU=beam PROGNAME=erl RELEASE_ROOT="$root" RELEASE_SYS_CONFIG="$rel/sys"
+  export ROOTDIR BINDIR EMU PROGNAME RELEASE_ROOT RELEASE_SYS_CONFIG
+  # unquoted, as the elixir script has it: the options are words
+  exec "$bindir/erlexec" -noshell $ELIXIR_ERL_OPTIONS -s elixir start_cli -config "$rel/sys" \
+    -boot "$rel/start_clean" -boot_var RELEASE_LIB "$root/lib" -args_file "$rel/vm.args" \
+    -extra --eval "$script" -- "$@"
+}
+direct "$@" || exec "$root/bin/hubd" eval "$script" "$@"

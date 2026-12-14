@@ -1,0 +1,52 @@
+import Config
+
+# How often other names may wake one listening session, per rolling hour (`Hub.WakeCap`;
+# 0: off). Unset: the default in lib/hub/wake_cap.ex. Not in tests, which set their own.
+with wakes when wakes not in [nil, ""] <- System.get_env("HUB_MAX_WAKES_PER_HOUR"),
+     false <- config_env() == :test do
+  case Integer.parse(wakes) do
+    {n, ""} when n >= 0 ->
+      config :hub, :hub, max_wakes_per_hour: n
+
+    _ ->
+      IO.warn("HUB_MAX_WAKES_PER_HOUR must be a whole number, 0 or more; the default stays")
+  end
+end
+
+if config_env() != :test do
+  # One data directory chosen at start (a release, or a second hub on this machine). Unset,
+  # a checkout keeps the paths from config.exs (its var/), and a release uses
+  # the OS user-data directory (~/Library/Application Support/agent-hub on macOS), never the
+  # build checkout. A release is recognised by its own root, not by RELEASE_ROOT alone: that
+  # variable is inherited by every process the hub starts, a `mix run` in an agent included.
+  # Keep the path short: a unix socket path is limited to 104 bytes on macOS.
+  release_root = System.get_env("RELEASE_ROOT")
+
+  release? =
+    release_root not in [nil, ""] and Path.expand(release_root) == to_string(:code.root_dir())
+
+  prod? = config_env() == :prod
+
+  home =
+    case System.get_env("HUB_HOME") do
+      home when home not in [nil, ""] -> home
+      _ when release? -> :filename.basedir(:user_data, "agent-hub")
+      # config/prod.exs leaves the paths unset: they belong to the machine, not the build
+      _ when prod? -> raise "MIX_ENV=prod outside a release needs HUB_HOME"
+      _ -> nil
+    end
+
+  if home do
+    home = Path.expand(home)
+
+    config :hub, Hub.Repo, database: Path.join(home, "hub.db")
+
+    config :hub,
+      hub_socket: Path.join(home, "hub.sock"),
+      log_dir: Path.join(home, "logs")
+  end
+
+  # the agent CLIs by path, for a hub started where they are not on PATH
+  if bin = System.get_env("HUB_AMP_BIN"), do: config(:hub, amp_bin: bin)
+  if bin = System.get_env("HUB_CODEX_BIN"), do: config(:hub, codex_bin: bin)
+end

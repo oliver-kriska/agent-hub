@@ -1,0 +1,271 @@
+# Developing agent-hub
+
+This page is for someone who changes the hub itself. It covers how to build and run it from
+source, how to test it, what to check before a push, the guard tests, the rules that keep
+older clients working, and how a release is cut. Each section names the files it rests on;
+when this page and a file disagree, the file is right, and this page needs fixing.
+
+To use the hub, start with the [README](../README.md) and the
+[quick start](hub-quickstart.md) instead.
+
+## Build and run from source
+
+You need Erlang/OTP and Elixir 1.20. The project is built and tested on OTP 29 with Elixir
+1.20.4. The release build pins the same versions (`MISE_ERLANG_VERSION`,
+`MISE_ELIXIR_VERSION` in `script/release-build.sh`).
+
+```sh
+mix deps.get
+mix run --no-start -e "Hub.Release.migrate()"
+```
+
+The first `mix run` compiles the dependencies. On OTP 29 the `yamerl` dependency prints
+warnings about a deprecated `catch`; they are harmless. Use the migrate step, not
+`mix ecto.create`: it makes the data folder 0700 and the database 0600.
+
+**Where a checkout keeps its data.** Without `HUB_HOME`, a checkout uses its own `var/`: the
+database `var/hub_dev.db`, the socket `var/hub.sock`, the logs `var/logs/`
+(`config/config.exs`). With `HUB_HOME` set, the database is `HUB_HOME/hub.db`, the socket
+`HUB_HOME/hub.sock` and the logs `HUB_HOME/logs` (`config/runtime.exs`). Keep the path short:
+macOS limits a unix socket path to 104 bytes.
+
+**Use a throwaway data folder while you work.** There is one hub per socket, and the hub you
+use every day has its own data folder. Never start a development build on that folder, and
+never write to it. Give every command of a session the same throwaway `HUB_HOME`:
+
+```sh
+export HUB_HOME="$(mktemp -d /tmp/hub-dev.XXXXXX)"
+mix run --no-start -e "Hub.Release.migrate()"
+mix run --no-halt                      # the hub, in its own terminal
+bin/hub --as me whoami                 # from another terminal, with the same HUB_HOME
+mix hub.stop                           # stops the hub that answers on that socket
+```
+
+`bin/hub` in a checkout runs the client (`priv/hub/hub.exs` and its parts in
+`priv/hub/client/`) on the `elixir` in your PATH. It finds the socket from `HUB_SOCKET`,
+else `HUB_HOME`, else the checkout's `var/` (`bin/hub`).
+
+**Listeners.** The hub listens on its unix socket only. A release runs without Erlang
+distribution. Never start a node with `--sname` or `--name`, and open no TCP port for the hub.
+Before and after a trial that starts a hub or a release, run `lsof -nP -iTCP -sTCP:LISTEN`, and
+stop anything you started that is still listening.
+
+**Agents in trials.** A test or trial never runs a real `claude`, `codex`, `amp` or `agy`,
+and never touches your real home. The tests use stand-ins. `script/release-trial.sh` runs a
+release under `env -i` with a throwaway home and data folder.
+
+## Tests
+
+The suite is ExUnit (`test/`) plus one Bun test for the Amp plugin (`test/amp/`, run with
+`bun test test/amp`). The tests use their own folder, database and socket under
+`/tmp/hub-test-PID`, removed at the end (`config/test.exs`), so a test run never meets a
+running hub.
+
+**Partitions.** The whole suite takes too long in one BEAM, so it runs as N partitions side
+by side: `script/test-partitions.sh -n 5`. Each partition is `mix test --partitions N` with
+its own `MIX_TEST_PARTITION`. With `script/test-partitions.times`, the slowest files are dealt
+out first. `--failed` reruns only what failed in the last run. Each partition writes its log to
+`tmp/test-partitions/`. (`script/test-partitions.sh`)
+
+**One test run at a time, through `script/test-lock.sh`.** Many tests measure time: how long a
+wait lasts, when a timer fires. On a loaded machine they fail even though nothing is broken.
+Two suites at once load the machine that way, and two partitioned runs with the same N also
+write over each other's logs and failure lists. So every run goes through one lock file
+(`script/gate-lock.sh`):
+
+```sh
+script/test-lock.sh --who NAME --what "what runs" -m 15m -- mix test test/hub/x_test.exs
+```
+
+- A run lasts at most 15 minutes (`-m`). At its end time the command is stopped (exit 124).
+- While a gate or another run holds the lock, it refuses with exit 2 and says whose lock it is.
+  With `--wait-max TIME` it waits for the lock and takes it when it is free.
+- When a gate starts, a running focused run is stopped (exit 125).
+- One `--who` name keeps a pause between two runs (`--gap`, default 15 minutes). A refusal
+  names the time to try again.
+- A lock whose holder is gone, or one over 60 minutes old, is replaced.
+
+A refusal means "not now", not a failure. Make your last edit before you start a run, and
+don't commit in the same worktree while it runs: a test that builds from the tree sees the
+change.
+
+**Tests that pin a text.** Some tests fail on purpose when a text changes, so that someone
+reads the change:
+
+- `test/hub/setup/allow_test.exs` pins the MCP tool descriptions, the listen tool, the MCP
+  instructions and Codex's addition (`@texts_sha256`). Change one of them and you update the
+  hash in the same commit, with a line in its comment saying what changed.
+- `test/hub/ledger_plans_test.exs` checks that what runs on the hub's timer and on every
+  `agents` and `inbox` reads a hub table through an index, never whole. Run it when you change
+  one of those queries.
+
+## Before a push
+
+Run `script/worker-check.sh`. It works on your diff against the merge-base with a base branch
+(`--base REF`, default `origin/main` as of your last fetch; it fetches nothing). In a
+repository with no `origin/main` yet, give `--base` a branch or commit that exists. It
+checks:
+
+- **format:** `mix format --check-formatted` on the whole tree. Run plain `mix format` first.
+  Never give `mix format` a file outside the formatter's inputs (`.formatter.exs`), such as
+  `priv/hub/hub.exs`: it rewrites the whole file.
+- **compile:** `MIX_ENV=test mix compile --warnings-as-errors`.
+- **client:** `script/hub-client-check.sh`, when the diff touches `priv/hub/`. It compiles the
+  client as the release does. A warning counts: in the client it would land in every hook's
+  output.
+- **shell:** `sh -n`, and `shellcheck -x -S warning` when installed, on each changed script.
+- **names:** your added lines hold no login name, no home path and no match of the local names
+  file (one extended regex a line, kept in the repository's `.git/info/worker-check-names`,
+  never in the tree). `script/names-check.sh` runs the same check on the whole tracked tree.
+- **secrets:** `script/secrets-scan.sh`, gitleaks on the tracked tree with `.gitleaks.toml`.
+  Without gitleaks it says so and passes.
+- **main:** the base is an ancestor of HEAD; merge it first.
+
+Then it prints one `script/test-lock.sh` line with the test files your diff must run, each
+with its reason: the changed tests, the tests that name a changed module, and the guards a
+changed path needs. `--run` runs that line. (`script/worker-check.sh`)
+
+A branch is never force-pushed. If you have to rebase a pushed branch, push it under a new
+name.
+
+## The gate
+
+The gate is every check, once, on one commit, before it is merged to `main`:
+`script/gate.sh COMMIT`, in a clean checkout at that commit.
+
+1. It takes the lock. Behind a focused run it waits.
+2. It waits until the 1-minute and 5-minute load averages are both under 12 (`--load`), at
+   most 20 minutes (`--wait-max`). Then it runs anyway and says so, or with `--give-up` exits 2.
+   Over a load of 60 (`--load-hard`) it never runs: it waits for the load to fall, at most 30
+   minutes, and then exits 2. At that load a run measures only the machine.
+3. It runs the format check, the compile with `--force --warnings-as-errors`, the whole suite
+   in partitions (the failures once more if any failed), `bun test test/amp`, the formula
+   check (`rel/make-formula.sh --check`), the names and secrets checks, and checks that the
+   head and the worktree did not change.
+4. It lists the TCP listeners and the install folder before and after, and prints what
+   changed.
+
+Exit 0 is green, and 1 is red. Exit 3 means some tests failed but passed when rerun: the gate
+names them, and a person decides. Exit 2 means the gate did not start. (`script/gate.sh`)
+
+## The guard tests
+
+The hub was taken out of a larger project, and then renamed in steps: the OTP application,
+the environment names, the release's commands, the project's name, and the internal names.
+A branch that merges late can bring an old name back, and an old name usually fails without
+a word: `System.get_env` of an old variable returns nil, and a path under an old folder finds
+nothing. The guard tests keep the old names out:
+
+| Test | What it keeps out |
+|---|---|
+| `test/hub/boundary_test.exs` | a module of the old project named anywhere under `lib/` |
+| `test/hub/app_boundary_test.exs` | the old OTP application name |
+| `test/hub/env_boundary_test.exs` | the old environment variable names (all are `HUB_*` now) |
+| `test/hub/command_boundary_test.exs` | the release's old commands, database name and build line |
+| `test/hub/name_boundary_test.exs` | the old project name in folders, the archive, the formula, the service |
+| `test/hub/word_boundary_test.exs` | the old name as a word, in any case, in any file's name or text |
+| `test/hub/formula_env_test.exs` | a variable the formula sets that nothing in the build reads |
+
+**An exemption is a line of data.** Each guard has an `@exempt` list. An entry names where
+(a path pattern), which forms (a pattern for the form, or `{:line, pattern}` for the line it
+is on), why it is allowed, and what will remove it. Some places must keep an old name: the
+ledger import, which reads an old install, and the page that walks a user through that move.
+
+To add one honestly:
+
+- **Cover only what must stay.** Anchor the pattern on the text of that line, not on the
+  whole file. In `command_boundary_test.exs`, a `{:line, pattern}` covers a form only where a
+  match of the pattern holds the form itself, so a second old name on the same line is still
+  caught.
+- **Say why in words a stranger understands, and say what removes it** (a later change, or
+  "never" when it is part of what the code does).
+- **Don't add an exemption to make a test pass.** First see whether the line can say what the
+  thing is, without the old name.
+
+An exemption that covers nothing any more fails the test as stale. It goes in the same commit
+as the change that made it stale.
+
+## Rules that keep older clients working
+
+**The wire only grows.** A session keeps its `hub mcp` or listener running across an
+upgrade: the hub restarts, its clients don't. So a hub must serve the clients of earlier
+releases. Message types and fields are only added, never removed, renamed or given another
+meaning. `test/hub/wire_compat_test.exs` pins what an older client sends and reads, byte for
+byte. (`lib/hub/socket.ex`, its moduledoc)
+
+**Session numbers.** A number is `<harness>:<session id>` (`claude:…`, `codex:…`, `amp:…`,
+`antigravity:…`): one per agent session, kept across compaction and resume, new after Claude
+Code's `/clear` or a new Codex thread. A client states its number when it attaches, with where
+it took it from (a hook's input, the environment, the harness's plugin, the tool call, or the
+environment the process started with, which can be stale after `/clear`). The first delivery
+of a request binds the call to the session that took it. Everything later on that call goes
+to that session only, not to another session under the same name. An end with no number is
+reached by its name. (`lib/hub/numbers.ex`; `test/hub/session_numbers_test.exs`)
+
+**The wake cap.** Other names may wake one listening session at most 30 times in a rolling
+hour (`HUB_MAX_WAKES_PER_HOUR`; 0 turns it off). A wake is one hand-over: one reply to a
+waiting `inbox` or `next`, however many items it carries, or one pushed event. Only what
+others start counts; answers to the session's own calls are never counted or held. Over the
+cap nothing is dropped or refused: the items wait in the inbox and are handed over when the
+window rolls. The sender is told once per call, the owner once per session and window, and
+the receiving session once per hold. The count lives in memory: a hub restart forgets it. (`lib/hub/wake_cap.ex`;
+`test/hub/wake_cap_test.exs`)
+
+**The hook's fast path.** In a Claude Code session, `hub wait-hook --rearm` runs after every
+tool call, and has work only after the session's listener delivered something; the listener
+leaves a mark for that. The release's `bin/hub` looks for that mark first, with shell builtins
+only. With no mark it starts nothing, which takes about 5 ms instead of a runtime's 150. When
+it does start the client, it starts the runtime directly, without the release's start
+scripts, and with tables and schedulers sized for a client. Anything not as expected goes the
+long way. (`rel/overlays/bin/hub`, its comments; a checkout's `bin/hub` looks for the mark the
+same way, then runs the client on your `elixir`)
+
+## What the logs may hold
+
+The hub writes its log to `logs/hub.log` in the data folder, rotated at 1,000,000 bytes, with
+4 older files kept. The folder is 0700 and the files are 0600. (`lib/hub/log_file.ex`)
+
+- **Never** a request's, answer's or note's text, and never a name's secret.
+- Debug lines never reach the file: Ecto's debug lines carry a query's parameters.
+- A notice or worse goes in whole only from a module whose lines carry paths, names, ids,
+  counts and statuses only, or when the line is marked `plain: true` where it is written. Any
+  other such line, a crash report included, goes in as where and when only (module, function,
+  line): an error's text may quote a request.
+- The filter fails closed: a line it cannot read goes in as "a line of the hub".
+- Paths, hub names and process names may appear.
+
+The same holds for anything else you write: no token in a command line, a prompt or a log
+line. A client never writes a crash dump (`bin/hub`): it would hold the name's secret, in
+whatever folder the session works in.
+
+## A release
+
+`script/release-build.sh TAG` does the release up to publishing. It never publishes,
+pushes, tags or installs anything. (`script/release-build.sh`)
+
+1. It refuses unless TAG is annotated, is in `origin/main` as last fetched, and `origin` is
+   the GitHub repository that `rel/make-formula.sh` names in `repo=` at that tag.
+2. It waits while a gate runs.
+3. It clones the tag into `/tmp/release-build-VERSION`, always the same path: the build's
+   path stays in the code, so only a build in the same path gives the same archive, byte for
+   byte. Then `MIX_ENV=prod mix deps.get --only prod` and `MIX_ENV=prod sh rel/package.sh`.
+4. It stages the Homebrew formula from the archive (`rel/make-formula.sh --private ARCHIVE`;
+   `--public OWNER/REPO ARCHIVE` stages one for a public release, with no login).
+5. It runs `script/release-trial.sh` on the archive: unpacked in a throwaway folder, run under
+   `env -i` with a throwaway home and data folder, and refused if its socket would be
+   anywhere else. `--from OLDER_ARCHIVE` adds the upgrade from that release.
+
+At the end it prints the steps left for a person: publishing the release, and the formula.
+
+**The upgrade path.**
+
+- When a release hub starts with pending migrations, it first copies the database beside
+  itself (`hub.db.VERSION-COMMIT.bak`), then migrates, and keeps the two newest copies.
+- A database that has a migration this build doesn't know is refused, unchanged, with the way
+  out (`lib/hub/release.ex`, `migrate_at_start`).
+- An installed hub watches its install. When another build is installed, it starts no new
+  agent turn, waits for running ones, and stops with exit 75. The start wrapper then starts
+  the new build (`lib/hub/upgrade.ex`).
+- A database from before the hub was a project of its own comes over with
+  `hub import-ledger --from DIR` (`lib/hub/ledger_import.ex`;
+  `test/hub/upgrade_path_test.exs`).

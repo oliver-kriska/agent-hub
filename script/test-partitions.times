@@ -1,0 +1,25 @@
+# Seconds each of the slowest test files took in a run on 2026-12-10, and "*" for every other
+# file (their average then). script/test-partitions.sh deals these out first, heaviest first,
+# each to the partition with the least so far; then the rest. A file missing here only costs
+# balance, never a test. To refresh: run script/test-partitions.sh -n 4 -- --slowest-modules 200
+# (that sets --trace, so the run is slower; only for this), then
+#   cat tmp/test-partitions/4-*.log | awk '/ \([0-9.]+ms\)$/ { s = $NF; gsub(/[()ms]/, "", s) } /^ \[test\/.*\.exs\]$/ { f = $1; gsub(/[][]/, "", f); printf "%d %s\n", s / 1000 + 0.5, f }' | sort -rn | head -20
+231 test/hub/codex_push_test.exs
+219 test/hub/wait_hook_test.exs
+169 test/hub/cli_test.exs
+131 test/script/antigravity_probe_test.exs
+50 test/hub/cli_auto_name_test.exs
+42 test/hub/antigravity_client_test.exs
+41 test/hub/ask_wait_word_test.exs
+27 test/hub/delivery_test.exs
+20 test/hub/cli_rex_name_test.exs
+20 test/hub/amp_session_numbers_test.exs
+18 test/hub/hook_ack_gap_test.exs
+17 test/hub/wake_cap_test.exs
+15 test/hub/tail_test.exs
+13 test/hub/held_test.exs
+12 test/hub/hub_test.exs
+11 test/hub/codex_shared_name_test.exs
+11 test/hub/answers_ack_test.exs
+11 test/hub/agents_folder_test.exs
+2 *

@@ -1,0 +1,676 @@
+defmodule Hub.StatsTest do
+  # `hub stats`: a read-only summary of the ledger (`Hub.Stats`), asked of the hub as
+  # `online` is (one reply, no name, the connection closes), and the client's `stats` for a
+  # person. Counts, times and names only: never a message's text.
+  use Hub.DataCase, async: false
+
+  import Hub.Test.Helpers
+  import Ecto.Query
+  alias Hub.{Call, Endpoint, Event}
+
+  @client Hub.Test.Helpers.client()
+  @clean [{"HUB_NAME", nil}, {"REX_BLOCK", nil}, {"REX_SESSION", nil}, {"REX_SERVER", nil}]
+  @body "SECRET-BODY-TEXT"
+
+  setup do
+    on_exit(&stop_connections/0)
+    :ok
+  end
+
+  defp ago(s), do: DateTime.add(DateTime.utc_now(), -round(s), :second)
+  defp later(at, s), do: DateTime.add(at, round(s), :second)
+
+  defp row(attrs) do
+    Hub.repo().insert!(
+      struct(
+        %Call{
+          from_name: "boss",
+          from_kind: "session",
+          to_name: "w",
+          to_kind: "session",
+          body: @body,
+          status: "pending",
+          deadline_at: DateTime.add(DateTime.utc_now(), 3600, :second)
+        },
+        attrs
+      )
+    )
+  end
+
+  defp endpoint(name, harness, seen_days_ago) do
+    {:ok, _} = Hub.register(%{name: name, kind: "session"})
+
+    Hub.repo().update_all(from(e in Endpoint, where: e.name == ^name),
+      set: [harness: harness, last_seen_at: ago(seen_days_ago * 86_400)]
+    )
+  end
+
+  defp shown(line, s) do
+    Hub.repo().insert!(%Event{
+      call_id: line.id,
+      kind: "line_shown",
+      sender_kind: "hub",
+      sender_principal: "test",
+      inserted_at: later(line.inserted_at, s)
+    })
+  end
+
+  defp hub(args, socket \\ Hub.Socket.socket_path()),
+    do:
+      System.cmd("elixir", [@client, "--socket", socket | args],
+        env: @clean,
+        stderr_to_stdout: true
+      )
+
+  defp connect,
+    do:
+      :gen_tcp.connect({:local, Hub.Socket.socket_path()}, 0, [
+        :binary,
+        packet: :line,
+        active: false
+      ])
+
+  defp ledger do
+    {Hub.repo().all(from c in Call, order_by: c.id),
+     Hub.repo().all(from e in Event, order_by: e.id),
+     Hub.repo().all(from e in Endpoint, order_by: e.id)}
+  end
+
+  # a day of calls: to w (Claude Code) and a (Amp), one older than the window
+  defp day do
+    endpoint("w", "claude", 0)
+    endpoint("a", "amp", 0)
+    t1 = ago(100)
+
+    fast =
+      row(
+        inserted_at: t1,
+        delivered_at: later(t1, 5),
+        answered_at: later(t1, 35),
+        answer_delivered_at: later(t1, 37),
+        status: "answered",
+        answer: @body
+      )
+
+    # text in every place a call or its events keep it: none of it may reach the summary
+    Hub.repo().insert!(%Event{
+      call_id: fast.id,
+      kind: "note",
+      sender_kind: "session",
+      sender_principal: "test",
+      body: @body,
+      inserted_at: later(t1, 10)
+    })
+
+    t2 = ago(7200)
+    slow = row(inserted_at: t2, delivered_at: later(t2, 400), status: "delivered")
+
+    retried =
+      row(
+        to_name: "a",
+        inserted_at: ago(1800),
+        attempts: 12,
+        last_error: @body,
+        held_reason: @body
+      )
+
+    # as the hub closes them: every close stamps `answered_at`, a cancel hands back at once
+    t3 = ago(5 * 3600)
+
+    expired =
+      row(
+        inserted_at: t3,
+        status: "expired",
+        answered_at: later(t3, 3600),
+        answer_delivered_at: later(t3, 3602),
+        answer: "no answer before the deadline"
+      )
+
+    t4 = ago(600)
+
+    cancelled =
+      row(
+        inserted_at: t4,
+        status: "cancelled",
+        answered_at: later(t4, 60),
+        answer_delivered_at: later(t4, 60)
+      )
+
+    old = row(to_name: "a", inserted_at: ago(3 * 86_400), status: "answered")
+    said = row(status: "said", inserted_at: ago(50))
+    shown(said, 3)
+    unshown = row(status: "said", inserted_at: ago(40))
+
+    %{
+      fast: fast,
+      slow: slow,
+      retried: retried,
+      expired: expired,
+      cancelled: cancelled,
+      old: old,
+      said: said,
+      unshown: unshown
+    }
+  end
+
+  defp delivered(call, how) do
+    Hub.repo().insert!(%Event{
+      call_id: call.id,
+      kind: "delivered",
+      sender_kind: "hub",
+      sender_principal: "dispatch",
+      meta: how,
+      inserted_at: call.delivered_at
+    })
+  end
+
+  # requests taken by each kind of session; three late, two of those with the callee active
+  # on the hub meanwhile
+  defp taken_ledger do
+    t = ago(3 * 3600)
+
+    take = fn attrs, s ->
+      row([inserted_at: t, delivered_at: later(t, s), status: "delivered"] ++ attrs)
+    end
+
+    delivered(take.([to_name: "w"], 5), %{"how" => "push", "harness" => "claude"})
+    delivered(take.([to_name: "w"], 400), %{"how" => "push", "harness" => "claude"})
+    # asked later, after w's ask: nothing of w's between its ask and taking it
+    t3 = later(t, 1000)
+
+    delivered(
+      row(to_name: "w", inserted_at: t3, delivered_at: later(t3, 900), status: "delivered"),
+      %{
+        "how" => "waiting",
+        "harness" => "claude"
+      }
+    )
+
+    # w asks something while the 400 s one waits (before the 900 s one is asked: not for that one)
+    row(from_name: "w", to_name: "boss", inserted_at: later(t, 200))
+    delivered(take.([to_name: "cx"], 2), %{"how" => "push", "harness" => "codex"})
+    delivered(take.([to_name: "cp"], 1200), %{"how" => "inbox", "harness" => "codex"})
+    # cp answers a call asked two days ago while its own request waits
+    row(
+      to_name: "cp",
+      inserted_at: ago(2 * 86_400),
+      delivered_at: ago(2 * 86_400),
+      answered_at: later(t, 600),
+      status: "answered"
+    )
+
+    take.([to_name: "th", to_kind: "codex_thread"], 30)
+    # an older row: no delivered event, so the kind is not known
+    take.([to_name: "old"], 10)
+    t
+  end
+
+  describe "taken late" do
+    test "taken, late, active in between, median and 90th percentile, by kind of session" do
+      taken_ledger()
+      s = Hub.Stats.summary()
+      # 2, 5, 10, 30, 400, 900, 1200 s
+      assert %{
+               taken: 7,
+               late: 3,
+               late_active: 2,
+               median_s: 30.0,
+               p90_s: 1200.0,
+               late_after_s: 300
+             } =
+               Map.delete(s.taken, :by_kind)
+
+      assert s.taken.by_kind == %{
+               "claude_code" => %{
+                 taken: 3,
+                 late: 2,
+                 late_active: 1,
+                 median_s: 400.0,
+                 p90_s: 900.0
+               },
+               "codex_push" => %{taken: 1, late: 0, late_active: 0, median_s: 2.0, p90_s: 2.0},
+               "codex_inbox" => %{
+                 taken: 1,
+                 late: 1,
+                 late_active: 1,
+                 median_s: 1200.0,
+                 p90_s: 1200.0
+               },
+               "hub_run" => %{taken: 1, late: 0, late_active: 0, median_s: 30.0, p90_s: 30.0},
+               "unknown" => %{taken: 1, late: 0, late_active: 0, median_s: 10.0, p90_s: 10.0}
+             }
+    end
+
+    test "only activity between the ask and the taking counts; a request delivered again keeps its first" do
+      t = ago(3 * 3600)
+      r = row(to_name: "z", inserted_at: t, delivered_at: later(t, 600), status: "delivered")
+      delivered(r, %{"how" => "push", "harness" => "claude"})
+      # z asks before the ask, and asks and answers after taking it: none of it counts
+      row(from_name: "z", to_name: "boss", inserted_at: later(t, -60))
+      row(from_name: "z", to_name: "boss", inserted_at: later(t, 700))
+
+      row(
+        to_name: "z",
+        inserted_at: later(t, 650),
+        answered_at: later(t, 900),
+        status: "answered"
+      )
+
+      # delivered again later (the column moves on; the first event stays first)
+      Hub.repo().update_all(from(c in Hub.Call, where: c.id == ^r.id),
+        set: [delivered_at: later(t, 5000)]
+      )
+
+      delivered(%{r | delivered_at: later(t, 5000)}, %{"how" => "inbox", "harness" => "codex"})
+
+      s = Hub.Stats.summary()
+      z = Map.fetch!(s.taken.by_kind, "claude_code")
+      assert %{taken: 1, late: 1, late_active: 0, median_s: 600.0} = z
+      refute Map.has_key?(s.taken.by_kind, "codex_inbox")
+
+      # the control: an ask of z's in between makes it active
+      row(from_name: "z", to_name: "boss", inserted_at: later(t, 300))
+      assert %{late_active: 1} = Hub.Stats.summary().taken.by_kind["claude_code"]
+    end
+
+    test "none taken: zero, and no median" do
+      assert %{taken: 0, late: 0, late_active: 0, median_s: nil, p90_s: nil, by_kind: %{}} =
+               Hub.Stats.summary().taken
+    end
+
+    test "the kind of session from the call and how it was taken" do
+      call = %{to_kind: "session"}
+
+      for {how, kind} <- [
+            {%{"harness" => "claude", "how" => "inbox"}, "claude_code"},
+            {%{"harness" => "codex", "how" => "push"}, "codex_push"},
+            {%{"harness" => "codex", "how" => "waiting"}, "codex_inbox"},
+            {%{"harness" => "amp", "how" => "push"}, "amp"},
+            {%{"harness" => "antigravity"}, "antigravity"},
+            {%{"harness" => "cli"}, "other"},
+            {%{"harness" => "zed"}, "other"},
+            {%{"how" => "push"}, "unknown"},
+            {nil, "unknown"}
+          ],
+          do: assert(Hub.Stats.taken_kind(call, how) == kind)
+
+      for k <- ~w(amp_thread codex_thread),
+          do: assert(Hub.Stats.taken_kind(%{to_kind: k}, nil) == "hub_run")
+    end
+
+    test "reads its calls by time and their events by call; the late ones' callee by index" do
+      taken_ledger()
+      {_, queries} = Hub.Test.QueryPlans.capture(fn -> Hub.Stats.summary(%{days: 7}) end)
+      # the delivered events' time and meta (another stats query reads delivered calls too)
+      delivered =
+        Enum.filter(
+          queries,
+          &(&1.sql =~ "'delivered'" and &1.sql =~ ~s(."meta" FROM "hub_calls"))
+        )
+
+      # the callee's activity: one read of each kind per callee with late requests (w and cp)
+      asked = Enum.filter(queries, &(&1.sql =~ ~r/^SELECT \S+\."inserted_at" FROM "hub_calls"/))
+
+      answered =
+        Enum.filter(queries, &(&1.sql =~ ~r/^SELECT \S+\."answered_at" FROM "hub_calls"/))
+
+      assert {length(delivered), length(asked), length(answered)} == {1, 2, 2}
+      assert Hub.Test.QueryPlans.full_scans(delivered ++ asked ++ answered) == []
+
+      for q <- asked,
+          do: assert(Enum.join(Hub.Test.QueryPlans.plan(q), "\n") =~ "from_name_inserted_at")
+
+      for q <- answered,
+          do: assert(Enum.join(Hub.Test.QueryPlans.plan(q), "\n") =~ "to_name_status")
+
+      [delivered] = delivered
+
+      how =
+        delivered
+        |> Hub.Test.QueryPlans.plan()
+        |> Enum.join("\n")
+
+      assert how =~ ~r/^SEARCH h0 USING INDEX hub_calls_inserted_at_index/
+      assert how =~ "SEARCH h1 USING INDEX hub_events_call_id_index"
+    end
+  end
+
+  describe "the summary" do
+    test "requests and lines of the window, and their times by the callee's harness" do
+      day()
+      s = Hub.Stats.summary()
+
+      assert s.days == 1
+
+      assert s.requests == %{
+               total: 5,
+               answered: 1,
+               open: 2,
+               pending: 1,
+               expired: 1,
+               cancelled: 1,
+               failed: 0
+             }
+
+      assert s.lines == %{total: 2, shown: 1, not_shown: 1}
+
+      assert s.delivery == %{
+               "claude" => %{"under_10s" => 1, "10s_to_5min" => 0, "over_5min" => 1, "never" => 2},
+               "amp" => %{"under_10s" => 0, "10s_to_5min" => 0, "over_5min" => 0, "never" => 1}
+             }
+
+      assert s.answer["under_1min"] == 1
+
+      # the expired and the cancelled call are closed, not answered: no answer time, no answer back
+      assert s.answer["never"] == 4
+      assert s.older_minutes == 60 and s.attempts == 10
+
+      assert s.answer_back == %{
+               "under_10s" => 1,
+               "10s_to_1min" => 0,
+               "over_1min" => 0,
+               "not_yet" => 0
+             }
+
+      assert s.line_shown == %{"under_10s" => 1, "later" => 0, "never" => 1}
+    end
+
+    test "line delays: quiet and waking lines apart, with the median and the worst" do
+      # a quiet line is marked so on its `line` event, as Hub.say/2 logs it
+      line = fn s_ago, meta ->
+        said = row(status: "said", inserted_at: ago(s_ago))
+
+        Hub.repo().insert!(%Event{
+          call_id: said.id,
+          kind: "line",
+          sender_kind: "session",
+          sender_principal: "test",
+          meta: meta,
+          inserted_at: said.inserted_at
+        })
+
+        said
+      end
+
+      shown(line.(3000, %{"quiet" => true}), 600)
+      shown(line.(2500, %{"quiet" => true}), 60)
+      shown(line.(2000, %{"quiet" => true}), 1800)
+      line.(500, %{"quiet" => true})
+      shown(line.(100, %{}), 2)
+      shown(row(status: "said", inserted_at: ago(90)), 4)
+
+      assert Hub.Stats.summary().line_delay == %{
+               "quiet" => %{shown: 3, not_shown: 1, median_s: 600.0, worst_s: 1800.0},
+               "waking" => %{shown: 2, not_shown: 0, median_s: 2.0, worst_s: 4.0}
+             }
+    end
+
+    test "a wider window takes the older call in" do
+      day()
+      assert Hub.Stats.summary(%{days: 4}).requests.total == 6
+    end
+
+    test "open calls older than the threshold, and requests retried many times" do
+      %{slow: slow, retried: retried} = day()
+      s = Hub.Stats.summary()
+
+      assert [%{call_id: id, from: "boss", to: "w", status: "delivered", held: false} = c] =
+               s.open_old.calls
+
+      assert id == slow.id
+      assert c.age_s >= 7200
+      assert s.open_old.more == 0
+
+      assert [%{call_id: r, attempts: 12, status: "pending"}] = s.retried.calls
+      assert r == retried.id
+      assert Hub.Stats.summary(%{older_minutes: 30}).open_old.calls |> length() == 2
+      assert Hub.Stats.summary(%{attempts: 13}).retried.calls == []
+    end
+
+    test "a list is cut at 50, with how many more" do
+      for _ <- 1..53, do: row(inserted_at: ago(7200), attempts: 20)
+      s = Hub.Stats.summary()
+      assert length(s.open_old.calls) == 50 and s.open_old.more == 3
+      assert length(s.retried.calls) == 50 and s.retried.more == 3
+    end
+
+    test "names online with nothing listening and something waiting" do
+      _quiet = attach("st-quiet")
+      _push = attach("st-push", push: true)
+      boss = attach("st-boss")
+
+      for to <- ["st-quiet", "st-push"],
+          do: {_, false} = call_tool(boss, "ask", %{"to" => to, "request" => "x"})
+
+      assert eventually(fn ->
+               Hub.Stats.summary().unheard == %{names: [%{name: "st-quiet", waiting: 1}], more: 0}
+             end)
+    end
+
+    test "the directory: known, connected now, not connected, not seen for 7 days" do
+      endpoint("d-old", "claude", 10)
+      endpoint("d-recent", "claude", 1)
+      _on = attach("d-on")
+
+      assert Hub.Stats.summary().directory == %{
+               known: 3,
+               connected: 1,
+               not_connected: 2,
+               unseen_7_days: 1,
+               pruned: 0,
+               # a pin: a change of the limit is a change of the release notes too
+               pruned_after_days: 90
+             }
+    end
+
+    test "options: whole numbers in their ranges, else the reason" do
+      assert Hub.Stats.options(%{}) == {:ok, %{}}
+      assert Hub.Stats.options(%{"days" => 7, "attempts" => 3}) == {:ok, %{days: 7, attempts: 3}}
+
+      for {k, v} <- [{"days", 0}, {"days", 91}, {"older_minutes", "5"}, {"attempts", 1.5}] do
+        assert {:error, why} = Hub.Stats.options(%{k => v})
+        assert why =~ "stats: #{k} is a whole number from"
+      end
+    end
+  end
+
+  describe "names taken again and again" do
+    defp reclaimed(name, s_ago) do
+      Hub.repo().insert!(%Event{
+        kind: "endpoint_reclaimed",
+        sender_kind: "hub",
+        sender_principal: "test",
+        meta: %{"name" => name},
+        inserted_at: ago(s_ago)
+      })
+    end
+
+    test "a folder name taken again more than 10 times in the last hour, with its harness" do
+      endpoint("r-loop", "antigravity", 0)
+      for i <- 1..11, do: reclaimed("r-loop", i * 90 + 30)
+      # a name whose row is gone: no harness
+      for i <- 1..12, do: reclaimed("r-gone", i * 60)
+      # ten in the hour is not named; nor twelve that are older than the hour
+      for i <- 1..10, do: reclaimed("r-ten", i * 60)
+      for i <- 1..12, do: reclaimed("r-old", 3_700 + i * 60)
+
+      assert Hub.Stats.reclaimed_often() == [
+               %{name: "r-gone", harness: nil, last_hour: 12},
+               %{name: "r-loop", harness: "antigravity", last_hour: 11}
+             ]
+
+      assert %{over_per_hour: 10, names: [%{name: "r-gone"}, %{name: "r-loop"}]} =
+               Hub.Stats.summary().reclaimed_often
+
+      # asked of the hub as `hub held` and the doctor ask it: the same, with the threshold
+      {:ok, sock} = connect()
+      send_line(sock, %{"type" => "held"})
+
+      assert %{
+               "type" => "held_list",
+               "reclaims_per_hour" => 10,
+               "reclaimed_often" => [
+                 %{"name" => "r-gone", "harness" => nil, "last_hour" => 12},
+                 %{"name" => "r-loop", "harness" => "antigravity", "last_hour" => 11}
+               ]
+             } = recv(sock)
+
+      # an hour on, the same claims are out of the window
+      assert Hub.Stats.reclaimed_often(DateTime.add(DateTime.utc_now(), 3_600, :second)) == []
+    end
+
+    test "reads only the last hour's claims, by the (kind, inserted_at) index" do
+      for i <- 1..11, do: reclaimed("r-plan", i * 60)
+      {_, queries} = Hub.Test.QueryPlans.capture(fn -> Hub.Stats.reclaimed_often() end)
+      claims = Enum.filter(queries, &(&1.sql =~ "'endpoint_reclaimed'"))
+      assert [q] = claims
+      assert Hub.Test.QueryPlans.full_scans(queries) == []
+      assert Enum.join(Hub.Test.QueryPlans.plan(q), "\n") =~ "hub_events_kind_inserted_at_index"
+    end
+
+    test "stats prints them for a person" do
+      endpoint("r-print", "antigravity", 0)
+      for i <- 1..12, do: reclaimed("r-print", i * 60)
+      {out, 0} = hub(["stats"])
+
+      assert out =~
+               "folder names taken again more than 10 times in the last hour: 1\n" <>
+                 "  r-print (antigravity): 12 times"
+    end
+  end
+
+  describe "asked of the hub" do
+    test "one reply with no name, then the connection closes; nothing written, no text" do
+      day()
+      # a session that listens and has its request, and one with a request nobody takes
+      push = attach("ro-push", push: true)
+      _quiet = attach("ro-quiet")
+      boss = attach("ro-boss")
+
+      for to <- ["ro-push", "ro-quiet"],
+          do: {_, false} = call_tool(boss, "ask", %{"to" => to, "request" => @body})
+
+      assert %{} = recv(push)
+      assert eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+
+      online = Enum.sort(Hub.Presence.online_names())
+      before = ledger()
+
+      {:ok, sock} = connect()
+      send_line(sock, %{"type" => "stats", "days" => 2})
+      reply = recv(sock)
+
+      assert %{"type" => "stats", "stats" => %{"days" => 2, "requests" => %{"total" => 7}}} =
+               reply
+
+      refute JSON.encode!(reply) =~ @body
+      assert {:error, :closed} = :gen_tcp.recv(sock, 0, 2_000)
+
+      assert ledger() == before
+      assert Enum.sort(Hub.Presence.online_names()) == online
+      # nobody woken: the listening session is told nothing
+      assert {:error, :timeout} = recv(push, 300)
+    end
+
+    test "an option out of range is refused with the reason" do
+      {:ok, sock} = connect()
+      send_line(sock, %{"type" => "stats", "days" => 365})
+
+      assert %{"type" => "rejected", "reason" => "stats: days is a whole number from 1 to 90"} =
+               recv(sock)
+    end
+  end
+
+  describe "the client" do
+    test "stats prints the summary for a person, --json the hub's object" do
+      day()
+      {out, 0} = hub(["stats"])
+
+      assert out =~ ~r/^hub stats for .+: the last 1 day \(since /
+
+      assert out =~
+               "requests  5: 1 answered, 2 open (1 not delivered), 1 expired, 1 cancelled, 0 failed"
+
+      assert out =~ "lines     2: 1 shown, 1 not shown"
+      assert out =~ "\n  quiet   0 shown: median none, worst none\n"
+      assert out =~ "\n  waking  1 shown: median 3 s, worst 3 s\n"
+      assert out =~ ~r/\n  claude +4: under 10 s 1, 10 s to 5 min 0, over 5 min 1, not yet 2/
+      assert out =~ "open calls asked more than 60 min ago: 1"
+      assert out =~ "requests with 10 delivery attempts or more: 1"
+      assert out =~ ~r/call \d+  boss -> a  pending  12 attempt\(s\)/
+      refute out =~ @body
+      assert out =~ "not answered 4"
+      assert out =~ ~r/names +\d+ known: \d+ connected now, \d+ not connected/
+
+      # the thresholds printed are the hub's, as it used them
+      {out, 0} = hub(["stats", "--older", "30"])
+      assert out =~ "open calls asked more than 30 min ago: 2"
+
+      {json, 0} = hub(["stats", "--json", "--days", "4", "--attempts", "13"])
+      s = JSON.decode!(json)
+      assert s["requests"]["total"] == 6
+      assert s["retried"]["calls"] == []
+    end
+
+    test "stats prints the requests taken late, by kind of session" do
+      taken_ledger()
+      {out, 0} = hub(["stats"])
+
+      assert out =~
+               "taken     7 requests: 3 late, 2 of them while the callee was active on the hub; " <>
+                 "ask to taken: median 30 s, 90th percentile 20 min 0 s"
+
+      assert out =~
+               "  (late: taken more than 5 min after the ask; active: it asked, answered or " <>
+                 "said something meanwhile)"
+
+      assert out =~
+               "  Claude Code  3: 2 late (1 active), median 6 min 40 s, 90th percentile 15 min 0 s"
+
+      assert out =~ "  Codex inbox  1: 1 late (1 active)"
+      refute out =~ @body
+      {json, 0} = hub(["stats", "--json"])
+
+      assert %{"taken" => 7, "by_kind" => %{"codex_push" => %{"taken" => 1}}} =
+               JSON.decode!(json)["taken"]
+    end
+
+    test "an option out of range: the hub's reason, exit 1" do
+      {out, 1} = hub(["stats", "--days", "0"])
+      assert out =~ "hub refused: stats: days is a whole number from 1 to 90"
+    end
+
+    test "an older hub: stats stops with the reason" do
+      # in the test root (0700): the client refuses a socket in a directory others can change
+      path =
+        Path.join(
+          Application.fetch_env!(:hub, :test_root),
+          "old-#{System.unique_integer([:positive])}.sock"
+        )
+
+      on_exit(fn -> File.rm(path) end)
+
+      {:ok, l} =
+        :gen_tcp.listen(0, [:binary, packet: :line, active: false, ifaddr: {:local, path}])
+
+      File.chmod!(path, 0o600)
+      on_exit(fn -> :gen_tcp.close(l) end)
+
+      parent = self()
+
+      spawn(fn ->
+        {:ok, s} = :gen_tcp.accept(l)
+        {:ok, _line} = :gen_tcp.recv(s, 0, 10_000)
+        reply = %{"type" => "rejected", "reason" => "hello or attach first"}
+        :gen_tcp.send(s, [JSON.encode!(reply), "\n"])
+        send(parent, :answered)
+        # until the client closes
+        :gen_tcp.recv(s, 0, 10_000)
+      end)
+
+      {out, 1} = hub(["stats"], path)
+      assert_receive :answered, 2_000
+      assert out =~ "the hub at #{path} runs a version without stats; restart it on this version"
+    end
+  end
+end

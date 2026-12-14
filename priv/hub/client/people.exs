@@ -1,0 +1,1628 @@
+defmodule Tail do
+  @moduledoc false
+  # `tail`: what agents say to each other through the hub, read along by a person. Read-only:
+  # it takes no name (--as and HUB_NAME are not used), is not an endpoint, sends no secret and
+  # changes nothing. The hub sends the ledger (`hub_events`) in event-id order: first the last
+  # -n events (default 50) or those after --after ID, then each new one as it is written.
+  # One line per event (`line/2`); --json prints each event as one JSON object instead.
+  #
+  # Following, a lost connection (a hub restart, an upgrade, or the hub closing a tail that
+  # stopped reading for 5 s) is not the end: it reconnects (0.5 s doubling to 5 s, until
+  # Ctrl-C) and asks for the events after the last one it printed, so nothing is missed and
+  # nothing is printed twice. --no-follow prints the scrollback and exits 0. A hub that cannot
+  # be reached when it starts, or that refuses, ends it with the reason and exit 1.
+  #
+  # Text comes from agents: escape sequences, controls and format characters are dropped
+  # before printing (`clean/1`). In --json they stay inside strings, escaped (`json/1`).
+
+  @backoff_ms [500, 1_000, 2_000, 5_000]
+
+  def run(socket, opts) do
+    if why = HubCli.socket_path_error(socket), do: HubCli.die(why)
+    {width, tty?} = terminal_width()
+    # UTF-8 out whatever the locale (a release's stdout without LANG would print \x{2192})
+    :io.setopts(:standard_io, encoding: :unicode)
+
+    st = %{socket: socket, follow: opts[:follow] != false, n: opts[:lines] || 50,
+           cursor: opts[:after], name: opts[:name], call: opts[:call], channel: opts[:channel], full: opts[:full] == true,
+           json: opts[:json] == true, width: width, color: tty? and System.get_env("NO_COLOR") in [nil, ""],
+           hub_pid: nil}
+
+    loop(st, nil, 0)
+  end
+
+  # `lost`: why the last session ended (nil until one was up); retried only while following.
+  defp loop(st, lost, tries) do
+    case session(st, lost) do
+      {:lost, why, st, up?} when st.follow and (up? or lost != nil) ->
+        if lost == nil, do: HubCli.warn("lost the hub (#{why}); reconnecting (Ctrl-C to stop)")
+        tries = if up?, do: 0, else: tries
+        Process.sleep(Enum.at(@backoff_ms, tries, List.last(@backoff_ms)))
+        loop(st, why, tries + 1)
+
+      {:lost, why, _st, _up?} ->
+        HubCli.die(why)
+    end
+  end
+
+  defp session(st, lost) do
+    case :gen_tcp.connect({:local, st.socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000) do
+      {:ok, sock} ->
+        # judged after connect, as an attach is: nothing secret goes out, but what comes back
+        # is shown to a person as what agents said
+        if why = HubCli.trust_error(st.socket), do: HubCli.die(HubCli.untrusted(st.socket, why))
+        start(sock, st, lost)
+
+      {:error, reason} ->
+        {:lost, HubCli.unreachable(st.socket, reason), st, false}
+    end
+  end
+
+  defp start(sock, st, lost) do
+    first =
+      %{"type" => "tail", "after" => st.cursor, "n" => st.n, "name" => st.name, "call" => st.call,
+        "channel" => st.channel, "follow" => st.follow}
+      |> Map.reject(fn {_, v} -> is_nil(v) end)
+
+    with :ok <- HubCli.send_line(sock, first),
+         {:ok, %{"type" => "tail_welcome"} = w} <- HubCli.recv(sock, 60_000) do
+      Process.put({HubCli, :hub_build}, w["build"])
+      Process.put({HubCli, :hub_upgrade}, w["upgrade"])
+      # an older hub ignores a filter it does not know and would show every event
+      if st.channel && w["channels"] != true,
+        do: HubCli.die("the hub at #{st.socket} runs a version without channels; restart it on this version")
+      if lost, do: HubCli.warn(back(st, w))
+
+      if is_integer(st.cursor) and is_integer(w["last_id"]) and st.cursor > w["last_id"],
+        do: HubCli.warn("event #{st.cursor} is past the hub's last (#{w["last_id"]}): only events after #{st.cursor} will show")
+      HubCli.stale_warning()
+      read(sock, %{st | hub_pid: w["hub_pid"]})
+    else
+      {:ok, %{"type" => "rejected", "reason" => "hello or attach first"}} ->
+        HubCli.die("the hub at #{st.socket} runs a version without tail; restart it on this version")
+
+      {:ok, %{"type" => "rejected", "retry" => true, "reason" => why}} ->
+        :gen_tcp.close(sock)
+        {:lost, why, st, false}
+
+      {:ok, %{"type" => "rejected", "reason" => why}} ->
+        HubCli.die("hub refused: #{why}")
+
+      {:ok, other} ->
+        HubCli.die("unexpected reply from the hub: #{inspect(other)}")
+
+      {:error, reason} ->
+        :gen_tcp.close(sock)
+        {:lost, "connection lost (#{inspect(reason)})", st, false}
+    end
+  end
+
+  defp back(st, w) do
+    after_id = if st.cursor, do: " after event #{st.cursor}", else: ""
+
+    if w["hub_pid"] == st.hub_pid,
+      do: "the hub closed this tail's connection (it does when a tail stops reading for 5 s); continuing#{after_id}",
+      else: "the hub is back#{if w["build"], do: " (#{w["build"]})"}; continuing#{after_id}"
+  end
+
+  defp read(sock, st) do
+    case HubCli.recv(sock, :infinity) do
+      {:ok, %{"type" => "ledger_event", "event" => %{"id" => id} = event}} when is_integer(id) ->
+        if is_nil(st.cursor) or id > st.cursor, do: show(event, st)
+        read(sock, %{st | cursor: max(id, st.cursor || 0)})
+
+      {:ok, %{"type" => "caught_up", "id" => id}} when is_integer(id) ->
+        if not st.follow, do: System.halt(0)
+        read(sock, %{st | cursor: max(id, st.cursor || 0)})
+
+      {:ok, _other} ->
+        read(sock, st)
+
+      {:error, reason} ->
+        :gen_tcp.close(sock)
+        {:lost, "connection lost (#{inspect(reason)})", st, true}
+    end
+  end
+
+  defp show(event, st), do: out(if st.json, do: json(event), else: line(event, st))
+
+  # stdout closed (`hub tail | head`): done, quietly
+  defp out(text) do
+    IO.puts(text)
+  rescue
+    ErlangError -> System.halt(0)
+  end
+
+  @doc """
+  One event as one line: local time, call, who → whom, kind, the first line of the text (all
+  of it with --full, the rest indented), cut to the terminal's width. An event with no text
+  shows its meta as key=value. Colour only on a terminal (and not with NO_COLOR).
+  """
+  def line(event, st) do
+    who =
+      case {event["from"], event["to"]} do
+        {from, to} when to in [nil, ""] -> name(from)
+        {from, to} -> "#{name(from)} → #{name(to)}"
+      end
+
+    call = if id = event["call_id"], do: "##{id}", else: "-"
+    head = [time(event["at"]), call, who, event["kind"] |> to_string() |> clean()]
+    text = body(event)
+
+    {first, rest} =
+      case String.split(text, "\n") do
+        [first | rest] -> {first, Enum.reject(rest, &(String.trim(&1) == ""))}
+      end
+
+    shown = if rest != [] and not st.full, do: first <> " …", else: first
+    plain = Enum.join(head ++ [shown], "  ")
+    shown = if st.full, do: shown, else: fit(shown, st.width, String.length(plain) - String.length(shown))
+    tail = if st.full and rest != [], do: Enum.map(rest, &("\n    " <> &1)), else: []
+    parts = if shown == "", do: paint(head, event, st), else: paint(head, event, st) ++ [shown]
+    Enum.join(parts, "  ") <> Enum.join(tail)
+  end
+
+  defp body(%{"text" => text}) when is_binary(text) and text != "", do: clean(text)
+
+  defp body(%{"meta" => meta}) when is_map(meta) and map_size(meta) > 0,
+    do: meta |> Enum.reject(fn {_, v} -> is_nil(v) end) |> Enum.sort() |> Enum.map_join(" ", fn {k, v} -> "#{k}=#{scalar(v)}" end) |> clean() |> String.replace("\n", " ")
+
+  defp body(_), do: ""
+
+  defp scalar(v) when is_binary(v), do: v
+  defp scalar(v), do: JSON.encode!(v)
+
+  defp name(nil), do: "?"
+  defp name(n), do: n |> to_string() |> clean() |> String.replace("\n", " ")
+
+  # cut to the columns left after the head (nil: not a terminal, never cut)
+  defp fit(text, nil, _used), do: text
+
+  defp fit(text, width, used) do
+    room = max(width - used, 10)
+    if String.length(text) > room, do: String.slice(text, 0, room - 1) <> "…", else: text
+  end
+
+  defp paint(head, _event, %{color: false}), do: head
+
+  defp paint([time, call, who, kind], event, _st) do
+    kind_color =
+      cond do
+        event["sender_kind"] == "hub" -> "2"
+        kind in ~w(failed cancelled expired) or String.ends_with?(kind, "_failed") -> "31"
+        kind == "answered" -> "32"
+        kind == "request" -> "33"
+        kind in ~w(note progress posted) -> "36"
+        true -> "2"
+      end
+
+    [sgr(time, "2"), sgr(call, "35"), sgr(who, "1"), sgr(kind, kind_color)]
+  end
+
+  defp sgr(text, code), do: "\e[#{code}m#{text}\e[0m"
+
+  # local time; the date too when it is not today
+  @doc false
+  def time(at) when is_binary(at) do
+    with {:ok, utc, _} <- DateTime.from_iso8601(at) do
+      {{y, m, d}, {hh, mm, ss}} =
+        :calendar.universal_time_to_local_time(NaiveDateTime.to_erl(DateTime.to_naive(utc)))
+
+      {{ty, tm, td}, _} = :calendar.local_time()
+      clock = :io_lib.format("~2..0B:~2..0B:~2..0B", [hh, mm, ss]) |> IO.iodata_to_binary()
+
+      if {y, m, d} == {ty, tm, td},
+        do: clock,
+        else: (:io_lib.format("~4..0B-~2..0B-~2..0B ", [y, m, d]) |> IO.iodata_to_binary()) <> clock
+    else
+      _ -> "?"
+    end
+  end
+
+  def time(_), do: "?"
+
+  # Escape sequences go before anything else. A control sequence (CSI: colours, cursor moves,
+  # clearing) or a short ESC sequence goes whole, unseen. A string sequence (OSC, DCS, SOS, PM,
+  # APC: a window title, a hyperlink, …) carries text the agent on the other side reads, so it
+  # is shown after a visible "␛" rather than hidden; one with no terminator loses only its
+  # introducer. Then HubCli.terminal/1 drops every other control and format character. Tabs
+  # become spaces; carriage returns end a line.
+  @control ~r/\e(?:\[[0-?]*[ -\/]*[@-~]|[ -\/]*[0-Z\\`-~])|\x{9b}[0-?]*[ -\/]*[@-~]/u
+  @string ~r/(?:\e[\]PX^_]|[\x{90}\x{9d}\x{98}\x{9e}\x{9f}])([^\e\a\x{9c}]*)(?:\a|\e\\|\x{9c})/u
+
+  @doc "Text from the ledger made safe to print: no escape sequence, control or format character."
+  def clean(text) do
+    text
+    |> String.replace_invalid("?")
+    |> then(&Regex.replace(@string, &1, fn _, payload -> "␛" <> payload end))
+    |> String.replace(@control, "")
+    |> String.replace("\r\n", "\n")
+    |> String.replace("\r", "\n")
+    |> String.replace("\t", " ")
+    |> HubCli.terminal()
+  end
+
+  # JSON escapes C0 already; DEL, C1, line and paragraph separators and format characters
+  # (bidi overrides) are escaped too, so the line is safe on a terminal and still the same JSON.
+  @json_unsafe ~r/[\x{7f}-\x{9f}\p{Cf}\p{Zl}\p{Zp}]/u
+
+  @doc "One event as one line of JSON, with nothing a terminal would act on left raw."
+  def json(event) do
+    Regex.replace(@json_unsafe, JSON.encode!(event), fn ch ->
+      case String.to_charlist(ch) do
+        [cp] when cp > 0xFFFF ->
+          v = cp - 0x10000
+          esc(0xD800 + Bitwise.bsr(v, 10)) <> esc(0xDC00 + Bitwise.band(v, 0x3FF))
+
+        [cp] ->
+          esc(cp)
+      end
+    end)
+  end
+
+  defp esc(cp), do: "\\u" <> String.pad_leading(Integer.to_string(cp, 16) |> String.downcase(), 4, "0")
+
+  @doc false
+  # whether stdout is a terminal (HUB_TAIL_COLUMNS stands for one in tests)
+  def tty?, do: elem(terminal_width(), 1)
+
+  # the terminal's columns when stdout is one; HUB_TAIL_COLUMNS overrides (tests)
+  defp terminal_width do
+    case Integer.parse(System.get_env("HUB_TAIL_COLUMNS", "")) do
+      {n, ""} when n > 0 -> {n, true}
+      _ ->
+        case :io.columns() do
+          {:ok, n} when n > 0 -> {n, true}
+          _ -> {nil, false}
+        end
+    end
+  end
+end
+
+defmodule ChannelList do
+  @moduledoc false
+  # `channels`: every channel with a post on this hub, for a person: its name, its last post's
+  # time and how many posts it had in the last day, the most recent first. Read-only like
+  # `held`: it takes no name, sends no secret and changes nothing. --json prints the hub's
+  # list as one JSON object. A channel's posts are read with `channel '#name'` or
+  # `tail '#name'`.
+
+  def run(socket, opts) do
+    if why = HubCli.socket_path_error(socket), do: HubCli.die(why)
+    :io.setopts(:standard_io, encoding: :unicode)
+
+    sock =
+      case :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000) do
+        {:ok, sock} -> sock
+        {:error, reason} -> HubCli.die(HubCli.unreachable(socket, reason))
+      end
+
+    if why = HubCli.trust_error(socket), do: HubCli.die(HubCli.untrusted(socket, why))
+
+    with :ok <- HubCli.send_line(sock, %{"type" => "channels"}),
+         {:ok, %{"type" => "channels_list", "channels" => channels} = list} when is_list(channels) <- HubCli.recv(sock, 60_000) do
+      Process.put({HubCli, :hub_build}, list["build"])
+      Process.put({HubCli, :hub_upgrade}, list["upgrade"])
+      HubCli.stale_warning()
+      IO.puts(if opts[:json], do: Tail.json(Map.take(list, ["host", "now", "channels"])), else: text(channels))
+      System.halt(0)
+    else
+      {:ok, %{"type" => "rejected", "reason" => "hello or attach first"}} ->
+        HubCli.die("the hub at #{socket} runs a version without channels; restart it on this version")
+
+      {:ok, %{"type" => "rejected", "reason" => why}} ->
+        HubCli.die("hub refused: #{why}")
+
+      {:ok, other} ->
+        HubCli.die("unexpected reply from the hub: #{inspect(other)}")
+
+      {:error, reason} ->
+        HubCli.die("connection lost (#{inspect(reason)})")
+    end
+  end
+
+  @doc "The list for a person: one line per channel, or one line saying there is none."
+  def text([]), do: "no channel has a post on this hub yet"
+
+  def text(channels) do
+    Enum.map_join(channels, "\n", fn c ->
+      day = c["posts_day"]
+      "##{c["channel"] |> to_string() |> Tail.clean()}  last post #{Tail.time(c["last_at"])}  " <>
+        "#{day} post#{if day == 1, do: "", else: "s"} in the last day"
+    end)
+  end
+end
+
+defmodule HubBlock do
+  @moduledoc false
+  # A Rex pane's block id (REX_BLOCK, `block:01a2b10c-0000-…`): a key to look a session's hub
+  # name up by, never an address. An MCP server that is its session's own sends it at attach
+  # (`HubName.plan/3`, `HubCli.attach_plan/5`); the hub keeps it in memory with the connection
+  # and lists it in `agents`' `sessions[].block`, this machine's only. The lookup runs here, on
+  # that JSON: `agents --block ID` and the MCP tool's `block` keep the names with a session
+  # from that block, and a `block:` target of `ask` or `say` is refused with the name. A
+  # session resumed in a new pane keeps its name and lists the new block.
+
+  @min_chars 4
+
+  @doc """
+  REX_BLOCK when the client sends it: one line of at most 100 bytes, valid UTF-8, not blank,
+  without control, format or line-separator characters (as the hub keeps it); else nil.
+  """
+  def env, do: valid(System.get_env("REX_BLOCK"))
+
+  @doc false
+  def valid(b) when is_binary(b) and byte_size(b) <= 100 do
+    if String.valid?(b) and not (b =~ ~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u) and String.trim(b) != "", do: b
+  end
+
+  def valid(_), do: nil
+
+  @doc "Whether a target names a block (`block:…`, any case) rather than a hub name."
+  def target?(to) when is_binary(to), do: Regex.match?(~r/\A\s*block:/i, to)
+  def target?(_), do: false
+
+  @doc "The targets of an `ask` or `say` (`to`: a name or a list) that are blocks."
+  def targets(tool, args) when tool in ~w(ask say) and is_map(args),
+    do: args["to"] |> List.wrap() |> Enum.filter(&target?/1)
+
+  def targets(_tool, _args), do: []
+
+  # what is compared: the id without a leading `block:` and the spaces around it, lower case
+  defp key(id), do: ~r/\Ablock:/i |> Regex.replace(String.trim(id), "") |> String.trim() |> String.downcase()
+
+  @doc "Why ID cannot be looked up (fewer than #{@min_chars} characters after `block:`), or nil."
+  def id_error(id) when is_binary(id) do
+    if String.length(key(id)) < @min_chars,
+      do: "a block id needs at least #{@min_chars} characters after `block:` (got #{inspect(id)})"
+  end
+
+  def id_error(_id), do: "a block id is a string, such as block:01a2b10c"
+
+  @doc "A block as a person reads it: the first 8 hex digits after `block:`."
+  def short(block) do
+    k = key(block)
+
+    case String.replace(k, ~r/[^0-9a-f]/, "") do
+      "" -> String.slice(k, 0, 8)
+      hex -> String.slice(hex, 0, 8)
+    end
+  end
+
+  @doc """
+  The `agents` JSON text with only the endpoints that have a session from block ID, each
+  with only those sessions: `{:ok, json_text, names}`, `{:none, line}` when none has one, or
+  `:error` when the text is no directory. ID matches a session's block when, without a
+  leading `block:` on either, the block starts with it, in any case.
+  """
+  def only(text, id) do
+    case JSON.decode(text) do
+      {:ok, %{"endpoints" => list} = json} when is_list(list) ->
+        k = key(id)
+        found = for %{} = e <- list, (s = matching(e, k)) != [], do: Map.put(e, "sessions", s)
+
+        if found == [],
+          do: {:none, none(id)},
+          else: {:ok, JSON.encode!(json |> Map.put("endpoints", found) |> Map.delete("left_out")), Enum.map(found, & &1["name"])}
+
+      _ ->
+        :error
+    end
+  end
+
+  defp matching(%{"sessions" => list}, k) when is_list(list),
+    do: Enum.filter(list, &(is_map(&1) and is_binary(&1["block"]) and String.starts_with?(key(&1["block"]), k)))
+
+  defp matching(_e, _k), do: []
+
+  @doc "The line for a block no session is attached from."
+  def none(id), do: "no session is attached from block #{short(id)}"
+
+  @doc """
+  Why `block:` targets are refused, from the `agents` JSON text: for each, the name that
+  holds that block now, or that none does.
+  """
+  def refusal(text, targets) do
+    Enum.map_join(targets, "; ", fn to ->
+      cond do
+        why = id_error(to) -> "#{String.trim(to)} is a Rex block, not a hub name, and #{why}"
+        true -> said(only(text, to), to)
+      end
+    end)
+  end
+
+  defp said({:ok, _, [name]}, to), do: "block #{short(to)} is #{name} now: use that name"
+  defp said({:ok, _, names}, to), do: "block #{short(to)} is #{Enum.join(names, ", ")} now: use one of those names"
+  defp said({:none, line}, _to), do: line
+  defp said(:error, to), do: "#{String.trim(to)} is a Rex block, not a hub name"
+
+  @doc "`whoami`'s JSON text with this client's block added, when it has one."
+  def whoami(text, nil), do: text
+
+  def whoami(text, block) do
+    case JSON.decode(text) do
+      {:ok, %{} = who} -> JSON.encode!(Map.put(who, "block", block))
+      _ -> text
+    end
+  end
+end
+
+defmodule AgentList do
+  @moduledoc false
+  # `agents` for a person (stdout a terminal, no --json): one row per endpoint with its name,
+  # harness, listening, what waits for it, folder and when it was last seen. First the stuck
+  # ones (online, nothing listening, items waiting: they see nothing until they check their
+  # inbox), their WAITING marked `!` and named again in a last line; then online, and within
+  # each, those in this folder's project (`here`) first, otherwise in the hub's order. A hub
+  # that leaves names out itself sends `left_out` (`Hub.listing/1`: offline, not seen for a
+  # day, no open call with the caller), and one line repeats its count; --all asks it for every one.
+  # Below, in a block of their own with their KIND, the endpoints the hub runs itself (Amp and
+  # Codex threads): not sessions, though one may be named `amp`.
+  # Piped or with --json the hub's JSON prints as it comes.
+  #
+  # A hub that lists a name's running sessions (`sessions`) adds a SESSION column: a name with
+  # one session shows its short number there, one with several a count, and a line per
+  # session below it (its short number, harness, listening, folder, and when its process
+  # started), a BLOCK column after it when some session was attached from a Rex pane (the
+  # first 8 hex digits of its block, `HubBlock`), and a TITLE column at the end when some
+  # session has one (an Amp thread sends its name). The NAME cell stays the name alone: it is what goes into `ask`.
+
+  @hub_runs ~w(amp_thread codex_thread)
+
+  @doc "The table for the `agents` tool's JSON text, or nil when the text is no directory."
+  def text(json, now \\ DateTime.utc_now()) do
+    case JSON.decode(json) do
+      {:ok, %{"endpoints" => list} = json} when is_list(list) ->
+        shown = Enum.filter(list, &is_map/1)
+        left = hub_left(json)
+        {runs, shown} = Enum.split_with(shown, &(&1["kind"] in @hub_runs))
+        {stuck, shown} = Enum.split_with(shown, &stuck?/1)
+        {online, offline} = Enum.split_with(shown, &(&1["online"] == true))
+        listed = here_first(stuck) ++ here_first(online) ++ here_first(offline)
+        sessions? = Enum.any?(listed, &(sessions(&1) != []))
+        titles? = Enum.any?(listed, fn e -> Enum.any?(sessions(e), &(title(&1) != nil)) end)
+        blocks? = Enum.any?(listed, fn e -> Enum.any?(sessions(e), &(block(&1) != nil)) end)
+        rows = Enum.flat_map(listed, &rows(&1, now, sessions?))
+        rows = Enum.map(rows, &with_extras(&1, blocks?, titles?))
+        {on, off} = Enum.split_with(runs, &(&1["online"] == true))
+        runs = Enum.map(here_first(on) ++ here_first(off), &run_row(&1, now))
+
+        if rows == [] and runs == [] and left == 0 do
+          "no endpoint on this hub yet"
+        else
+          head = ["NAME", "HARNESS", "LISTENING", "WAITING", "FOLDER", "LAST SEEN"]
+          head = if sessions?, do: List.insert_at(head, 1, "SESSION"), else: head
+          head = if blocks?, do: List.insert_at(head, 2, "BLOCK"), else: head
+          head = if titles?, do: head ++ ["TITLE"], else: head
+
+          table([head | rows]) <>
+            stuck_line(stuck) <> left_out(left) <> runs_block(runs)
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  # those in this folder's project (`here`) before the rest
+  defp here_first(list) do
+    {here, rest} = Enum.split_with(list, &(&1["here"] == true))
+    here ++ rest
+  end
+
+  defp seen(e) do
+    case DateTime.from_iso8601(to_string(e["last_seen_at"])) do
+      {:ok, at, _} -> at
+      _ -> nil
+    end
+  end
+
+  defp row(e, now) do
+    last = if e["online"] == true, do: online(e, now), else: ago(seen(e), now)
+    waiting = if stuck?(e), do: "#{e["waiting"]} !", else: count(e["waiting"])
+    Enum.map([e["name"], e["harness"], e["listening"], waiting, e["folder"], last], &cell/1)
+  end
+
+  # The endpoint's row, and with a SESSION column one line per session when it has several.
+  defp rows(e, now, false), do: [row(e, now)]
+
+  # with sessions, each row paired with the session whose title and block it shows when the
+  # table has a TITLE or BLOCK column: a single session's on the name's row, each one's on its
+  # own line (`:several` on the name's row above them)
+  defp rows(e, now, true) do
+    case sessions(e) do
+      [] -> [{List.insert_at(row(e, now), 1, cell(nil)), nil}]
+      [one] -> [{List.insert_at(row(e, now), 1, cell(one["short"])), one}]
+      list -> [{List.insert_at(row(e, now), 1, "#{length(list)} below"), :several} | Enum.map(list, &{session_row(&1, now), &1})]
+    end
+  end
+
+  # with sessions, a row comes paired with its session: the BLOCK cell after SESSION (the
+  # block short, `HubBlock.short/1`) and the TITLE cell when the table has them
+  defp with_extras({row, s}, blocks?, titles?) do
+    row = if blocks?, do: List.insert_at(row, 2, block_cell(s)), else: row
+    if titles?, do: row ++ [(is_map(s) && title(s)) || ""], else: row
+  end
+
+  defp with_extras(row, _blocks?, _titles?), do: row
+
+  defp block_cell(:several), do: ""
+  defp block_cell(s) when is_map(s), do: cell(block(s))
+  defp block_cell(_), do: cell(nil)
+
+  # the Rex pane block a session was attached from, short (the JSON keeps it whole)
+  defp block(s) do
+    case s["block"] do
+      b when is_binary(b) and b != "" -> HubBlock.short(b)
+      _ -> nil
+    end
+  end
+
+  # a session's title (what its client sent, an Amp thread's name): another session's text in
+  # a person's terminal, so cleaned as every cell is, and cut to fit a line
+  @title_chars 40
+  defp title(s) do
+    case s["description"] do
+      d when is_binary(d) and d != "" ->
+        t = cell(d)
+        if String.length(t) > @title_chars, do: String.slice(t, 0, @title_chars - 1) <> "…", else: t
+
+      _ ->
+        nil
+    end
+  end
+
+  defp session_row(s, now) do
+    started =
+      case DateTime.from_iso8601(to_string(s["started"])) do
+        {:ok, at, _} -> "started " <> ago(at, now)
+        _ -> nil
+      end
+
+    ["  └", cell(s["short"]), cell(s["harness"]), cell(s["listening"]), "", cell(s["folder"]), cell(started)]
+  end
+
+  defp sessions(e) do
+    case e["sessions"] do
+      list when is_list(list) -> Enum.filter(list, &is_map/1)
+      _ -> []
+    end
+  end
+
+  defp run_row(e, now) do
+    last = if e["online"] == true, do: "online", else: ago(seen(e), now)
+    Enum.map([e["name"], String.replace(to_string(e["kind"]), "_", " "), e["folder"], last], &cell/1)
+  end
+
+  defp runs_block([]), do: ""
+
+  defp runs_block(rows),
+    do: "\n\nrun by the hub, not sessions (asking one starts a turn there):\n" <> table([["NAME", "KIND", "FOLDER", "LAST SEEN"] | rows])
+
+  defp count(n) when is_integer(n) and n > 0, do: n
+  defp count(_), do: nil
+
+  # online, nothing listening for requests, and something waiting for it
+  defp stuck?(e),
+    do: e["online"] == true and e["listening"] == "none" and is_integer(e["waiting"]) and e["waiting"] > 0
+
+  defp stuck_line([]), do: ""
+
+  defp stuck_line(stuck) do
+    names = Enum.map_join(stuck, ", ", &cell(&1["name"]))
+    "\n! nothing listens in #{names}: what waits there is seen only when that session checks its inbox"
+  end
+
+  # an online session with nothing to do since its last answer (`idle_since`): for how long
+  defp online(e, now) do
+    case DateTime.from_iso8601(to_string(e["idle_since"])) do
+      {:ok, at, _} -> "online, idle " <> String.replace_suffix(ago(at, now), " ago", "")
+      _ -> "online"
+    end
+  end
+
+  defp ago(nil, _now), do: nil
+
+  defp ago(at, now) do
+    s = max(DateTime.diff(now, at), 0)
+
+    cond do
+      s < 60 -> "just now"
+      s < 3600 -> "#{div(s, 60)} min ago"
+      s < 86_400 -> "#{div(s, 3600)} h ago"
+      true -> "#{div(s, 86_400)} d ago"
+    end
+  end
+
+  defp cell(v) when v in [nil, ""], do: "-"
+  defp cell(v), do: v |> to_string() |> Tail.clean() |> String.replace("\n", " ")
+
+  defp table(rows) do
+    widths =
+      rows
+      |> Enum.zip_with(&Function.identity/1)
+      |> Enum.map(fn col -> col |> Enum.map(&String.length/1) |> Enum.max() end)
+
+    Enum.map_join(rows, "\n", fn row ->
+      row
+      |> Enum.zip(widths)
+      |> Enum.map_join("  ", fn {v, w} -> String.pad_trailing(v, w) end)
+      |> String.trim_trailing()
+    end)
+  end
+
+  # how many the hub left out itself (`left_out.count`); 0 when it sent none (--all)
+  defp hub_left(%{"left_out" => %{"count" => n}}) when is_integer(n) and n >= 0, do: n
+  defp hub_left(_json), do: 0
+
+  defp left_out(0), do: ""
+  defp left_out(n), do: "\n#{n} more, offline and not seen for a day, left out (--all lists them)"
+end
+
+defmodule HubStats do
+  @moduledoc false
+  # `stats`: a read-only summary of this hub's ledger for a person, "is the hub working":
+  # requests and lines, delivery and answer times by the callee's harness, open calls that are
+  # old, requests retried many times, names with mail nobody takes, and the directory. Counts,
+  # times and names only, never a message's text. Takes no name (--as and HUB_NAME are not
+  # used), sends no secret and changes nothing. --json prints the hub's summary as one object.
+
+  def run(socket, opts) do
+    if why = HubCli.socket_path_error(socket), do: HubCli.die(why)
+    :io.setopts(:standard_io, encoding: :unicode)
+
+    sock =
+      case :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000) do
+        {:ok, sock} -> sock
+        {:error, reason} -> HubCli.die(HubCli.unreachable(socket, reason))
+      end
+
+    # judged after connect, as a tail is: what comes back is shown to a person
+    if why = HubCli.trust_error(socket), do: HubCli.die(HubCli.untrusted(socket, why))
+
+    question =
+      %{"type" => "stats", "days" => opts[:days], "older_minutes" => opts[:older], "attempts" => opts[:attempts]}
+      |> Map.reject(fn {_, v} -> is_nil(v) end)
+
+    with :ok <- HubCli.send_line(sock, question),
+         {:ok, %{"type" => "stats", "stats" => %{} = stats}} <- HubCli.recv(sock, 60_000) do
+      IO.puts(if opts[:json], do: Tail.json(stats), else: text(stats, opts))
+      System.halt(0)
+    else
+      {:ok, %{"type" => "rejected", "reason" => "hello or attach first"}} ->
+        HubCli.die("the hub at #{socket} runs a version without stats; restart it on this version")
+
+      {:ok, %{"type" => "rejected", "reason" => why}} ->
+        HubCli.die("hub refused: #{why}")
+
+      {:ok, other} ->
+        HubCli.die("unexpected reply from the hub: #{inspect(other)}")
+
+      {:error, reason} ->
+        HubCli.die("connection lost (#{inspect(reason)})")
+    end
+  end
+
+  @doc "The summary for a person: a few lines, the lists below their counts."
+  def text(s, opts \\ []) do
+    r = s["requests"] || %{}
+    l = s["lines"] || %{}
+    d = s["directory"] || %{}
+    days = s["days"]
+
+    [
+      "hub stats for #{name(s["host"])}: the last #{days} day#{if days == 1, do: "", else: "s"} (since #{Tail.time(s["since"])})",
+      "requests  #{r["total"]}: #{r["answered"]} answered, #{r["open"]} open (#{r["pending"]} not delivered), " <>
+        "#{r["expired"]} expired, #{r["cancelled"]} cancelled, #{r["failed"]} failed",
+      "lines     #{l["total"]}: #{l["shown"]} shown, #{l["not_shown"]} not shown",
+      "delivery, from ask to the callee taking it, by the callee's harness:"
+    ] ++
+      for {h, b} <- Enum.sort(s["delivery"] || %{}) do
+        "  #{String.pad_trailing(name(h), 12)} #{total(b)}: " <>
+          buckets(b, [{"under_10s", "under 10 s"}, {"10s_to_5min", "10 s to 5 min"}, {"over_5min", "over 5 min"}, {"never", "not yet"}])
+      end ++
+      [
+        "answer, from delivery to the answer: " <>
+          buckets(s["answer"], [{"under_1min", "under 1 min"}, {"1_to_10min", "1 to 10 min"}, {"10_to_60min", "10 to 60 min"}, {"over_1h", "over 1 h"}, {"never", "not answered"}]),
+        "answer back, from the answer to the asker taking it (answered calls): " <>
+          buckets(s["answer_back"], [{"under_10s", "under 10 s"}, {"10s_to_1min", "10 s to 1 min"}, {"over_1min", "over 1 min"}, {"not_yet", "not yet"}]),
+        "lines shown: " <> buckets(s["line_shown"], [{"under_10s", "under 10 s"}, {"later", "later"}, {"never", "not yet"}])
+      ] ++
+      line_delay(s["line_delay"]) ++
+      taken(s["taken"]) ++
+      calls("open calls asked more than #{s["older_minutes"] || opts[:older] || 60} min ago", s["open_old"]) ++
+      calls("requests with #{s["attempts"] || opts[:attempts] || 10} delivery attempts or more", s["retried"]) ++
+      unheard(s["unheard"]) ++
+      reclaimed(s["reclaimed_often"]) ++
+      [
+        "names     #{d["known"]} known: #{d["connected"]} connected now, #{d["not_connected"]} not connected " <>
+          "(#{d["unseen_7_days"]} not seen for 7 days)" <> pruned(d["pruned"], d["pruned_after_days"])
+      ]
+    |> Enum.join("\n")
+  end
+
+  # folder names the hub forgot after so many days unseen
+  defp pruned(n, days) when is_integer(n) and n > 0 do
+    names = if n == 1, do: "1 folder name", else: "#{n} folder names"
+    after_days = if is_integer(days), do: "after #{days} days unseen", else: "as long unseen"
+    "; #{names} forgotten #{after_days}"
+  end
+
+  defp pruned(_n, _days), do: ""
+
+  defp total(b), do: b |> Map.values() |> Enum.sum()
+
+  @kinds [{"claude_code", "Claude Code"}, {"codex_push", "Codex push"}, {"codex_inbox", "Codex inbox"}, {"amp", "Amp"},
+          {"antigravity", "Antigravity"}, {"hub_run", "hub-run"}, {"other", "other"}, {"unknown", "unknown"}]
+
+  # requests taken and how many late, by the kind of session that took them (an older hub: none)
+  defp taken(%{"taken" => n} = t) when is_integer(n) do
+    late_min = div(t["late_after_s"] || 300, 60)
+
+    [
+      "taken     #{n} requests: #{t["late"]} late, #{t["late_active"]} of them while the callee was active on the hub; " <>
+        "ask to taken: median #{dur(t["median_s"])}, 90th percentile #{dur(t["p90_s"])}",
+      "  (late: taken more than #{late_min} min after the ask; active: it asked, answered or said something meanwhile)"
+    ] ++
+      for {k, label} <- @kinds, b = (t["by_kind"] || %{})[k], is_map(b) do
+        "  #{String.pad_trailing(label, 12)} #{b["taken"]}: #{b["late"]} late (#{b["late_active"]} active), " <>
+          "median #{dur(b["median_s"])}, 90th percentile #{dur(b["p90_s"])}"
+      end
+  end
+
+  defp taken(_), do: []
+
+  # from `say` to shown, quiet and waking lines apart (an older hub: none)
+  defp line_delay(%{"quiet" => q, "waking" => w}) when is_map(q) and is_map(w) do
+    [
+      "  quiet   #{delay(q)}",
+      "  waking  #{delay(w)}"
+    ]
+  end
+
+  defp line_delay(_), do: []
+
+  defp delay(d),
+    do: "#{d["shown"]} shown: median #{dur(d["median_s"])}, worst #{dur(d["worst_s"])}"
+
+  # rounded first, so 3599.6 s reads "1 h 0 min", never "60 min 0 s"
+  defp dur(s) when is_number(s), do: whole(round(s))
+  defp dur(_), do: "none"
+
+  defp whole(s) when s < 60, do: "#{s} s"
+  defp whole(s) when s < 3600, do: "#{div(s, 60)} min #{rem(s, 60)} s"
+  defp whole(s), do: "#{div(s, 3600)} h #{div(rem(s, 3600), 60)} min"
+
+  defp buckets(nil, _labels), do: "none"
+
+  defp buckets(b, labels),
+    do: Enum.map_join(labels, ", ", fn {k, label} -> "#{label} #{b[k] || 0}" end)
+
+  defp calls(title, %{"calls" => calls} = list) when is_list(calls) do
+    more = if (list["more"] || 0) > 0, do: " (#{list["more"]} more not listed)", else: ""
+
+    ["#{title}: #{length(calls) + (list["more"] || 0)}#{more}"] ++
+      for c <- calls do
+        age = if is_integer(c["age_s"]), do: "  asked #{ago(c["age_s"])} ago", else: ""
+        held = if c["held"] == true, do: "  held", else: ""
+
+        "  call #{c["call_id"]}  #{name(c["from"])} -> #{name(c["to"])}  #{c["status"]}  " <>
+          "#{c["attempts"]} attempt(s)#{age}#{held}"
+      end
+  end
+
+  defp calls(title, _), do: ["#{title}: unknown"]
+
+  defp unheard(%{"names" => names} = list) when is_list(names) do
+    more = if (list["more"] || 0) > 0, do: " (#{list["more"]} more not listed)", else: ""
+
+    ["online with mail nobody takes (nothing listening): #{length(names) + (list["more"] || 0)}#{more}"] ++
+      for n <- names, do: "  #{name(n["name"])}: #{n["waiting"]} item(s) waiting"
+  end
+
+  defp unheard(_), do: []
+
+  # folder names a new session took again and again in the last hour (an older hub: none)
+  defp reclaimed(%{"names" => names} = r) when is_list(names) do
+    ["folder names taken again more than #{r["over_per_hour"] || 10} times in the last hour: #{length(names)}"] ++
+      for n <- names, do: "  #{name(n["name"])} (#{name(n["harness"] || "harness unknown")}): #{n["last_hour"]} times"
+  end
+
+  defp reclaimed(_), do: []
+
+  defp ago(s) when s < 3600, do: "#{div(s, 60)} min"
+  defp ago(s) when s < 86_400, do: "#{div(s, 3600)} h #{div(rem(s, 3600), 60)} min"
+  defp ago(s), do: "#{div(s, 86_400)} d #{div(rem(s, 86_400), 3600)} h"
+
+  defp name(n), do: n |> to_string() |> Tail.clean() |> String.replace("\n", " ")
+end
+
+defmodule HeldList do
+  @moduledoc false
+  # `held`: every call held now on this hub for a person's decision (a session's `hold`), for
+  # the person: one line each, oldest hold first, with the session that holds it, so they know
+  # which pane to go to. The answer goes there, typed in that session; nothing here answers or
+  # lifts a hold. Read-only like `tail`: it takes no name (--as and HUB_NAME are not used),
+  # sends no secret and changes nothing. --json prints the hub's list as one JSON object.
+
+  def run(socket, opts) do
+    if why = HubCli.socket_path_error(socket), do: HubCli.die(why)
+    :io.setopts(:standard_io, encoding: :unicode)
+
+    sock =
+      case :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000) do
+        {:ok, sock} -> sock
+        {:error, reason} -> HubCli.die(HubCli.unreachable(socket, reason))
+      end
+
+    # judged after connect, as a tail is: what comes back is shown to a person
+    if why = HubCli.trust_error(socket), do: HubCli.die(HubCli.untrusted(socket, why))
+
+    with :ok <- HubCli.send_line(sock, %{"type" => "held"}),
+         {:ok, %{"type" => "held_list", "calls" => calls} = list} when is_list(calls) <- HubCli.recv(sock, 60_000) do
+      Process.put({HubCli, :hub_build}, list["build"])
+      Process.put({HubCli, :hub_upgrade}, list["upgrade"])
+      HubCli.stale_warning()
+      capped = List.wrap(list["wake_capped"])
+      IO.puts(if opts[:json], do: Tail.json(Map.take(list, ["host", "now", "calls", "wake_capped"])),
+                              else: text(calls, list["now"], capped))
+      System.halt(0)
+    else
+      {:ok, %{"type" => "rejected", "reason" => "hello or attach first"}} ->
+        HubCli.die("the hub at #{socket} runs a version without held; restart it on this version")
+
+      {:ok, %{"type" => "rejected", "reason" => why}} ->
+        HubCli.die("hub refused: #{why}")
+
+      {:ok, other} ->
+        HubCli.die("unexpected reply from the hub: #{inspect(other)}")
+
+      {:error, reason} ->
+        HubCli.die("connection lost (#{inspect(reason)})")
+    end
+  end
+
+  @doc """
+  The list for a person: one line per held call, or one line saying there is none; then, apart
+  from them, the sessions whose wake cap keeps items queued now (an older hub sends none).
+  """
+  def text(calls, now, capped \\ [])
+
+  def text([], _now, capped), do: Enum.join(["nothing is held for a person on this hub now" | capped(capped)], "\n")
+
+  def text(calls, now, capped) do
+    lines =
+      for c <- calls do
+        "call #{c["call_id"]}  held by #{name(c["holder"])} for #{name(c["caller"])}  " <>
+          "since #{Tail.time(c["since"])}#{ago(c["since"], now)}  " <>
+          inspect(Tail.clean(to_string(c["question"])) |> String.replace("\n", " "))
+      end
+
+    Enum.join(lines, "\n") <>
+      "\nEach waits for a person in the session named after \"held by\": answer it there. " <>
+      "Nothing sent through the hub is that answer." <>
+      Enum.map_join(capped(capped), &("\n" <> &1))
+  end
+
+  # Not holds and nothing to answer: a queue the hub hands over as wakes come free.
+  defp capped([]), do: []
+
+  defp capped(list) do
+    ["", "Queued by a session's wake cap (not holds; the hub hands them over as the hour moves, " <>
+           "and `inbox` in that session lists them now):"] ++
+      for c <- list do
+        session = if c["session"], do: " session #{name(c["session"])}", else: ""
+        "  #{name(c["name"])}#{session}: #{c["held"]} item(s); a wake frees at about #{Tail.time(c["until"])}"
+      end
+  end
+
+  defp name(n), do: n |> to_string() |> Tail.clean() |> String.replace("\n", " ")
+
+  defp ago(since, now) do
+    with {:ok, a, _} <- DateTime.from_iso8601(to_string(since)),
+         {:ok, b, _} <- DateTime.from_iso8601(to_string(now)) do
+      s = max(DateTime.diff(b, a), 0)
+
+      cond do
+        s < 60 -> " (#{s} s)"
+        s < 3600 -> " (#{div(s, 60)} min)"
+        true -> " (#{div(s, 3600)} h #{div(rem(s, 3600), 60)} min)"
+      end
+    else
+      _ -> ""
+    end
+  end
+end
+
+defmodule HubExport do
+  @moduledoc false
+  # `export DIR`: every conversation on this hub, for a person, as Markdown files in DIR that a
+  # notes tool or a knowledge base can search. One file per thread (a call and every call below
+  # it by parent: a delegation reads as one conversation), named by its first call's time and
+  # id, and one per channel and day under channels/. Read-only like `held`: it takes no name,
+  # sends no secret and changes nothing in the hub (`Hub.Export` pages the ledger: threads as
+  # call ids, then the calls' events, so no reply grows with a thread).
+  #
+  # A file is a pure function of the ledger: no export time in it, and a thread or a day is
+  # always written whole, whatever --since/--until took. So a second run over the same folder
+  # rewrites only the files whose bytes changed and never deletes an exported file.
+  # Bodies go in byte for byte, each in a fence longer than any run of backticks
+  # in it, so nothing in a body can end it, make a heading or start frontmatter.
+  #
+  # Where it writes: only under DIR, a folder only this user can change (0700 when this creates
+  # it, files 0600), never into the hub's data folder, and into a git work tree only with
+  # --in-repo (the files hold everything agents said to each other). A file is written in
+  # a fresh private folder under DIR (0700) and renamed into place.
+  # A symlink at a destination is refused; the other files are written, and the exit status is 1.
+
+  @staging ".hub-export-tmp"
+
+  def run(socket, dir, opts) do
+    if why = HubCli.socket_path_error(socket), do: HubCli.die(why)
+    :io.setopts(:standard_io, encoding: :unicode)
+    range = range(opts)
+    dir = Path.expand(dir)
+
+    # the first page before anything is written: it names the folders refused
+    first = page(socket, "threads", 0, range)
+    Process.put({HubCli, :hub_build}, first["build"])
+    Process.put({HubCli, :hub_upgrade}, first["upgrade"])
+    HubCli.stale_warning()
+    data_dirs = Enum.uniq(List.wrap(first["data_dirs"]) ++ [Path.dirname(Path.expand(socket))])
+    check_dir(dir, data_dirs, opts[:in_repo] == true)
+
+    # judged before it is made, so a refusal leaves no new folder behind, and again after
+    if why = before_error(dir), do: HubCli.die("not writing into #{dir}: #{why}")
+    make_dir(dir)
+    if why = HubCli.dir_error(dir), do: HubCli.die("not writing into #{dir}: #{why}")
+    sweep_staging(dir)
+
+    st = %{dir: dir, written: 0, same: 0, refused: 0, threads: 0, days: 0}
+    st = threads(socket, first, 0, range, st)
+    st = posts(socket, 0, whole_days(range), %{}) |> write_days(st)
+
+    IO.puts(
+      "#{HubCli.terminal(dir)}: #{st.threads} thread file(s), #{st.days} channel-day file(s); " <>
+        "#{st.written} written, #{st.same} unchanged" <>
+        if(st.refused > 0, do: ", #{st.refused} refused (said above)", else: "")
+    )
+
+    System.halt(if st.refused > 0, do: 1, else: 0)
+  end
+
+  # ---------------------------------------------------------------- the range
+
+  # --since and --until: a date (UTC; --until takes that whole day) or an ISO 8601 time with an
+  # offset. `since` is inclusive, `until` exclusive.
+  defp range(opts) do
+    %{since: when_(opts[:since], "--since", :start), until: when_(opts[:until], "--until", :end)}
+  end
+
+  defp when_(nil, _, _), do: nil
+
+  defp when_(text, flag, edge) do
+    case Date.from_iso8601(text) do
+      {:ok, day} ->
+        day = if edge == :end, do: Date.add(day, 1), else: day
+        DateTime.new!(day, ~T[00:00:00], "Etc/UTC")
+
+      _ ->
+        case DateTime.from_iso8601(text) do
+          {:ok, at, _} -> at
+          _ -> usage("#{flag} takes a date (2026-11-24) or an ISO time with an offset (2026-11-24T18:00:00Z), not #{inspect(text)}")
+        end
+    end
+  end
+
+  # A channel's day is written whole: the range for posts is widened to whole UTC days.
+  defp whole_days(%{since: since, until: until}) do
+    %{
+      since: since && DateTime.new!(DateTime.to_date(since), ~T[00:00:00], "Etc/UTC"),
+      until:
+        until &&
+          if(Time.compare(DateTime.to_time(until), ~T[00:00:00]) == :eq,
+            do: until,
+            else: DateTime.new!(Date.add(DateTime.to_date(until), 1), ~T[00:00:00], "Etc/UTC")
+          )
+    }
+  end
+
+  defp usage(why) do
+    HubCli.warn(why <> " (`hub --help` lists the commands)")
+    System.halt(2)
+  end
+
+  # ---------------------------------------------------------------- pages
+
+  # One page on its own connection, like `held`.
+  defp page(socket, what, cursor, range, extra \\ %{}) do
+    sock =
+      case :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000) do
+        {:ok, sock} -> sock
+        {:error, reason} -> HubCli.die(HubCli.unreachable(socket, reason))
+      end
+
+    # judged after connect, as a tail is: what comes back is written for a person
+    if why = HubCli.trust_error(socket), do: HubCli.die(HubCli.untrusted(socket, why))
+
+    line =
+      %{"type" => "export", "what" => what, "after" => cursor,
+        "since" => range[:since] && DateTime.to_iso8601(range.since),
+        "until" => range[:until] && DateTime.to_iso8601(range.until)}
+      |> Map.merge(extra)
+      |> Map.reject(fn {_, v} -> is_nil(v) end)
+
+    result = with :ok <- HubCli.send_line(sock, line), do: HubCli.recv(sock, 60_000)
+    :gen_tcp.close(sock)
+
+    case result do
+      {:ok, %{"type" => "export_page"} = page} ->
+        page
+
+      {:ok, %{"type" => "rejected", "reason" => "hello or attach first"}} ->
+        HubCli.die("the hub at #{socket} runs a version without export; restart it on this version")
+
+      {:ok, %{"type" => "rejected", "reason" => why}} ->
+        HubCli.die("hub refused: #{why}")
+
+      {:ok, other} ->
+        HubCli.die("unexpected reply from the hub: #{inspect(other)}")
+
+      {:error, reason} ->
+        HubCli.die("connection lost (#{inspect(reason)})")
+    end
+  end
+
+  # the cursor a page says comes next, which must move on while there is more
+  defp next(page, cursor) do
+    case page do
+      %{"more" => true, "next_after" => next} when is_integer(next) and next > cursor -> {:more, next}
+      %{"more" => true} -> HubCli.die("the hub's export did not move past #{cursor}; stopping")
+      _ -> :done
+    end
+  end
+
+  # A page of threads (ids), then their calls and events, then each thread's file.
+  defp threads(socket, page, cursor, range, st) do
+    threads = List.wrap(page["threads"])
+    per = page["ids_per_page"]
+    per = if is_integer(per) and per > 0, do: per, else: 100
+    {calls, events} = calls(socket, Enum.flat_map(threads, &List.wrap(&1["calls"])), per)
+
+    st =
+      Enum.reduce(threads, st, fn thread, st ->
+        listed =
+          for id <- List.wrap(thread["calls"]), Map.has_key?(calls, id) do
+            Map.put(calls[id], "events", Enum.reverse(Map.get(events, id, [])))
+          end
+
+        case listed do
+          [] ->
+            st
+
+          [root | _] ->
+            st = write(st, Path.join(st.dir, thread_name(root)), thread(%{"root" => root["call_id"], "calls" => listed}))
+            %{st | threads: st.threads + 1}
+        end
+      end)
+
+    case next(page, cursor) do
+      {:more, after_id} -> threads(socket, page(socket, "threads", after_id, range), after_id, range, st)
+      :done -> st
+    end
+  end
+
+  # the calls of IDS by id, and each one's events (newest first), PER ids a page
+  defp calls(socket, ids, per) do
+    ids
+    |> Enum.chunk_every(per)
+    |> Enum.reduce({%{}, %{}}, fn chunk, acc -> calls_pages(socket, chunk, 0, acc) end)
+  end
+
+  defp calls_pages(socket, ids, cursor, {calls, events}) do
+    page = page(socket, "calls", cursor, %{}, %{"ids" => ids})
+    calls = Enum.reduce(List.wrap(page["calls"]), calls, &Map.put(&2, &1["call_id"], &1))
+
+    events =
+      Enum.reduce(List.wrap(page["events"]), events, fn e, acc ->
+        Map.update(acc, e["call_id"], [e], &[e | &1])
+      end)
+
+    case next(page, cursor) do
+      {:more, after_id} -> calls_pages(socket, ids, after_id, {calls, events})
+      :done -> {calls, events}
+    end
+  end
+
+  defp posts(socket, cursor, range, acc) do
+    page = page(socket, "posts", cursor, range)
+
+    acc =
+      Enum.reduce(List.wrap(page["posts"]), acc, fn p, acc ->
+        Map.update(acc, {p["channel"], String.slice(p["at"], 0, 10)}, [p], &[p | &1])
+      end)
+
+    case next(page, cursor) do
+      {:more, after_id} -> posts(socket, after_id, range, acc)
+      :done -> acc
+    end
+  end
+
+  defp write_days(days, st) do
+    days
+    |> Enum.sort()
+    |> Enum.reduce(st, fn {{channel, day}, posts}, st ->
+      folder = Path.join([st.dir, "channels", safe(channel)])
+      path = Path.join(folder, "#{safe(day)}.md")
+
+      st =
+        case make_sub(st.dir, ["channels", safe(channel)]) do
+          :ok -> write(st, path, day(channel, day, Enum.reverse(posts)))
+          {:error, why} -> refuse(st, path, why)
+        end
+
+      %{st | days: st.days + 1}
+    end)
+  end
+
+  # ---------------------------------------------------------------- the files
+
+  @doc "A thread's file name: its first call's time and id and the two names; sorts by time."
+  def thread_name(c) do
+    stamp =
+      case DateTime.from_iso8601(to_string(c["opened_at"])) do
+        {:ok, at, _} -> Calendar.strftime(at, "%Y-%m-%dT%H%M%SZ")
+        _ -> "unknown-time"
+      end
+
+    "#{stamp}-call-#{c["call_id"]}-#{safe(c["from"])}-to-#{safe(c["to"])}.md"
+  end
+
+  @doc "A thread as Markdown: frontmatter, then each call's events in order."
+  def thread(%{"root" => root, "calls" => [first | _] = calls}) do
+    front =
+      [
+        {"title", "call #{root}: #{first["from"]} to #{first["to"]}"},
+        {"root_call", root},
+        {"from", first["from"]},
+        {"to", first["to"]},
+        {"from_session", first["from_session"]},
+        {"to_session", first["to_session"]},
+        {"status", first["status"]},
+        {"opened_at", first["opened_at"]},
+        {"closed_at", first["closed_at"]}
+      ]
+      |> Enum.map(fn {k, v} -> "#{k}: #{yaml(v)}\n" end)
+
+    listed =
+      for c <- calls do
+        keys = ~w(call_id parent_call_id hop from from_kind from_session to to_kind to_session status origin_host opened_at delivered_at closed_at deadline_at)
+
+        ["  - ", Enum.map_intersperse(keys, "    ", fn k -> "#{k}: #{yaml(c[k])}\n" end)]
+      end
+
+    body =
+      for c <- calls do
+        under = if c["parent_call_id"] && c["call_id"] != root, do: ", under call #{one_line(c["parent_call_id"])}", else: ""
+
+        ["\n## call #{one_line(c["call_id"])}: #{one_line(c["from"])} to #{one_line(c["to"])} (#{one_line(c["status"])}#{under})\n",
+         Enum.map(List.wrap(c["events"]), &event/1)]
+      end
+
+    IO.iodata_to_binary([
+      "---\n", front, "calls:\n", listed, "---\n\n",
+      "# call #{one_line(root)}: #{one_line(first["from"])} to #{one_line(first["to"])}\n", body
+    ])
+  end
+
+  # One event: a line saying when, what and who, then its text (if any) fenced.
+  defp event(e) do
+    who = if e["sender_kind"] == "hub", do: "hub", else: e["sender"]
+    ["\n**#{stamp(e["at"])}** · #{one_line(e["kind"])} · #{one_line(who)}\n", fenced(e["text"])]
+  end
+
+  @doc "A channel's posts of one UTC day as Markdown."
+  def day(channel, day, posts) do
+    IO.iodata_to_binary([
+      "---\n",
+      "title: #{yaml("##{channel} #{day}")}\n",
+      "channel: #{yaml(channel)}\n",
+      "day: #{yaml(day)}\n",
+      "posts: #{length(posts)}\n",
+      "---\n\n",
+      "# ##{one_line(channel)} #{one_line(day)}\n",
+      for(p <- posts, do: ["\n**#{stamp(p["at"])}** · #{one_line(p["from"])} · post #{one_line(p["id"])}\n", fenced(p["text"])])
+    ])
+  end
+
+  # A value outside a fence (a name, kind, status or channel): the hub allows no line break in
+  # one, and this does not rest on that, so none can start a heading or a section here.
+  defp one_line(value), do: value |> to_string() |> String.replace(~r/[\r\n]/, " ")
+
+  @doc """
+  TEXT in a fence one backtick longer than its longest run of backticks (at least three), with
+  a line break after it: the text inside is exactly TEXT, and nothing in it ends the fence.
+  """
+  def fenced(text) when text in [nil, ""], do: ""
+
+  def fenced(text) do
+    longest = ~r/`+/ |> Regex.scan(text) |> Enum.map(&byte_size(hd(&1))) |> Enum.max(fn -> 0 end)
+    fence = String.duplicate("`", max(3, longest + 1))
+    ["\n", fence, "text\n", text, "\n", fence, "\n"]
+  end
+
+  @doc """
+  A YAML scalar: null, a whole number, or a JSON string (valid YAML) with the characters YAML
+  does not allow raw escaped too, so a value can never end the frontmatter.
+  """
+  def yaml(nil), do: "null"
+  def yaml(n) when is_integer(n), do: Integer.to_string(n)
+
+  def yaml(text) do
+    text
+    |> to_string()
+    |> JSON.encode!()
+    |> String.replace(~r/[\x{7F}-\x{9F}\x{2028}\x{2029}\x{FEFF}\x{FFFE}\x{FFFF}]/u, fn ch ->
+      <<cp::utf8>> = ch
+      "\\u" <> String.pad_leading(Integer.to_string(cp, 16), 4, "0")
+    end)
+  end
+
+  defp stamp(at) do
+    case DateTime.from_iso8601(to_string(at)) do
+      {:ok, at, _} -> Calendar.strftime(at, "%Y-%m-%d %H:%M:%S UTC")
+      _ -> "?"
+    end
+  end
+
+  @doc """
+  What can stand in a file or folder name: letters, digits, dot, dash, underscore, at most 64,
+  never starting with a dot (no `.`, `..` or hidden name), never empty.
+  """
+  def safe(text) do
+    case text |> to_string() |> String.replace(~r/[^A-Za-z0-9._-]/, "_") |> String.slice(0, 64) do
+      "" -> "_"
+      "." <> _ = name -> "_" <> String.slice(name, 0, 63)
+      name -> name
+    end
+  end
+
+  # ---------------------------------------------------------------- writing
+
+  # Unchanged files keep their timestamps; replace a changed file by renaming a private copy.
+  defp write(st, path, content) do
+    with {:ok, current} <- current(path),
+         :changed <- if(current == content, do: :same, else: :changed),
+         :ok <- staged_write(st.dir, path, content) do
+      %{st | written: st.written + 1}
+    else
+      :same -> %{st | same: st.same + 1}
+      {:error, why} -> refuse(st, path, why)
+    end
+  end
+
+  defp current(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular}} ->
+        case File.read(path) do
+          {:ok, bytes} -> {:ok, bytes}
+          {:error, reason} -> {:error, "cannot read it (#{:file.format_error(reason)})"}
+        end
+
+      {:ok, %File.Stat{type: :symlink}} -> {:error, "it is a symlink; nothing is written through one"}
+      {:ok, %File.Stat{type: type}} -> {:error, "it is a #{type}, not a file"}
+      {:error, :enoent} -> {:ok, nil}
+      {:error, reason} -> {:error, "cannot look at it (#{:file.format_error(reason)})"}
+    end
+  end
+
+  # Only the exact layout staged_write creates. Don't recurse, follow links, or remove an
+  # old directory's part if the file itself was written recently.
+  defp sweep_staging(dir) do
+    before = System.os_time(:second) - 86_400
+
+    with uid when is_integer(uid) <- HubCli.my_uid(), {:ok, names} <- File.ls(dir) do
+      for @staging <> "-" <> suffix = name <- names, suffix =~ ~r/\A[A-Za-z0-9_-]{16}\z/,
+          stage = Path.join(dir, name), old_staging_entry?(stage, :directory, uid, before) do
+        case File.ls(stage) do
+          {:ok, []} -> File.rmdir(stage)
+          {:ok, ["part"]} ->
+            part = Path.join(stage, "part")
+            with true <- old_staging_entry?(part, :regular, uid, before),
+                 :ok <- File.rm(part), do: File.rmdir(stage)
+          _ -> :ok
+        end
+      end
+    end
+  end
+
+  defp old_staging_entry?(path, type, uid, before) do
+    case File.lstat(path, time: :posix) do
+      {:ok, %File.Stat{type: ^type, uid: ^uid, mtime: t, mode: mode}} ->
+        t < before and Bitwise.band(mode, 0o022) == 0
+      _ -> false
+    end
+  end
+
+  # Claim a fresh directory for this write, never one another exporter might still own.
+  # Keep it only around the write and rename: losing the hub between pages leaves no temp.
+  defp staged_write(dir, path, content) do
+    stage = Path.join(dir, @staging <> "-" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false))
+
+    case File.mkdir(stage) do
+      :ok ->
+        tmp = Path.join(stage, "part")
+        try do
+          case File.chmod(stage, 0o700) do
+            :ok -> with :ok <- write_new(tmp, content), do: rename(tmp, path)
+            {:error, reason} -> {:error, "cannot make #{stage} private (#{:file.format_error(reason)})"}
+          end
+        after
+          File.rmdir(stage)
+        end
+
+      {:error, reason} -> {:error, "cannot make #{stage} (#{:file.format_error(reason)})"}
+    end
+  end
+
+  # created new (O_EXCL: never an existing file or a symlink), 0600 before a byte is written
+  defp write_new(tmp, content) do
+    case File.open(tmp, [:write, :exclusive, :binary]) do
+      {:ok, io} ->
+        case chmod_then_write(tmp, io, content) do
+          :ok ->
+            :ok
+
+          {:error, reason} ->
+            _ = File.rm(tmp)
+            {:error, "cannot write #{tmp} (#{:file.format_error(reason)})"}
+        end
+
+      {:error, reason} ->
+        {:error, "cannot make #{tmp} (#{:file.format_error(reason)})"}
+    end
+  end
+
+  defp chmod_then_write(tmp, io, content) do
+    result =
+      with :ok <- File.chmod(tmp, 0o600), do: IO.binwrite(io, content)
+
+    with :ok <- File.close(io), do: result
+  end
+
+  defp rename(tmp, path) do
+    case File.rename(tmp, path) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        _ = File.rm(tmp)
+        {:error, "cannot rename into place (#{:file.format_error(reason)})"}
+    end
+  end
+
+  defp refuse(st, path, why) do
+    HubCli.warn("not written: #{path}: #{why}")
+    %{st | refused: st.refused + 1}
+  end
+
+  # ---------------------------------------------------------------- the folder
+
+  # Judged before anything is made, from DIR or the nearest folder above it that exists, and
+  # each `..` above that as the kernel resolves it (device and inode): a link, a `link/..` in
+  # a link's target or another letter case on the way cannot hide the data folder or a .git.
+  defp check_dir(dir, data_dirs, in_repo?) do
+    case File.stat(dir) do
+      {:ok, %File.Stat{type: :directory}} -> :ok
+      {:error, :enoent} ->
+        if match?({:ok, %File.Stat{type: :symlink}}, File.lstat(dir)),
+          do: HubCli.die("#{dir} is a link to a folder that does not exist; make that folder first")
+
+      {:ok, _} -> HubCli.die("#{dir} is not a folder")
+      {:error, reason} -> HubCli.die("cannot look at #{dir} (#{:file.format_error(reason)})")
+    end
+
+    above = up(existing(dir))
+
+    if data = data_dir(above, data_dirs) do
+      HubCli.die("#{dir} is inside the hub's data folder (#{data}); export to a folder of your own")
+    end
+
+    if not in_repo? do
+      if repo = git_root(above) do
+        HubCli.die(
+          "#{dir} is inside a git work tree (#{repo}). The files hold everything agents said to " <>
+            "each other through this hub, and a commit or a push would carry it; add --in-repo " <>
+            "to export there anyway"
+        )
+      end
+    end
+
+    :ok
+  end
+
+  # DIR as it is when it exists; when not, the folder it is to be made in
+  defp before_error(dir) do
+    case existing(dir) do
+      ^dir -> HubCli.dir_error(dir)
+      base -> HubCli.parent_error(base)
+    end
+  end
+
+  # DIR, or the nearest folder above it that exists
+  defp existing(dir), do: dir |> Stream.iterate(&Path.dirname/1) |> Enum.find(&File.exists?/1)
+
+  # PATH, PATH/.., PATH/../.. and so on, each with its device and inode, up to the folder whose
+  # `..` is itself ("/"). One that cannot be looked at stops the run: the checks would pass on
+  # part of the way.
+  defp up(path, below \\ nil, acc \\ []) do
+    case file_id(path) do
+      nil -> HubCli.die("cannot check the folders above the export folder: cannot look at #{path}")
+      ^below -> Enum.reverse(acc)
+      id -> up(Path.join(path, ".."), id, [{path, id} | acc])
+    end
+  end
+
+  # the data folder that one of ABOVE is
+  defp data_dir(above, data_dirs) do
+    ids = for d <- data_dirs, id <- [file_id(d)], id != nil, into: %{}, do: {id, d}
+    Enum.find_value(above, fn {_, id} -> ids[id] end)
+  end
+
+  defp file_id(path) do
+    case File.stat(path) do
+      {:ok, %File.Stat{major_device: major, minor_device: minor, inode: inode}} -> {major, minor, inode}
+      _ -> nil
+    end
+  end
+
+  # the first of ABOVE with a .git entry (a folder, or a file in a worktree)
+  defp git_root(above) do
+    Enum.find_value(above, fn {p, id} ->
+      if match?({:ok, _}, File.lstat(Path.join(p, ".git"))), do: shown(p, id)
+    end)
+  end
+
+  # P without its `..` when that names the same folder
+  defp shown(p, id) do
+    plain = Path.expand(p)
+    if file_id(plain) == id, do: plain, else: p
+  end
+
+  # DIR and the folders above it that do not exist are made 0700.
+  defp make_dir(dir) do
+    missing = dir |> Stream.iterate(&Path.dirname/1) |> Enum.take_while(&(not File.exists?(&1)))
+
+    with :ok <- File.mkdir_p(dir),
+         [] <- Enum.reject(missing, &(File.chmod(&1, 0o700) == :ok)) do
+      :ok
+    else
+      {:error, reason} -> HubCli.die("cannot make #{dir} (#{:file.format_error(reason)})")
+      [_ | _] -> HubCli.die("cannot make #{dir} private (0700)")
+    end
+  end
+
+  # a folder under DIR, made 0700 when missing; never a symlink, and one that is there must be
+  # one only this user (or root) can change, the rule DIR is judged by
+  defp make_sub(dir, parts) do
+    Enum.reduce_while(parts, {:ok, dir}, fn part, {:ok, at} ->
+      next = Path.join(at, part)
+
+      case File.lstat(next) do
+        {:ok, %File.Stat{type: :directory, uid: uid, mode: mode}} ->
+          cond do
+            uid not in [HubCli.my_uid(), 0] -> {:halt, {:error, "#{next} is owned by another user"}}
+            Bitwise.band(mode, 0o022) != 0 -> {:halt, {:error, "#{next} is writable by group or others"}}
+            true -> {:cont, {:ok, next}}
+          end
+
+        {:ok, %File.Stat{type: :symlink}} ->
+          {:halt, {:error, "#{next} is a symlink; nothing is written through one"}}
+
+        {:ok, _} ->
+          {:halt, {:error, "#{next} is not a folder"}}
+
+        {:error, :enoent} ->
+          case File.mkdir(next) do
+            :ok ->
+              case File.chmod(next, 0o700) do
+                :ok -> {:cont, {:ok, next}}
+                {:error, reason} -> {:halt, {:error, "cannot make #{next} private (#{:file.format_error(reason)})"}}
+              end
+
+            {:error, :eexist} ->
+              # Another export may have just created it. Check its type, owner and mode.
+              case make_sub(at, [part]) do
+                :ok -> {:cont, {:ok, next}}
+                error -> {:halt, error}
+              end
+
+            {:error, reason} ->
+              {:halt, {:error, "cannot make #{next} (#{:file.format_error(reason)})"}}
+          end
+
+        {:error, reason} ->
+          {:halt, {:error, "cannot look at #{next} (#{:file.format_error(reason)})"}}
+      end
+    end)
+    |> case do
+      {:ok, _} -> :ok
+      error -> error
+    end
+  end
+end
+
+defmodule OwedList do
+  @moduledoc false
+  # `status` without a call id, for a person (stdout a terminal, no --json): what this name
+  # owes (requests delivered to it, neither answered nor held), its calls that look stuck, and
+  # its open calls, one line each with the call id, the other name, the age and the request's
+  # first line. Read-only, as the hub's `status` is; piped or with --json, the JSON.
+
+  @doc "The text for the `status` tool's JSON text, or nil when the text is not that view."
+  def text(json) do
+    case JSON.decode(json) do
+      {:ok, %{"open_calls" => open} = v} when is_list(open) ->
+        Enum.join(owe(v) ++ [""] ++ overdue(v) ++ [""] ++ open(v), "\n")
+
+      _ ->
+        nil
+    end
+  rescue
+    # a reply of another shape (an older or newer hub): the JSON as it came
+    _ -> nil
+  end
+
+  defp owe(v) do
+    list = List.wrap(v["owe"])
+    held = if is_integer(v["held"]) and v["held"] > 0, do: ["  #{v["held"]} more held for your person's decision"], else: []
+
+    case list do
+      [] -> ["You owe nothing: no request delivered to you waits for an answer." | held] ++ waiting(v["inbox_waiting"])
+      _ ->
+        ["You owe (oldest first; answer each with `hub answer ID`):"] ++
+          Enum.map(list, &"  call #{cell(&1["call_id"])}  from #{name(&1["from"])}  delivered #{cell(&1["delivered"])}  #{quoted(&1["request"])}") ++
+          more(v["owe_more"]) ++ held ++ waiting(v["inbox_waiting"])
+    end
+  end
+
+  # requests to this name no session of it has taken yet: not owed until one is delivered
+  defp waiting(1), do: ["  1 request waits in your inbox, not taken yet: `hub inbox` hands it over"]
+  defp waiting(n) when is_integer(n) and n > 1, do: ["  #{n} requests wait in your inbox, not taken yet: `hub inbox` hands them over"]
+  defp waiting(_n), do: []
+
+  defp overdue(v) do
+    case List.wrap(v["overdue"]) do
+      [] -> ["None of your calls looks stuck (#{cell(v["overdue_after"])})."]
+      list ->
+        ["Your calls that look stuck (#{cell(v["overdue_after"])}):"] ++
+          Enum.map(list, &"  call #{cell(&1["call_id"])}  to #{name(&1["to"])}  #{why(&1)}  #{quoted(&1["request"])}") ++
+          more(v["overdue_more"])
+    end
+  end
+
+  defp open(v) do
+    case List.wrap(v["open_calls"]) do
+      [] -> ["You have no open call."]
+      list ->
+        ["Your open calls (newest first):"] ++
+          Enum.map(list, fn c ->
+            mark = if c["on_hold"], do: "  held: #{quoted(c["on_hold"])}", else: if(c["undelivered"], do: "  undelivered", else: "")
+            "  call #{cell(c["call_id"])}  to #{name(c["to"])}  #{cell(c["status"])}  sent #{cell(c["sent"])}#{mark}  #{quoted(c["request"])}"
+          end) ++ more(v["open_more"])
+    end
+  end
+
+  defp why(%{"why" => "undelivered"} = o), do: "not taken, asked #{cell(o["quiet_for"])}"
+  defp why(%{"why" => "not_running"} = o), do: "its session is not running (last sign #{cell(o["quiet_for"])})"
+  defp why(o), do: "quiet, last sign #{cell(o["quiet_for"])}"
+
+  defp more(n) when is_integer(n) and n > 0, do: ["  and #{n} more"]
+  defp more(_n), do: []
+
+  defp quoted(nil), do: ""
+  defp quoted(text), do: inspect(cell(text))
+  defp name(n), do: cell(n)
+  defp cell(nil), do: "-"
+  defp cell(text), do: text |> to_string() |> Tail.clean() |> String.replace(~r/\s+/, " ")
+end

@@ -1,0 +1,1718 @@
+defmodule Hub.Doctor do
+  @moduledoc """
+  `hub.doctor`: what is set up for the hub on this machine, and what is wrong with it, as a
+  list of checks. Each check is plain data: `id`, `status` (`:ok`, `:warn`, `:fail`,
+  `:skipped` for a harness that is not installed), `found` (one line: what is there) and
+  `fix` (one line: the command or step that mends it, or nil).
+
+  It changes nothing: no file, no link, no settings, no hub data. It asks the hub one `held`
+  question (the one `hub held` asks: no name, no presence, nothing written), reads the files
+  `hub.setup` writes through the same functions setup uses (`Hub.Setup`,
+  `Hub.Setup.Claude`, `Hub.Setup.Codex`, `Hub.Setup.Antigravity`), and runs none of
+  `claude`, `codex`, `agy` or `amp` (a PATH lookup only). The home is written as `~`; no
+  environment value and no secret is printed.
+
+  Each group of checks has #{1_500} ms; the hub's answer #{1_000} ms. A group that runs over is
+  one `fail` line, not a hang.
+
+  The checks, first cut:
+  - the hub: the socket (there, a socket, this user's, mode 600), its folders private, an
+    answer, the hub's build against this install's, sessions at their wake cap;
+  - the data folder, a line only when there is something in it to clear away: a crash dump an
+    earlier hub left (it may hold calls' text), and database copies made by hand
+    (`hub.db.before-…`, the quick start's manual upgrade steps; the hub never removes them);
+  - the caller: whether listening is off in the current folder (`hub listen off`'s list, or
+    `HUB_LISTEN=off` in this environment), and, run by `hub doctor`, the name a `hub` command
+    there would get and from where (worked out by the client, `HUB_DOCTOR_CALLER`);
+  - per harness (Claude Code, Amp, Codex, Antigravity): found or not and by what sign; the
+    skill or plugin link; the MCP server entry (Amp's too, read from its settings file); the hook entries; for Antigravity whether the
+    server and the hook agree about `--listen`, the settings `--listen` needs, and the choice
+    setup recorded; for Claude Code and Codex one line on which hub tools a session may use
+    without asking (`hub.setup --allow-tools`, `Hub.Setup.Allow.doctor/5`).
+  """
+
+  @hub_ms 1_000
+  @group_ms 1_500
+
+  @type status :: :ok | :warn | :fail | :skipped
+  @type check :: %{id: String.t(), status: status(), found: String.t(), fix: String.t() | nil}
+
+  @doc """
+  What the checks work from on this machine: setup's own context (`Hub.Setup.context/3`,
+  with its defaults), the hub's socket and data folder, the current folder, this install's
+  build and the command that starts its hub.
+  """
+  def context(home, dir) do
+    setup = Hub.Setup.context(home, :link, dry_run: true)
+    data_dir = Hub.Setup.data_dir()
+    record = Hub.Setup.record(data_dir)
+
+    setup
+    |> Map.merge(%{
+      mode: if(record["mode"] == "copy", do: :copy, else: :link),
+      data_dir: data_dir,
+      socket: socket(System.get_env("HUB_SOCKET"), Hub.Socket.socket_path()),
+      socket_env?: from_env?(System.get_env("HUB_SOCKET"), Hub.Socket.socket_path()),
+      dir: dir,
+      hub_listen: System.get_env("HUB_LISTEN"),
+      # where the launcher looks for a re-arm mark goes by these (`Hub.Setup.Hooks.rearm_folder_problem/2`);
+      # Claude Code's settings `env` wins over them for its hooks
+      rearm_env: Map.new(["HUB_HOME", "HUB_SOCKET"], &{&1, System.get_env(&1)}),
+      # the name a `hub` command from the caller's place would get, as `hub doctor` found it
+      # (`HubDoctor.caller_name/5` in priv/hub/client/doctor.exs); nil when run otherwise
+      caller_name: System.get_env("HUB_DOCTOR_CALLER"),
+      # Amp's settings file (AMP_SETTINGS_FILE, else under home), read here once: the checks
+      # read only what the context gives them
+      amp_settings: Hub.Setup.Amp.settings_path(home),
+      uid: my_uid(),
+      build: Hub.Build.read(),
+      start: start_command(setup),
+      codex_exe: absolute_exe("codex"),
+      agy_exe: absolute_exe("agy")
+    })
+    |> Hub.Setup.defaults()
+  end
+
+  @doc """
+  The socket the client uses (priv/hub/hub.exs): `HUB_SOCKET` when it is set and not empty,
+  else this install's. The start command in the fix lines stays this install's.
+  """
+  def socket(env, install) when env in [nil, ""], do: install
+  def socket(env, _install), do: env
+
+  @doc """
+  Whether HUB_SOCKET names a socket other than the install's own: a release's launcher sets
+  it to that one before the client runs, and nobody chose it then. Compared by the real path
+  of the folder, so a link to the same place counts as the same.
+  """
+  def from_env?(env, _install) when env in [nil, ""], do: false
+  def from_env?(env, install), do: place(env) != place(install)
+
+  defp place(path),
+    do: {real_path(Path.dirname(Path.expand(path))), Path.basename(path)}
+
+  # this user's id as the client takes it (`HubCli.my_uid/0`): `id -u`, by its full path
+  defp my_uid do
+    with id when is_binary(id) <- Enum.find(["/usr/bin/id", "/bin/id"], &File.regular?/1),
+         {out, 0} <- System.cmd(id, ["-u"], stderr_to_stdout: true),
+         {uid, ""} <- Integer.parse(String.trim(out)) do
+      uid
+    else
+      _ -> nil
+    end
+  end
+
+  defp start_command(%{kind: :release, root: root, home: home}),
+    do: Hub.Setup.release_start_command(root, home)
+
+  defp start_command(%{root: root}),
+    do: "`cd #{root} && mix run --no-halt`"
+
+  # a PATH lookup only, by an absolute path (a relative PATH entry is the current folder's)
+  defp absolute_exe(name) do
+    case System.find_executable(name) do
+      "/" <> _ = path -> path
+      _ -> nil
+    end
+  end
+
+  @doc "Every check, in order: the hub, the caller, then each harness."
+  @spec checks(map()) :: [check()]
+  def checks(opts) do
+    groups = [
+      {"hub", &hub/1},
+      {"data", &data/1},
+      {"caller", &caller/1},
+      {"claude", &claude/1},
+      {"amp", &amp/1},
+      {"codex", &codex/1},
+      {"antigravity", &antigravity/1},
+      {"sessions", &sessions/1}
+    ]
+
+    groups
+    |> Task.async_stream(fn {name, fun} -> group(name, fun, opts) end,
+      timeout: @group_ms,
+      on_timeout: :kill_task,
+      max_concurrency: length(groups)
+    )
+    |> Enum.zip(groups)
+    |> Enum.flat_map(fn
+      {{:ok, checks}, _} ->
+        checks
+
+      {{:exit, _}, {name, _}} ->
+        [check(name, :fail, "its checks did not finish within #{@group_ms} ms", nil)]
+    end)
+    |> Enum.map(&(&1 |> tilde(opts.home) |> printable()))
+  end
+
+  # Every found and fix text as one printable line: what a settings file, a link or the hub's
+  # answer holds can carry control characters, which reach the terminal or the --json reader
+  # otherwise (invalid bytes, control, format and separator characters become `?`).
+  defp printable(check) do
+    clean = fn
+      text when is_binary(text) ->
+        text
+        |> String.replace_invalid("?")
+        |> String.replace(~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, "?")
+
+      other ->
+        other
+    end
+
+    %{check | found: clean.(check.found), fix: clean.(check.fix)}
+  end
+
+  defp group(name, fun, opts) do
+    fun.(opts)
+  rescue
+    e -> [check(name, :fail, "could not be checked: #{Exception.message(e)}", nil)]
+  end
+
+  @doc "Exit status for `checks`: 1 when any failed, else 0."
+  def exit_status(checks), do: if(Enum.any?(checks, &(&1.status == :fail)), do: 1, else: 0)
+
+  @doc "The checks as text, one line each (and a `fix:` line under it), then a summary."
+  def text(checks) do
+    width = checks |> Enum.map(&String.length(&1.id)) |> Enum.max(fn -> 0 end)
+    pad = String.duplicate(" ", 9 + width + 2)
+
+    lines =
+      Enum.flat_map(checks, fn c ->
+        head =
+          String.pad_trailing(Atom.to_string(c.status), 9) <>
+            String.pad_trailing(c.id, width + 2) <> c.found
+
+        if c.fix, do: [head, pad <> "fix: " <> c.fix], else: [head]
+      end)
+
+    counts =
+      for s <- [:ok, :warn, :fail, :skipped],
+          do: "#{Enum.count(checks, &(&1.status == s))} #{s}"
+
+    Enum.join(lines ++ ["", Enum.join(counts, ", ")], "\n")
+  end
+
+  @doc """
+  The checks as one JSON object: `{"ok": bool, "checks": [{"id", "status", "found", "fix"}]}`;
+  `ok` is false exactly when a check failed (exit 1).
+  """
+  def json(checks) do
+    list =
+      Enum.map(checks, fn c ->
+        Jason.OrderedObject.new([
+          {"id", c.id},
+          {"status", Atom.to_string(c.status)},
+          {"found", c.found},
+          {"fix", c.fix}
+        ])
+      end)
+
+    Jason.encode!(Jason.OrderedObject.new([{"ok", exit_status(checks) == 0}, {"checks", list}]),
+      pretty: true
+    )
+  end
+
+  defp check(id, status, found, fix), do: %{id: id, status: status, found: found, fix: fix}
+
+  # the home as `~`, in every line
+  defp tilde(check, home) when home in ["", "/"], do: check
+
+  defp tilde(check, home) do
+    # the home as a whole path: not inside a longer one (`/x/Users/me`), not the start of
+    # another name (`/Users/me-old`)
+    home_path = ~r{(?<![\w./-])#{Regex.escape(home)}(?=/|$|[\s'"`,;:()])}
+    short = fn text -> text && String.replace(text, home_path, "~") end
+    %{check | found: short.(check.found), fix: short.(check.fix)}
+  end
+
+  # -- the hub ------------------------------------------------------------------------------
+
+  defp hub(opts) do
+    socket = opts.socket
+    start = "start the hub: #{opts.start}"
+
+    socket_check =
+      case File.lstat(socket) do
+        {:error, :enoent} ->
+          check("hub.socket", :fail, "#{socket}: no socket (no hub has run there)", start)
+
+        {:error, reason} ->
+          check(
+            "hub.socket",
+            :fail,
+            "#{socket}: cannot be checked (#{:file.format_error(reason)})",
+            nil
+          )
+
+        {:ok, %File.Stat{type: :other, uid: uid, mode: mode}} ->
+          mode = Bitwise.band(mode, 0o777)
+
+          cond do
+            opts.uid != nil and uid != opts.uid ->
+              check(
+                "hub.socket",
+                :fail,
+                "#{socket}: a socket another user owns",
+                "stop that hub; #{start}"
+              )
+
+            mode != 0o600 ->
+              check(
+                "hub.socket",
+                :warn,
+                "#{socket}: a socket, mode #{Integer.to_string(mode, 8)}; the hub sets 600",
+                "stop the hub and #{start}"
+              )
+
+            true ->
+              check("hub.socket", :ok, "#{socket}: a socket, yours, mode 600", nil)
+          end
+
+        {:ok, %File.Stat{type: type}} ->
+          check(
+            "hub.socket",
+            :fail,
+            "#{socket}: a #{type}, not a socket",
+            "move it away, then #{start}"
+          )
+      end
+
+    dirs_check =
+      cond do
+        opts.uid == nil ->
+          [check("hub.folders", :skipped, "not known: this user's id could not be read", nil)]
+
+        why = Hub.Socket.open_dirs(socket, opts.uid) ->
+          [check("hub.folders", :warn, why, "chmod go-w those folders")]
+
+        true ->
+          [check("hub.folders", :ok, "the socket's folders only you can change", nil)]
+      end
+
+    # a socket named by HUB_SOCKET is said so: the sessions of this environment use it
+    socket_check =
+      if opts[:socket_env?],
+        do: %{socket_check | found: socket_check.found <> " (from HUB_SOCKET)"},
+        else: socket_check
+
+    [socket_check] ++ dirs_check ++ answer_checks(opts, start)
+  end
+
+  defp answer_checks(opts, start) do
+    case query(opts.socket, @hub_ms) do
+      {:ok, reply} ->
+        build = reply["build"] || "a build it does not name"
+
+        build_check =
+          if build == opts.build,
+            do: check("hub.build", :ok, "the hub runs this install's build: #{build}", nil),
+            else:
+              check(
+                "hub.build",
+                :warn,
+                "the hub runs #{build}; this install is #{opts.build}#{age(build, opts.build)}",
+                build_fix(build, opts, reply["upgrade"])
+              )
+
+        [
+          check("hub.answers", :ok, "the hub answers", nil),
+          build_check,
+          wake_cap(reply),
+          reclaims(reply)
+        ]
+
+      {:error, why} ->
+        [
+          check("hub.answers", :fail, "no answer: #{why}", start),
+          check("hub.build", :skipped, "not known without an answer", nil),
+          check("hub.wake_cap", :skipped, "not known without an answer", nil),
+          check("hub.reclaims", :skipped, "not known without an answer", nil)
+        ]
+    end
+  end
+
+  # What to do about builds that differ, from the hub's own report of the build installed and
+  # whether it restarts onto it by itself (`Hub.Upgrade.status/0`), as the client words its
+  # warning; the usual case after an upgrade first, so nobody stops a hub about to restart.
+  defp build_fix(_hub, %{build: mine}, %{"installed" => mine, "restarts" => "itself"} = up),
+    do: "nothing to do: the hub restarts onto this build by itself #{restart_when(up)}"
+
+  defp build_fix(_hub, %{build: mine} = opts, %{"installed" => mine}),
+    do: "this hub does not restart by itself: stop it and start this install's: #{opts.start}"
+
+  defp build_fix(hub, _opts, %{"installed" => hub}),
+    do:
+      "nothing to do for the hub (it runs the installed build); this install is another one: " <>
+        "check which `hub` and `hubctl` you meant (PATH, the hooks, the MCP entries)"
+
+  defp build_fix(_hub, opts, _upgrade),
+    do:
+      "after an upgrade the hub restarts itself, usually within a minute or two (it waits " <>
+        "for turns it started); if this still shows later: stop the hub and start this " <>
+        "install's: #{opts.start}"
+
+  defp restart_when(%{"waiting_for" => n}) when is_integer(n) and n > 0,
+    do: "once the #{n} turn(s) it started have ended"
+
+  defp restart_when(_), do: "within about 2 minutes"
+
+  # "the hub is older" or "newer", when both builds name a release version; else nothing
+  defp age(hub, mine) do
+    with {:ok, hub} <- version(hub),
+         {:ok, mine} <- version(mine),
+         order when order != :eq <- Version.compare(hub, mine) do
+      if order == :lt, do: " (the hub is older)", else: " (the hub is newer)"
+    else
+      _ -> ""
+    end
+  end
+
+  defp version(build) do
+    case Regex.run(~r/\Aagent-hub (\S+) \(/, build) do
+      [_, vsn] -> Version.parse(vsn)
+      nil -> :error
+    end
+  end
+
+  defp wake_cap(reply) do
+    case List.wrap(reply["wake_capped"]) do
+      [] ->
+        check("hub.wake_cap", :ok, "no session is at its wake cap", nil)
+
+      capped ->
+        names =
+          Enum.map_join(capped, ", ", &"#{&1["name"]} (#{&1["held"]} held until #{&1["until"]})")
+
+        check(
+          "hub.wake_cap",
+          :warn,
+          "at the wake cap: #{names}",
+          "nothing to do: each is woken again when its cap frees; `hub held` lists them"
+        )
+    end
+  end
+
+  # A folder name taken again and again in the last hour (`Hub.Stats.reclaimed_often/1`): a
+  # program starts the harness in that folder over and over, or a client there keeps starting
+  # anew. Each run is a session of its own, so nothing in the hub is wrong: said, not failed.
+  defp reclaims(%{"reclaimed_often" => names} = reply) when is_list(names) do
+    over = reply["reclaims_per_hour"] || 10
+
+    case names do
+      [] ->
+        check(
+          "hub.reclaims",
+          :ok,
+          "no folder name was taken again more than #{over} times in the last hour",
+          nil
+        )
+
+      names ->
+        listed =
+          Enum.map_join(names, ", ", fn n ->
+            "#{n["name"]} (#{n["harness"] || "harness unknown"}, #{n["last_hour"]} times)"
+          end)
+
+        check(
+          "hub.reclaims",
+          :warn,
+          "taken again more than #{over} times in the last hour: #{listed}",
+          "a program starts a session in that folder again and again (a script or a " <>
+            "schedule; for Antigravity, each `agy` run is one), or a client there keeps " <>
+            "starting anew: each time the folder name is taken again, and when it is another " <>
+            "session, a request to the name that waited between two of them fails. Nothing to " <>
+            "change in the hub: check whether that program should run that often"
+        )
+    end
+  end
+
+  defp reclaims(_reply),
+    do: check("hub.reclaims", :skipped, "not known: the hub's answer does not say", nil)
+
+  @doc """
+  The hub's answer to the question `type` (`held`, `online`) at `socket`, within `ms`:
+  `{:ok, reply}` or `{:error, why}`. Both register no name and write nothing (`Hub.Socket`'s
+  `held_list` and `online_list`); a hub that does not know one answers `rejected`.
+  """
+  def query(socket, ms, type \\ "held") do
+    deadline = System.monotonic_time(:millisecond) + ms
+
+    case :gen_tcp.connect({:local, socket}, 0, [:binary, active: false, packet: :raw], ms) do
+      {:ok, sock} ->
+        try do
+          case :gen_tcp.send(sock, Jason.encode!(%{"type" => type}) <> "\n") do
+            :ok ->
+              read_line(sock, deadline, "", ms)
+
+            {:error, reason} ->
+              {:error, "it closed the connection (#{:inet.format_error(reason)})"}
+          end
+        after
+          :gen_tcp.close(sock)
+        end
+
+      {:error, :enoent} ->
+        {:error, "no hub is running (there is no socket there)"}
+
+      {:error, :econnrefused} ->
+        {:error, "no hub is running (a socket is there, but nothing listens on it)"}
+
+      {:error, :timeout} ->
+        {:error, "it did not take the connection within #{ms} ms"}
+
+      {:error, reason} ->
+        {:error, "cannot connect (#{:inet.format_error(reason)})"}
+    end
+  end
+
+  defp read_line(sock, deadline, acc, ms) do
+    left = deadline - System.monotonic_time(:millisecond)
+
+    with true <- left > 0,
+         {:ok, data} <- :gen_tcp.recv(sock, 0, left) do
+      case String.split(acc <> data, "\n", parts: 2) do
+        [line, _] ->
+          case Jason.decode(line) do
+            {:ok, %{} = reply} -> {:ok, reply}
+            _ -> {:error, "an answer that is not the hub's"}
+          end
+
+        [part] ->
+          read_line(sock, deadline, part, ms)
+      end
+    else
+      false -> {:error, "no answer within #{ms} ms"}
+      {:error, :timeout} -> {:error, "no answer within #{ms} ms"}
+      {:error, :closed} -> {:error, "it closed the connection without an answer"}
+      {:error, reason} -> {:error, "#{:inet.format_error(reason)}"}
+    end
+  end
+
+  # -- the data folder ----------------------------------------------------------------------
+
+  @dump "erl_crash.dump"
+  @copy_prefix "hub.db.before-"
+
+  # Lines only for what is there to clear away; the folder's size on its own is no warning.
+  defp data(%{data_dir: dir} = opts) when is_binary(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> crash_dump(dir, opts.home) ++ copies(dir, names)
+      {:error, _} -> []
+    end
+  end
+
+  defp data(_opts), do: []
+
+  defp crash_dump(dir, home) do
+    path = Path.join(dir, @dump)
+
+    case File.lstat(path, time: :local) do
+      {:ok, %File.Stat{type: :regular, size: size, mtime: {{y, mo, d}, {h, mi, _}}}} ->
+        date = :io_lib.format("~4..0B-~2..0B-~2..0B ~2..0B:~2..0B", [y, mo, d, h, mi])
+
+        [
+          check(
+            "data.crash_dump",
+            :warn,
+            "#{path}: a crash dump of an earlier hub, #{mb(size)}, from #{date}; it may hold calls' text",
+            "keep it for a bug report if you want one, then remove it: rm #{home_path(path, home)}"
+          )
+        ]
+
+      _ ->
+        []
+    end
+  end
+
+  # the oldest first (by date, then name): the ones most likely no longer needed
+  defp copies(dir, names) do
+    found =
+      for name <- names,
+          String.starts_with?(name, @copy_prefix),
+          {:ok, %File.Stat{type: :regular, size: size, mtime: mtime}} <-
+            [File.lstat(Path.join(dir, name), time: :posix)],
+          do: {mtime, name, size}
+
+    case Enum.sort(found) do
+      [] ->
+        []
+
+      sorted ->
+        n = length(sorted)
+        {shown, rest} = sorted |> Enum.map(&elem(&1, 1)) |> Enum.split(4)
+        more = if rest == [], do: "", else: " and #{length(rest)} more"
+        total = sorted |> Enum.map(&elem(&1, 2)) |> Enum.sum()
+
+        what =
+          if n == 1,
+            do: "1 database copy made by hand in #{dir} takes",
+            else: "#{n} database copies made by hand in #{dir} take"
+
+        [
+          check(
+            "data.copies",
+            :warn,
+            "#{what} #{mb(total)}: #{Enum.join(shown, ", ")}#{more}",
+            "remove the ones you no longer need"
+          )
+        ]
+    end
+  end
+
+  defp mb(bytes) when bytes < 100_000, do: "under 0.1 MB"
+  defp mb(bytes), do: "#{Float.round(bytes / 1_000_000, 1)} MB"
+
+  # a path for a command line: under the home as `~/'…'`, which a shell still expands
+  defp home_path(path, home) when home not in ["", "/"] do
+    case Path.relative_to(path, home) do
+      ^path -> sh_quote(path)
+      rest -> "~/" <> sh_quote(rest)
+    end
+  end
+
+  defp home_path(path, _home), do: sh_quote(path)
+
+  # -- the caller ---------------------------------------------------------------------------
+
+  defp caller(opts) do
+    env =
+      if opts.hub_listen == "off",
+        do: [
+          check(
+            "caller.listen_env",
+            :warn,
+            "HUB_LISTEN=off is set here: sessions started from this environment do not listen",
+            "start them from an environment without HUB_LISTEN=off"
+          )
+        ],
+        else: []
+
+    env ++ [listen_off(opts)] ++ caller_name(Map.get(opts, :caller_name))
+  end
+
+  # The client's line on the caller's name (`hub doctor` passes it; `mix hub.doctor` and a
+  # `hubctl hub.doctor` run by hand have none): taken only in the client's form, each text
+  # one printable line.
+  defp caller_name(json) when is_binary(json) and byte_size(json) <= 16_384 do
+    with {:ok, %{"id" => "caller.name", "status" => status, "found" => found} = c}
+         when status in ["ok", "warn"] <- Jason.decode(json),
+         found when is_binary(found) <- line(found),
+         fix when is_nil(fix) or is_binary(fix) <- line(c["fix"]) do
+      [check("caller.name", String.to_existing_atom(status), found, fix)]
+    else
+      _ -> []
+    end
+  end
+
+  defp caller_name(_), do: []
+
+  # a folder's path can be long: up to 4 kB
+  defp line(text) when is_binary(text) and byte_size(text) <= 4_096 do
+    if String.valid?(text) and not (text =~ ~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u), do: text, else: :bad
+  end
+
+  defp line(nil), do: nil
+  defp line(_), do: :bad
+
+  # `hub listen off`'s list (`ListenOff` in priv/hub/client/claude_code.exs): one real path per line, trusted
+  # only as a regular file of this user that no group or other user can write
+  defp listen_off(opts) do
+    folder = Path.join([Path.dirname(opts.socket), "hub", "listen-off"])
+    file = Path.join(folder, "folders")
+    dir = opts.dir
+
+    case listen_off_list(folder, file, opts.uid) do
+      {:ok, list} ->
+        # as the client compares: the folder's real path (its links followed), else as given
+        case Enum.find(list, &covers?(&1, real_path(dir))) do
+          nil ->
+            off =
+              if list == [],
+                do: "no folder is turned off",
+                else: "#{length(list)} folder(s) off elsewhere"
+
+            check("caller.listen", :ok, "listening is on in #{dir} (#{off})", nil)
+
+          top ->
+            check(
+              "caller.listen",
+              :warn,
+              "listening is off in #{dir}: #{top} is in `hub listen off`'s list",
+              "#{sh_quote(opts.client)} listen on #{sh_quote(top)} (it and every folder below it)"
+            )
+        end
+
+      {:refused, why} ->
+        check(
+          "caller.listen",
+          :fail,
+          "#{why}: the list is not read, and no hook listens anywhere",
+          "make #{folder} and the file in it yours, only you able to write them (chmod go-w)"
+        )
+    end
+  end
+
+  # `hub listen off`'s list as the client reads it (`ListenOff.read/1` in priv/hub/client/claude_code.exs): no
+  # file is an empty list; the file and its folder must be this user's and not writable by
+  # group or others, the file a regular one; only absolute lines count
+  defp listen_off_list(folder, file, uid) do
+    with :ok <- private_dir(folder, uid),
+         {:ok, %File.Stat{type: :regular, uid: ^uid, mode: mode}} <- File.lstat(file),
+         0 <- Bitwise.band(mode, 0o022),
+         {:ok, text} <- File.read(file) do
+      {:ok,
+       for(
+         l <- String.split(text, "\n", trim: true),
+         Path.type(l) == :absolute,
+         do: Path.expand(l)
+       )}
+    else
+      {:error, :enoent} -> {:ok, []}
+      {:refused, why} -> {:refused, why}
+      {:error, reason} -> {:refused, "#{file}: cannot be read (#{:file.format_error(reason)})"}
+      {:ok, %File.Stat{type: :regular}} -> {:refused, "#{file} is owned by another user"}
+      {:ok, %File.Stat{}} -> {:refused, "#{file} is not a regular file"}
+      _mode -> {:refused, "#{file} is writable by group or others"}
+    end
+  end
+
+  defp private_dir(folder, uid) do
+    case File.stat(folder) do
+      {:error, :enoent} ->
+        {:error, :enoent}
+
+      {:ok, %File.Stat{type: :directory, uid: owner, mode: mode}} ->
+        cond do
+          owner not in [uid, 0] -> {:refused, "#{folder} is owned by another user"}
+          Bitwise.band(mode, 0o022) != 0 -> {:refused, "#{folder} is writable by group or others"}
+          true -> :ok
+        end
+
+      {:ok, _} ->
+        {:refused, "#{folder} is not a folder"}
+
+      {:error, reason} ->
+        {:refused, "#{folder}: cannot be checked (#{:file.format_error(reason)})"}
+    end
+  end
+
+  defp sh_quote(s) do
+    if s =~ ~r{\A[A-Za-z0-9_./@%+:=-]+\z},
+      do: s,
+      else: "'" <> String.replace(s, "'", ~S('\'')) <> "'"
+  end
+
+  # `path` with every link in it followed (at most 40), or `path` when one cannot be read
+  defp real_path(path), do: real_path(Path.split(Path.expand(path)), "/", 40) || path
+
+  defp real_path([], acc, _), do: acc
+  defp real_path(_, _, 0), do: nil
+  defp real_path(["/" | rest], _acc, n), do: real_path(rest, "/", n)
+
+  defp real_path([part | rest], acc, n) do
+    path = Path.join(acc, part)
+
+    case File.read_link(path) do
+      {:ok, target} -> real_path(Path.split(Path.expand(target, acc)) ++ rest, "/", n - 1)
+      {:error, _} -> real_path(rest, path, n)
+    end
+  end
+
+  defp covers?(top, folder) do
+    top = String.trim_trailing(top, "/")
+    folder == top or String.starts_with?(folder, top <> "/") or top == ""
+  end
+
+  # -- the harnesses ------------------------------------------------------------------------
+
+  defp claude(opts) do
+    dir = Path.dirname(opts.settings)
+
+    sign =
+      cond do
+        opts.claude -> "`claude` on PATH (#{opts.claude})"
+        File.dir?(dir) -> dir
+        true -> nil
+      end
+
+    if sign do
+      [check("claude", :ok, "found: #{sign}", nil)] ++
+        links(opts, "claude", Path.join(opts.home, ".claude/skills")) ++
+        [claude_mcp(opts), claude_hooks(opts), allow_check("claude.allow", :claude, opts)] ++
+        rearm_folder(opts) ++ rearm_record(opts)
+    else
+      [check("claude", :skipped, "not found: no `claude` on PATH, no #{dir}", nil)]
+    end
+  end
+
+  defp claude_mcp(opts) do
+    file = opts.claude_json
+    remove = Hub.Setup.Claude.line(Hub.Setup.Claude.remove_argv())
+
+    case Hub.Setup.Claude.status(file, opts.client) do
+      {:ok, :same} ->
+        check("claude.mcp", :ok, "#{file}: the hub's MCP server, this install's client", nil)
+
+      {:ok, :absent} ->
+        check("claude.mcp", :warn, "#{file}: no MCP server named hub", "#{opts.command} --hooks")
+
+      {:ok, {:ours, command}} ->
+        check(
+          "claude.mcp",
+          :warn,
+          "#{file}: the hub's MCP server runs #{command}, not #{opts.client}",
+          "#{remove}, then #{opts.command} --hooks"
+        )
+
+      {:ok, {:other, what}} ->
+        check(
+          "claude.mcp",
+          :warn,
+          "#{file}: a server named hub that setup did not write (#{what})",
+          "look at it; #{remove} takes it out"
+        )
+
+      {:error, why} ->
+        check("claude.mcp", :warn, "#{file}: cannot be read (#{why})", nil)
+    end
+  end
+
+  defp claude_hooks(opts) do
+    state = Hub.Setup.hooks_state(opts)
+
+    with {:status, _, events} <- state,
+         %{} = old <- old_wake(opts, events) do
+      old
+    else
+      _ -> claude_hooks(opts, state)
+    end
+  end
+
+  # SessionStart or Stop there, with a Claude Code older than `asyncRewake`: it runs them as
+  # blocking hooks (`Hub.Setup.wake_old/1`). A version not read says nothing more.
+  defp old_wake(opts, events) do
+    with [_ | _] = on <- events -- Hub.Setup.Hooks.rearm_events(),
+         {:old, version} <- Hub.Setup.wake_state(opts) do
+      check(
+        "claude.hooks",
+        :warn,
+        "#{opts.settings}: hub hooks on #{Enum.join(on, ", ")}: " <> Hub.Setup.wake_old(version),
+        "upgrade Claude Code, or #{opts.command} --remove-hooks"
+      )
+    else
+      _ -> nil
+    end
+  end
+
+  defp claude_hooks(opts, state) do
+    file = opts.settings
+
+    case state do
+      # the listener's hooks from before the one after each tool call: a delivery inside a turn
+      # ends the listener until the turn ends (a hook whose client is gone says more)
+      {:status, text, ["SessionStart", "Stop"]} ->
+        case hook_paths(text, opts) do
+          %{status: :fail} = failed ->
+            failed
+
+          _ ->
+            on =
+              "#{file}: hub hooks on SessionStart and Stop, not after each tool call " <>
+                "(#{Enum.join(Hub.Setup.Hooks.rearm_events(), ", ")}): "
+
+            # left out by choice, or for an older Claude Code: ok, with the reason
+            case Hub.Setup.rearm_state(opts) do
+              :ok ->
+                check(
+                  "claude.hooks",
+                  :warn,
+                  on <> Hub.Setup.rearm_missing(opts),
+                  "#{opts.command} --hooks"
+                )
+
+              :unknown ->
+                check(
+                  "claude.hooks",
+                  :warn,
+                  on <> Hub.Setup.rearm_left_out(opts, :unknown),
+                  "#{opts.command} --hooks --rearm"
+                )
+
+              state ->
+                check("claude.hooks", :ok, on <> Hub.Setup.rearm_left_out(opts, state), nil)
+            end
+        end
+
+      {:status, text, events} ->
+        case hook_events(
+               "claude.hooks",
+               file,
+               events,
+               Hub.Setup.Hooks.events(:claude),
+               "#{opts.command} --hooks"
+             ) do
+          nil -> old_claude(opts, events) || hook_paths(text, opts)
+          problem -> problem
+        end
+
+      {:error, why} ->
+        check(
+          "claude.hooks",
+          :warn,
+          "#{file}: cannot tell whether the hub hooks are there (#{why})",
+          nil
+        )
+    end
+  end
+
+  # The re-arm entries there, with a Claude Code too old to run them: it runs the client alone
+  # after every tool call (no arguments: the help on stdout, exit 0, a runtime each time).
+  defp old_claude(opts, events) do
+    with true <- Hub.Setup.Hooks.rearm_events() -- events == [],
+         {:old, version} <- Hub.Setup.rearm_state(opts) do
+      check(
+        "claude.hooks",
+        :warn,
+        "#{opts.settings}: the hub hooks after each tool call need Claude Code " <>
+          "#{Hub.Setup.Hooks.rearm_min()} or newer (`args`); Claude Code #{version} runs the client " <>
+          "there without them, a runtime at every tool call, and no listening again inside a turn",
+        "upgrade Claude Code, or #{opts.command} --no-rearm"
+      )
+    else
+      _ -> nil
+    end
+  end
+
+  # A setup record the hub cannot read: the refresh at start adds no re-arm entries, and a
+  # `--no-rearm` recorded in it is not seen
+  defp rearm_record(opts) do
+    case Hub.Setup.record_problem(opts.data_dir) do
+      nil ->
+        []
+
+      why ->
+        [
+          check(
+            "claude.rearm",
+            :warn,
+            "#{why}: the hub adds no hook entries at its start, and a choice recorded there " <>
+              "(--no-rearm) is not seen by #{opts.command} --hooks",
+            "#{opts.command} writes it again (with --no-rearm, if that was your choice)"
+          )
+        ]
+    end
+  end
+
+  # The re-arm entries there, and the launcher would look for its mark in another folder
+  # than the client's socket: such a session listens again only at its turn's end.
+  defp rearm_folder(opts) do
+    with {:status, text, events} <- Hub.Setup.hooks_state(opts),
+         true <- Hub.Setup.Hooks.rearm_events() -- events == [],
+         env = Map.merge(opts[:rearm_env] || %{}, settings_env(text)),
+         why when is_binary(why) <-
+           Hub.Setup.Hooks.rearm_folder_problem(env, Map.get_lazy(opts, :darwin?, &darwin?/0)) do
+      [
+        check(
+          "claude.rearm",
+          :warn,
+          "#{opts.settings}: the hook after each tool call looks for its mark in another " <>
+            "folder than the client's: #{why}; a session there listens again only at the end of its turn",
+          "set HUB_HOME (or HUB_SOCKET) for the hub and its sessions"
+        )
+      ]
+    else
+      _ -> []
+    end
+  end
+
+  defp darwin?, do: match?({:unix, :darwin}, :os.type())
+
+  # HUB_HOME and HUB_SOCKET from the settings' own `env`, which Claude Code gives its hooks
+  defp settings_env(text) do
+    with true <- is_binary(text),
+         {:ok, %{"env" => %{} = env}} <- Jason.decode(text) do
+      env
+      |> Map.take(["HUB_HOME", "HUB_SOCKET"])
+      |> Map.filter(fn {_, v} -> is_binary(v) end)
+    else
+      _ -> %{}
+    end
+  end
+
+  # nil when every event has a hub hook
+  defp hook_events(id, file, events, expected, fix) do
+    case expected -- events do
+      [] ->
+        nil
+
+      ^expected ->
+        check(id, :warn, "#{file}: no hub hooks (sessions are not woken by the hub)", fix)
+
+      missing ->
+        check(
+          id,
+          :warn,
+          "#{file}: hub hooks on #{Enum.join(events, ", ")} only, not on #{Enum.join(missing, ", ")}",
+          fix
+        )
+    end
+  end
+
+  # the client each hook runs, against this install's
+  defp hook_paths(text, opts) do
+    others =
+      for {event, path} <- Hub.Setup.Hooks.literal_paths(text),
+          path != opts.client and not Hub.Setup.same_file?(path, opts.client),
+          do: {event, path}
+
+    # setup counts a hook of its own as there whatever client it runs: taking them out and
+    # adding them again is what renews the path
+    fix = "#{opts.command} --remove-hooks, then #{opts.command} --hooks"
+
+    case Enum.find(others, fn {_, path} -> not File.exists?(path) end) do
+      {event, path} ->
+        check(
+          "claude.hooks",
+          :fail,
+          "#{event} runs #{path}, which is not there: no session listens through it",
+          fix
+        )
+
+      nil ->
+        case others do
+          [{event, path} | _] ->
+            check("claude.hooks", :warn, "#{event} runs #{path}, another install's client", fix)
+
+          [] ->
+            check(
+              "claude.hooks",
+              :ok,
+              "#{opts.settings}: hub hooks on #{Enum.join(Hub.Setup.Hooks.events(:claude), ", ")}",
+              nil
+            )
+        end
+    end
+  end
+
+  # Which hub tools a harness lets a session use without asking (`hub.setup --allow-tools`,
+  # `Hub.Setup.Allow`): in the file the recorded choice names, else the one setup writes
+  defp allow_check(id, harness, opts) do
+    key = if harness == :claude, do: "claude_allow", else: "codex_allow"
+
+    default = if harness == :claude, do: opts.settings, else: Hub.Setup.Codex.config_path(opts)
+
+    {record, note} =
+      Hub.Setup.Allow.trusted(harness, Hub.Setup.record(opts.data_dir)[key], default)
+
+    file = (record && record["file"]) || default
+    read = with nil <- Hub.Setup.Hooks.link_problem(file), do: Hub.Setup.Hooks.read(file)
+    {status, found, fix} = Hub.Setup.Allow.doctor(harness, file, read, record, opts.command)
+    found = if note, do: "#{found}; #{Hub.Setup.Allow.doctor_note(note)}", else: found
+    check(id, status, found, fix)
+  end
+
+  defp amp(%{amp: nil}),
+    do: [check("amp", :skipped, "not found: no ~/.config/amp, no `amp` on PATH", nil)]
+
+  defp amp(opts) do
+    [check("amp", :ok, "found: #{opts.amp}", nil)] ++
+      links(opts, "amp", Path.join(opts.home, ".config/amp/plugins")) ++ [amp_mcp(opts)]
+  end
+
+  # Amp's `hub` MCP entry (`Hub.Setup.Amp`), as `claude.mcp` for Claude Code: setup never
+  # writes it, it prints the `amp mcp add` line, so that line is the fix
+  defp amp_mcp(opts) do
+    file = opts.amp_settings
+    add = Hub.Setup.Amp.add_line(opts.client)
+
+    case Hub.Setup.Amp.status(file, opts.client) do
+      {:ok, :same} ->
+        check("amp.mcp", :ok, "#{file}: the hub's MCP server, this install's client", nil)
+
+      {:ok, :absent} ->
+        check("amp.mcp", :warn, "#{file}: no MCP server named hub", add)
+
+      {:ok, {:ours, command}} ->
+        check(
+          "amp.mcp",
+          :warn,
+          "#{file}: the hub's MCP server runs #{Hub.Setup.Amp.printable(command)}, not #{opts.client}",
+          "#{Hub.Setup.Amp.remove_line()}, then #{add}"
+        )
+
+      {:ok, {:other, command}} ->
+        check(
+          "amp.mcp",
+          :warn,
+          "#{file}: a server named hub that setup did not print (#{Hub.Setup.Amp.printable(command)})",
+          "look at it; #{Hub.Setup.Amp.remove_line()} takes it out"
+        )
+
+      {:error, why} ->
+        check("amp.mcp", :warn, "#{file}: cannot be read (#{why})", nil)
+    end
+  end
+
+  defp codex(opts) do
+    case Hub.Setup.Codex.plan(Map.put(opts, :codex, nil)) do
+      :none ->
+        hint = if opts.codex_exe, do: " (`codex` is on PATH: run it once)", else: ""
+        [check("codex", :skipped, "not found: no #{opts.codex_home}#{hint}", nil)]
+
+      {:status, config, hooks} ->
+        [
+          check("codex", :ok, "found: #{opts.codex_home}", nil),
+          codex_config(opts, config),
+          codex_hooks(opts, hooks),
+          allow_check("codex.allow", :codex, opts)
+        ] ++ codex_trust(opts, hooks)
+    end
+  end
+
+  defp codex_config(opts, config) do
+    file = Hub.Setup.Codex.config_path(opts)
+    add = "#{opts.command} --codex"
+
+    case config do
+      {:ok, {:same, _}} ->
+        check("codex.mcp", :ok, "#{file}: [mcp_servers.hub] runs this install's client", nil)
+
+      {:ok, :absent} ->
+        check("codex.mcp", :warn, "#{file}: no [mcp_servers.hub]", add)
+
+      {:ok, :no_timeout} ->
+        check(
+          "codex.mcp",
+          :warn,
+          "#{file}: [mcp_servers.hub] of an earlier setup, without tool_timeout_sec (a wait over 60 s is cut)",
+          add
+        )
+
+      {:ok, {:older, what}} ->
+        check(
+          "codex.mcp",
+          :warn,
+          "#{file}: an older table of the hub's (#{what}): `#{add}` updates it",
+          add
+        )
+
+      {:ok, {:other, _}} ->
+        check(
+          "codex.mcp",
+          :warn,
+          "#{file}: an [mcp_servers.hub] that is not this install's",
+          "edit it, or #{opts.command} --remove-codex and then #{add}"
+        )
+
+      {:error, why} ->
+        check("codex.mcp", :warn, "#{file}: cannot be read (#{why})", nil)
+    end
+  end
+
+  defp codex_hooks(opts, hooks) do
+    file = Hub.Setup.Codex.hooks_path(opts)
+
+    case hooks do
+      {:ok, events} ->
+        hook_events(
+          "codex.hooks",
+          file,
+          events,
+          Hub.Setup.Hooks.events(:codex),
+          "#{opts.command} --codex"
+        ) ||
+          check("codex.hooks", :ok, "#{file}: hub hooks on #{Enum.join(events, ", ")}", nil)
+
+      {:error, why} ->
+        check("codex.hooks", :warn, "#{file}: cannot be read (#{why})", nil)
+    end
+  end
+
+  # Whether Codex trusts the hub's hooks: its own record in config.toml (`Hub.Setup.CodexTrust`).
+  # Codex skips an untrusted hook without a word, so a hook that is there may do nothing.
+  defp codex_trust(_opts, {:ok, []}), do: []
+  defp codex_trust(_opts, {:error, _}), do: []
+
+  defp codex_trust(opts, {:ok, _events}) do
+    config = Hub.Setup.Codex.config_path(opts)
+    hooks = Hub.Setup.Codex.hooks_path(opts)
+
+    trust =
+      "in Codex: /hooks, then t on the hub's hooks (or t on the events page for all that need review)"
+
+    with {:ok, hooks_text} <- Hub.Setup.Hooks.read(hooks),
+         {:ok, config_text} <- Hub.Setup.Hooks.read(config),
+         {:ok, list} <- Hub.Setup.CodexTrust.status(hooks, hooks_text, config_text) do
+      by = Enum.group_by(list, &elem(&1, 1), &elem(&1, 0))
+      names = fn status -> by |> Map.get(status, []) |> Enum.uniq() |> Enum.join(", ") end
+
+      cond do
+        list == [] ->
+          []
+
+        Map.keys(by) == [:trusted] ->
+          [
+            check(
+              "codex.trust",
+              :ok,
+              "#{config}: Codex trusts the hub's hooks (#{names.(:trusted)})",
+              nil
+            )
+          ]
+
+        Map.has_key?(by, :untrusted) or Map.has_key?(by, :changed) ->
+          what =
+            [
+              if(by[:untrusted], do: "not trusted: #{names.(:untrusted)}"),
+              if(by[:changed], do: "changed since trusted: #{names.(:changed)}"),
+              if(by[:disabled], do: "turned off: #{names.(:disabled)}")
+            ]
+            |> Enum.reject(&is_nil/1)
+            |> Enum.join("; ")
+
+          [
+            check(
+              "codex.trust",
+              :warn,
+              "#{config}: hub hooks #{what}; Codex skips them without a word",
+              trust
+            )
+          ]
+
+        Map.has_key?(by, :disabled) ->
+          [
+            check(
+              "codex.trust",
+              :warn,
+              "#{config}: hub hooks turned off in Codex: #{names.(:disabled)}",
+              "in Codex: /hooks, then space on the hub's hooks to turn them on"
+            )
+          ]
+
+        true ->
+          [
+            check(
+              "codex.trust",
+              :skipped,
+              "#{config}: cannot tell whether Codex trusts the hub's hooks (#{names.(:unknown)}: a hook this check cannot hash)",
+              "if they do nothing: #{trust}"
+            )
+          ]
+      end
+    else
+      {:error, why} ->
+        [
+          check(
+            "codex.trust",
+            :skipped,
+            "#{config}: cannot tell whether Codex trusts the hub's hooks (#{why})",
+            "if they do nothing: #{trust}"
+          )
+        ]
+    end
+  end
+
+  # -- the sessions online now ---------------------------------------------------------------
+
+  defp sessions(opts) do
+    case query(opts.socket, @hub_ms, "online") do
+      {:ok, %{"type" => "online_list", "names" => names}} when is_list(names) ->
+        names =
+          for %{"name" => n} = row when is_binary(n) <- names,
+              do: Map.new(row, fn {k, v} -> {k, count_field(k, v)} end)
+
+        per_harness(names) ++ agy_sessions(opts, names) ++ old_clients(opts, names)
+
+      {:ok, %{"type" => "rejected", "reason" => reason}} when reason != "hello or attach first" ->
+        [check("sessions", :skipped, "the hub refused the question: #{reason}", nil)]
+
+      {:ok, %{"type" => "rejected"}} ->
+        [
+          check(
+            "sessions",
+            :skipped,
+            "this hub does not know the question (a build older than this install's)",
+            nil
+          )
+        ]
+
+      {:ok, _} ->
+        [check("sessions", :skipped, "an answer that is not the hub's", nil)]
+
+      {:error, _} ->
+        [check("sessions", :skipped, "not known without an answer from the hub", nil)]
+    end
+  end
+
+  # a count from the hub's answer: a whole number not below 0, else 0
+  @counts ~w(sessions listening agy agy_listen shared)
+  defp count_field(k, v) when k in @counts, do: if(is_integer(v) and v >= 0, do: v, else: 0)
+  defp count_field(_k, v), do: v
+
+  # one line per harness: its names online, their sessions, and how many listen
+  defp per_harness([]), do: [check("sessions", :ok, "no session is online", nil)]
+
+  defp per_harness(names) do
+    names
+    |> Enum.group_by(&harness_id(&1["harness"]))
+    |> Enum.sort()
+    |> Enum.flat_map(fn {harness, rows} ->
+      count = fn key -> rows |> Enum.map(&(&1[key] || 0)) |> Enum.sum() end
+
+      found =
+        if harness == "antigravity",
+          do:
+            "#{length(rows)} name(s) online, #{count.("agy")} agy session(s), " <>
+              "#{count.("agy_listen")} of them offering `listen`",
+          else:
+            "#{length(rows)} name(s) online, #{count.("sessions")} session(s), " <>
+              "#{count.("listening")} listening"
+
+      {found, fix} = first_message(harness, rows, found)
+      [check("sessions.#{harness}", :ok, found, fix)] ++ shared_line(harness, rows)
+    end)
+  end
+
+  # A `codex --no-daemon` is online from its start (its MCP server), but its session number
+  # comes with its hooks at the first message typed there: until then it has no session, so
+  # no push. Said in the Codex line, with what to do. A name under the shared server has its
+  # own line (`shared_line/2`).
+  defp first_message("codex", rows, found) do
+    # a row without the `shared` count cannot tell such a name from one under Codex's shared
+    # server: no note then
+    waiting = Enum.filter(rows, &(&1["shared"] == 0 and (&1["sessions"] || 0) == 0))
+
+    case waiting do
+      [] ->
+        {found, nil}
+
+      _ ->
+        {found <>
+           "; #{length(waiting)} of these name(s) have no session yet (#{listed(waiting)}): " <>
+           "a Codex session states its session at the first message typed in it, and gets push " <>
+           "only from then on",
+         "type one message in that Codex session (its hooks must be trusted: see codex.trust)"}
+    end
+  end
+
+  defp first_message(_harness, _rows, found), do: {found, nil}
+
+  # at most 5 names, then how many more
+  defp listed(rows) do
+    {shown, more} = rows |> Enum.map(& &1["name"]) |> Enum.split(5)
+    Enum.join(shown, ", ") <> if(more == [], do: "", else: " and #{length(more)} more")
+  end
+
+  # Connections whose client build is not this install's (older, as after an upgrade, or
+  # another install's): an MCP server keeps the client it started with until its session
+  # restarts, a listener until it ends (a Claude Code listener at its next delivery or its
+  # session's next start). Right after an upgrade nothing else shows it. Only names and
+  # harnesses are said, never a build, argument or environment value from the hub.
+  defp old_clients(%{build: mine}, names) when is_binary(mine) do
+    old =
+      for row <- names,
+          clients = List.wrap(row["clients"]),
+          roles =
+            for(
+              %{} = c <- clients,
+              c["client"] != mine,
+              uniq: true,
+              do: role(c["role"])
+            ),
+          roles != [],
+          do: {harness_id(row["harness"]), row["name"], Enum.sort(roles)}
+
+    if old == [] do
+      []
+    else
+      by_harness = Enum.group_by(old, &elem(&1, 0), &Tuple.delete_at(&1, 0))
+
+      found =
+        "#{length(old)} name(s) run a hub client other than this install's (#{mine}): " <>
+          Enum.map_join(Enum.sort(by_harness), "; ", fn {harness, rows} ->
+            {shown, more} = Enum.split(rows, 8)
+
+            "#{harness}: " <>
+              Enum.map_join(shown, ", ", fn {name, roles} ->
+                "#{name} (#{Enum.join(roles, ", ")})"
+              end) <>
+              if(more == [], do: "", else: " and #{length(more)} more")
+          end)
+
+      fix = by_harness |> Map.keys() |> Enum.sort() |> Enum.map_join("; ", &restart_for/1)
+
+      # a command attached under a session's name has that session's harness: no restart for
+      # it (a `cli` one is said by restart_for/1)
+      fix =
+        if Enum.any?(old, fn {harness, _, roles} -> harness != "cli" and "command" in roles end),
+          do: fix <> "; a `hub` command (\"command\") needs nothing: it ends by itself",
+          else: fix
+
+      [check("sessions.clients", :warn, found, fix)]
+    end
+  end
+
+  defp old_clients(_opts, _names), do: []
+
+  defp role("mcp"), do: "MCP server"
+  defp role("listener"), do: "listener"
+  defp role(_), do: "command"
+
+  defp restart_for("claude"),
+    do:
+      "Claude Code: a listener takes the new client at its next delivery or when the session " <>
+        "starts again; an MCP server only when the session restarts"
+
+  defp restart_for("amp"), do: "Amp: restart Amp (its listener and MCP server start with it)"
+
+  defp restart_for("codex"),
+    do: "Codex: restart the session (its MCP server and its push start with it)"
+
+  defp restart_for("antigravity"), do: "Antigravity: restart the agy session"
+  defp restart_for("cli"), do: "cli: a `hub` command of an older install, gone when it ends"
+  defp restart_for(harness), do: "#{harness}: restart the session"
+
+  # Names held by MCP servers under Codex's shared background server (`codex app-server`), as
+  # their attaches said (an older hub or client sends no count: no line): such a name has
+  # no session of its own and no push, so nothing there listens and nothing wakes it.
+  defp shared_line(harness, rows) do
+    # a name that also has a session of its own is reached by that session
+    shared = Enum.filter(rows, &((&1["shared"] || 0) > 0 and (&1["sessions"] || 0) == 0))
+
+    if shared == [] do
+      []
+    else
+      [
+        check(
+          "sessions.#{harness}.shared",
+          :ok,
+          "#{length(shared)} of these name(s) belong to a plain `codex` under its shared " <>
+            "background server: on the hub under the thread's folder name, with no push, so " <>
+            "nothing wakes such a session; it reads its mail only when it looks at its inbox",
+          "for a session that is woken: start it as `codex --no-daemon` (its own name, and push once its hooks are trusted)"
+        )
+      ]
+    end
+  end
+
+  # a harness as the hub has it, kept to a plain word for the check's id
+  defp harness_id(h) when is_binary(h) do
+    if h =~ ~r/\A[a-z0-9_-]{1,32}\z/, do: h, else: "other"
+  end
+
+  defp harness_id(_), do: "none"
+
+  # Open agy sessions whose server does not offer `listen` while this install's hook tells their
+  # conversations to call it: started before `hub.setup --antigravity --listen`.
+  defp agy_sessions(opts, names) do
+    hook = if File.dir?(opts.antigravity_config), do: antigravity_state(opts, :hook)
+    agy = Enum.filter(names, &(&1["harness"] == "antigravity" and (&1["agy"] || 0) > 0))
+
+    cond do
+      hook not in [nil, :absent] and not match?({:error, _}, hook) and hook_listen(hook) and
+          agy != [] ->
+        case Enum.filter(agy, &(&1["agy_listen"] < &1["agy"])) do
+          [] ->
+            [
+              check(
+                "antigravity.sessions",
+                :ok,
+                "every open agy session's server offers `listen`",
+                nil
+              )
+            ]
+
+          stale ->
+            listed =
+              Enum.map_join(stale, ", ", fn r ->
+                if r["agy"] > 1,
+                  do: "#{r["name"]} (#{r["agy"] - r["agy_listen"]} of #{r["agy"]})",
+                  else: r["name"]
+              end)
+
+            [
+              check(
+                "antigravity.sessions",
+                :warn,
+                "the hook tells a conversation to call `listen`, which the server of these " <>
+                  "open agy sessions does not offer (started before listening was set up): " <>
+                  listed,
+                restart_fix(opts, length(stale) == 1 and hd(stale)["agy"] == 1)
+              )
+            ]
+        end
+
+      true ->
+        []
+    end
+  end
+
+  # A restarted agy starts the server its mcp_config.json entry names: while that entry lacks
+  # `--listen` (`antigravity.listen` is not ok), a restart alone gives the same server again.
+  defp restart_fix(opts, one?) do
+    restart = if one?, do: "restart that agy session", else: "restart those agy sessions"
+    mcp = antigravity_state(opts, :mcp)
+
+    if (match?({:same, _}, mcp) or match?({:other, _}, mcp)) and server_listen(mcp),
+      do: restart,
+      else:
+        "first give the server entry `listen` (the fix of antigravity.listen), then #{restart}"
+  end
+
+  defp antigravity(opts) do
+    config = opts.antigravity_config
+
+    if File.dir?(config) do
+      sign = if opts.agy_exe, do: "#{config}, `agy` on PATH", else: config
+      mcp = antigravity_state(opts, :mcp)
+      hook = antigravity_state(opts, :hook)
+
+      [check("antigravity", :ok, "found: #{sign}", nil)] ++
+        links(opts, "antigravity", Path.join(config, "skills")) ++
+        [
+          entry_check(
+            "antigravity.mcp",
+            Hub.Setup.Antigravity.mcp_path(opts),
+            "mcpServers.hub",
+            mcp,
+            opts
+          ),
+          entry_check(
+            "antigravity.hook",
+            Hub.Setup.Antigravity.hooks_path(opts),
+            "the hook hub",
+            hook,
+            opts
+          )
+        ] ++ listen_check(opts, mcp, hook)
+    else
+      hint = if opts.agy_exe, do: " (`agy` is on PATH: run it once)", else: ""
+      [check("antigravity", :skipped, "not found: no #{config}#{hint}", nil)]
+    end
+  end
+
+  # The entry against both of setup's shapes: {:same, listen?}, :absent, {:other, entry} or
+  # {:error, why}
+  defp antigravity_state(opts, which) do
+    states =
+      for listen <- [true, false] do
+        {:status, mcp, hook} =
+          Hub.Setup.Antigravity.plan(
+            Map.merge(opts, %{antigravity: nil, antigravity_listen: listen})
+          )
+
+        {listen, if(which == :mcp, do: mcp, else: hook)}
+      end
+
+    case Enum.find(states, &match?({_, {:ok, :same}}, &1)) do
+      {listen, _} ->
+        {:same, listen}
+
+      nil ->
+        case states do
+          [{_, {:ok, :absent}} | _] -> :absent
+          [{_, {:ok, {:other, entry}}} | _] -> {:other, entry}
+          [{_, {:error, why}} | _] -> {:error, why}
+        end
+    end
+  end
+
+  defp entry_check(id, file, what, state, opts) do
+    add = "#{opts.command} --antigravity"
+
+    case state do
+      {:same, listen} ->
+        check(
+          id,
+          :ok,
+          "#{file}: #{what}, this install's client#{if listen, do: ", with --listen", else: ""}",
+          nil
+        )
+
+      :absent ->
+        check(id, :warn, "#{file}: no #{what}", add)
+
+      {:other, entry} ->
+        check(
+          id,
+          :warn,
+          "#{file}: #{what} is not this install's (#{entry_client(entry)})",
+          "edit or take out #{what} in #{file}, then #{add}"
+        )
+
+      {:error, why} ->
+        check(id, :warn, "#{file}: cannot be read (#{why})", nil)
+    end
+  end
+
+  defp entry_client(entry) do
+    case commands(entry) do
+      [command | _] -> "it runs #{command}"
+      [] -> "no command"
+    end
+  end
+
+  # the commands of a server entry or of a hook entry (each event's handlers)
+  defp commands(entry) do
+    case entry do
+      %Jason.OrderedObject{} = obj ->
+        if is_binary(obj["command"]) do
+          [obj["command"]]
+        else
+          for {_event, handlers} <- obj.values,
+              h <- List.wrap(handlers),
+              match?(%Jason.OrderedObject{}, h),
+              is_binary(h["command"]),
+              do: h["command"]
+        end
+
+      _ ->
+        []
+    end
+  end
+
+  defp listen_check(_opts, mcp, hook) when mcp in [:absent] or hook in [:absent], do: []
+  defp listen_check(_opts, {:error, _}, _hook), do: []
+  defp listen_check(_opts, _mcp, {:error, _}), do: []
+
+  defp listen_check(opts, mcp, hook) do
+    server = server_listen(mcp)
+    hooked = hook_listen(hook)
+    file = Hub.Setup.Antigravity.mcp_path(opts)
+    recorded = Hub.Setup.record(opts.data_dir)["antigravity_listen"] == true
+    # setup refuses an entry it did not write: those are mended by hand first
+    on =
+      if match?({:other, _}, mcp) or match?({:other, _}, hook),
+        do:
+          "mend the hub entries named above by hand, then #{opts.command} --antigravity --listen",
+        else: "#{opts.command} --antigravity --listen, then restart open agy sessions"
+
+    found =
+      cond do
+        hooked and not server ->
+          check(
+            "antigravity.listen",
+            :fail,
+            "the hook tells a conversation to call `listen`, which the server does not offer",
+            "#{on} (or --no-listen)"
+          )
+
+        server and not hooked ->
+          check(
+            "antigravity.listen",
+            :warn,
+            "the server offers `listen`, but the hook never tells a conversation to call it",
+            on
+          )
+
+        server and not listen_settings?(mcp) ->
+          check(
+            "antigravity.listen",
+            :warn,
+            "#{file}: --listen without timeoutSeconds -1 and `listen` in the background (a waiting listen is cut, or holds the turn)",
+            on
+          )
+
+        server != recorded ->
+          check(
+            "antigravity.listen",
+            :warn,
+            "setup recorded listening #{on_off(recorded)}; the files have it #{on_off(server)}",
+            "#{opts.command} --antigravity --listen or --no-listen, as you want it"
+          )
+
+        true ->
+          check(
+            "antigravity.listen",
+            :ok,
+            "the server and the hook agree: listening #{on_off(server)}",
+            nil
+          )
+      end
+
+    [found]
+  end
+
+  defp on_off(true), do: "on"
+  defp on_off(false), do: "off"
+
+  defp server_listen({:same, listen}), do: listen
+  defp server_listen({:other, entry}), do: "--listen" in List.wrap(entry["args"])
+
+  defp hook_listen({:same, listen}), do: listen
+
+  defp hook_listen({:other, entry}),
+    do: Enum.any?(commands(entry), &String.ends_with?(&1, " --listen"))
+
+  defp listen_settings?({:same, _}), do: true
+
+  defp listen_settings?({:other, entry}) do
+    background =
+      case entry["tools"] do
+        %Jason.OrderedObject{} = tools ->
+          match?(%Jason.OrderedObject{}, tools["listen"]) and
+            tools["listen"]["background"] == "always"
+
+        _ ->
+          false
+      end
+
+    entry["timeoutSeconds"] == -1 and background
+  end
+
+  # the skill and plugin destinations under `dir`, as setup sees them
+  defp links(opts, harness, dir) do
+    for {name, step} <- Hub.Setup.link_states(Map.put(opts, :antigravity, :add)),
+        dest = step_dest(step),
+        Path.dirname(dest) == dir,
+        do: link_check("#{harness}.#{name}", step, opts)
+  end
+
+  defp dangling?(path), do: link?(path) and File.stat(path) == {:error, :enoent}
+  defp link?(path), do: match?({:ok, %File.Stat{type: :symlink}}, File.lstat(path))
+
+  defp step_dest({:right, dest, _}), do: dest
+  defp step_dest({:make, _, dest, _}), do: dest
+  defp step_dest({:replace, _, dest, _, _}), do: dest
+  defp step_dest({:refuse, dest, _}), do: dest
+  defp step_dest({:unchecked, dest, _}), do: dest
+
+  defp link_check(id, step, opts) do
+    # a plain run does not link Antigravity's skill
+    setup =
+      if String.starts_with?(id, "antigravity."),
+        do: "#{opts.command} --antigravity",
+        else: opts.command
+
+    case step do
+      {:right, dest, _} ->
+        check(id, :ok, "#{dest}: this install's", nil)
+
+      {:make, _, dest, _} ->
+        check(id, :warn, "#{dest}: missing", setup)
+
+      {:replace, _, dest, _, what} ->
+        found =
+          cond do
+            String.starts_with?(what, "a copy") -> "an outdated copy"
+            dangling?(dest) -> "#{what}, which is not there (a dangling link)"
+            true -> "#{what}: another install's"
+          end
+
+        check(id, :warn, "#{dest}: #{found}", setup)
+
+      {:refuse, dest, what} ->
+        found =
+          if dangling?(dest),
+            do: "#{what}, which is not there (a dangling link setup did not make)",
+            else: "#{what}, not made by setup"
+
+        check(id, :warn, "#{dest}: #{found}", "move it away, then #{setup} (or #{setup} --force)")
+
+      {:unchecked, dest, why} ->
+        check(id, :warn, "#{dest}: #{why}", nil)
+    end
+  end
+end

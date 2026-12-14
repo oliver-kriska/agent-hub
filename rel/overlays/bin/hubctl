@@ -1,0 +1,24 @@
+#!/bin/sh
+# The mix tasks from the release: `bin/hubctl TASK [ARGS]` is `mix TASK [ARGS]` in a
+# checkout (hub.calls, hub.setup, hub.doctor, ...), on the release's own Erlang and
+# Elixir, so the machine needs no Elixir install. Data: HUB_HOME, else the release's
+# default (~/Library/Application Support/agent-hub on macOS). `bin/hubctl` alone lists the tasks.
+# Works through a symlink (e.g. ~/bin/hubctl -> <release>/bin/hubctl).
+set -e
+self="$0"
+while [ -h "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in
+    /*) self="$link" ;;
+    *) self="$(dirname "$self")/$link" ;;
+  esac
+done
+root="$(CDPATH='' cd "$(dirname "$self")/.." && pwd -P)"
+
+# Which build this is: rel/package.sh writes BUILD (version and commit) into the release.
+if [ "${1:-}" = --version ]; then
+  cat "$root/BUILD" 2>/dev/null ||
+    echo "agent-hub $(cut -d' ' -f2 "$root/releases/start_erl.data") (commit unknown: not built by rel/package.sh)"
+  exit 0
+fi
+exec "$root/bin/hubd" eval 'System.halt(Hub.ReleaseCLI.main(System.argv()))' "$@"

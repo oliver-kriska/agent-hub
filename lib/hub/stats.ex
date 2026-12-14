@@ -1,0 +1,527 @@
+defmodule Hub.Stats do
+  @moduledoc """
+  A read-only summary of the ledger for `hub stats`: is the hub working. Counts, times and
+  names only, never a request's, answer's or line's text; this hub's ledger, including calls
+  peers sent here.
+
+  For a window of `days` (the calls made since then):
+  - `requests` and `lines`: how many, and how they stand now;
+  - `delivery`: from `ask` to the callee taking it, by the callee's harness;
+  - `answer`: from delivery to the answer; `answer_back`: from the answer to the asker
+    taking it; `line_shown`: from `say` to the line being shown; `line_delay`: the same for
+    quiet and waking lines apart (how many shown, the median and the worst), as a quiet line
+    waits for its receiver's next delivery or read;
+  - `taken`: the requests taken, how many of them later than 5 minutes after the ask,
+    the median and 90th percentile of ask to taken, by the kind of session that took them
+    (`taken_kind/2`), and of the late ones how many had the callee active on the hub in
+    between (it asked, answered or said something: a long turn, not an absent session);
+  and, whatever their age:
+  - `open_old`: open calls asked more than `older_minutes` ago;
+  - `retried`: requests with at least `attempts` delivery attempts, open now or asked in the
+    window;
+  - `unheard`: names online with nothing listening and something waiting
+    (`Hub.Presence.listening/1`, `Hub.waiting/0`);
+  - `directory`: names known, online, offline, and offline names unseen for 7 days;
+  - `reclaimed_often`: folder names taken again more than 10 times in the last hour
+    (`reclaimed_often/1`), with their harness.
+
+  Each list is cut at 50, with how many more. Nothing is written or marked.
+  """
+
+  import Ecto.Query
+  alias Hub.{Call, Endpoint, Event}
+
+  @listed 50
+  @unseen_days 7
+
+  @delivery [{"under_10s", 10}, {"10s_to_5min", 300}, {"over_5min", nil}]
+  @answer [{"under_1min", 60}, {"1_to_10min", 600}, {"10_to_60min", 3600}, {"over_1h", nil}]
+  @back [{"under_10s", 10}, {"10s_to_1min", 60}, {"over_1min", nil}]
+  @shown [{"under_10s", 10}, {"later", nil}]
+  # a request taken later than this after its ask is `late`
+  @late_s 300
+  # A folder name taken again more often than this in one hour is named
+  # (`reclaimed_often/1`): on a working hub a name is taken again a few times a day at most;
+  # a program that starts a harness in one folder every minute makes 30 or more an hour.
+  @reclaims_per_hour 10
+  # the late requests whose callee is looked up at once
+
+  @doc "The defaults: a day's window, open calls older than an hour, ten attempts."
+  def defaults, do: %{days: 1, older_minutes: 60, attempts: 10}
+
+  @ranges %{"days" => 1..90, "older_minutes" => 1..10_080, "attempts" => 1..10_000}
+
+  @doc """
+  The options of a `stats` question (`days`, `older_minutes`, `attempts`; each left out is
+  its default): `{:ok, opts}`, or `{:error, why}` for one that is not a whole number in its
+  range.
+  """
+  def options(msg) when is_map(msg) do
+    Enum.reduce_while(@ranges, {:ok, %{}}, fn {key, range}, {:ok, acc} ->
+      case msg[key] do
+        nil ->
+          {:cont, {:ok, acc}}
+
+        n when is_integer(n) ->
+          if n in range,
+            do: {:cont, {:ok, Map.put(acc, String.to_existing_atom(key), n)}},
+            else: {:halt, {:error, out_of_range(key, range)}}
+
+        _ ->
+          {:halt, {:error, out_of_range(key, range)}}
+      end
+    end)
+  end
+
+  defp out_of_range(key, first..last//_),
+    do: "stats: #{key} is a whole number from #{first} to #{last}"
+
+  @doc """
+  The summary as a map of plain values (JSON-ready). `opts`: `days` (1 to 90),
+  `older_minutes` (1 to 10 080), `attempts` (1 to 10 000), `now` (for tests).
+  """
+  def summary(opts \\ %{}) do
+    o = Map.merge(defaults(), Map.new(opts))
+    now = Map.get(o, :now) || DateTime.utc_now()
+    since = DateTime.add(now, -o.days * 86_400, :second)
+
+    calls =
+      repo().all(
+        from c in Call,
+          where: c.inserted_at >= ^since,
+          select: %{
+            id: c.id,
+            status: c.status,
+            to_name: c.to_name,
+            to_kind: c.to_kind,
+            inserted_at: c.inserted_at,
+            delivered_at: c.delivered_at,
+            answered_at: c.answered_at,
+            answer_delivered_at: c.answer_delivered_at
+          }
+      )
+
+    {lines, requests} = Enum.split_with(calls, &(&1.status == "said"))
+    harness = harnesses(requests)
+    # only the lines counted here: one said after the first query is in neither
+    shown = since |> shown_at() |> Map.take(Enum.map(lines, & &1.id))
+
+    %{
+      host: Hub.host(),
+      now: now,
+      since: since,
+      days: o.days,
+      older_minutes: o.older_minutes,
+      attempts: o.attempts,
+      requests: request_counts(requests),
+      lines: line_counts(lines, shown),
+      delivery: delivery(requests, harness),
+      # answered calls only: every close stamps `answered_at` (expiry, cancel, failure) and a
+      # cancel hands back at once; the rest count as not answered
+      answer: buckets(requests, &answer_span/1, @answer),
+      answer_back:
+        buckets(
+          Enum.filter(requests, &(&1.status == "answered")),
+          &span(&1.answered_at, &1.answer_delivered_at),
+          @back,
+          "not_yet"
+        ),
+      line_shown: line_shown(lines, shown),
+      line_delay: line_delay(lines, shown, quiet_ids(since)),
+      taken: taken(requests, since),
+      open_old: open_old(now, o.older_minutes),
+      retried: retried(since, o.attempts),
+      unheard: unheard(),
+      directory: directory(now),
+      reclaimed_often: %{over_per_hour: @reclaims_per_hour, names: reclaimed_often(now)}
+    }
+  end
+
+  @doc "How many times in an hour a name may be taken again before `reclaimed_often/1` names it."
+  def reclaims_per_hour, do: @reclaims_per_hour
+
+  @doc """
+  The folder names taken again more than #{@reclaims_per_hour} times in the hour before `now`
+  (`endpoint_reclaimed`, logged by `Hub.Tools` at each claim of a folder name whose holder is
+  gone: another session's, or the same session's in a new process), most first, each
+  `%{name, harness, last_hour}`, at most #{@listed}. A program that starts a harness in one
+  folder again and again (a script or a schedule running `agy -p`): each run is a new session
+  and takes the name, and a request to the name that waited between two runs fails
+  (`Hub.reclaimed/1`). Read by the `(kind, inserted_at)` index: only the last hour's claims.
+  """
+  def reclaimed_often(now \\ DateTime.utc_now()) do
+    hour_ago = DateTime.add(now, -3600, :second)
+
+    counts =
+      repo().all(
+        from e in Event,
+          where:
+            e.kind == "endpoint_reclaimed" and e.inserted_at >= ^hour_ago and
+              e.inserted_at <= ^now,
+          select: e.meta
+      )
+      |> Enum.flat_map(fn
+        %{"name" => name} when is_binary(name) -> [name]
+        _ -> []
+      end)
+      |> Enum.frequencies()
+      |> Enum.filter(fn {_, n} -> n > @reclaims_per_hour end)
+      |> Enum.sort_by(fn {name, n} -> {-n, name} end)
+      |> Enum.take(@listed)
+
+    harness = counts |> Enum.map(&elem(&1, 0)) |> Hub.harnesses()
+    for {name, n} <- counts, do: %{name: name, harness: harness[name], last_hour: n}
+  end
+
+  # -- requests and lines --------------------------------------------------------------------
+
+  defp request_counts(requests) do
+    by = Enum.frequencies_by(requests, & &1.status)
+
+    %{
+      total: length(requests),
+      answered: Map.get(by, "answered", 0),
+      open: Map.get(by, "pending", 0) + Map.get(by, "delivered", 0),
+      pending: Map.get(by, "pending", 0),
+      expired: Map.get(by, "expired", 0),
+      cancelled: Map.get(by, "cancelled", 0),
+      failed: Map.get(by, "failed", 0)
+    }
+  end
+
+  defp line_counts(lines, shown) do
+    %{total: length(lines), shown: map_size(shown), not_shown: length(lines) - map_size(shown)}
+  end
+
+  defp answer_span(%{status: "answered"} = c),
+    do: span(c.delivered_at || c.inserted_at, c.answered_at)
+
+  defp answer_span(_call), do: nil
+
+  defp line_shown(lines, shown) do
+    buckets(lines, &span(&1.inserted_at, shown[&1.id]), @shown)
+  end
+
+  # From `say` to shown, quiet and waking lines apart: a waking line is offered at once, a
+  # quiet one goes along with its receiver's next delivery or read.
+  defp line_delay(lines, shown, quiet) do
+    {quiet, waking} = Enum.split_with(lines, &MapSet.member?(quiet, &1.id))
+    %{"quiet" => delay(quiet, shown), "waking" => delay(waking, shown)}
+  end
+
+  defp delay(lines, shown) do
+    spans =
+      lines
+      |> Enum.map(&span(&1.inserted_at, shown[&1.id]))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.sort()
+
+    %{
+      shown: length(spans),
+      not_shown: length(lines) - length(spans),
+      median_s: percentile(spans, 50),
+      worst_s: List.last(spans)
+    }
+  end
+
+  # the lines said quiet in the window (their `line` event's meta)
+  defp quiet_ids(since) do
+    repo().all(
+      from e in Event,
+        join: c in Call,
+        on: c.id == e.call_id,
+        where:
+          c.status == "said" and c.inserted_at >= ^since and e.kind == "line" and
+            fragment("json_extract(?, '$.quiet') = 1", e.meta),
+        select: e.call_id
+    )
+    |> MapSet.new()
+  end
+
+  # the first `line_shown` of each line said in the window
+  defp shown_at(since) do
+    repo().all(
+      from e in Event,
+        join: c in Call,
+        on: c.id == e.call_id,
+        where:
+          c.status == "said" and c.inserted_at >= ^since and e.kind == "line_shown" and
+            e.inserted_at >= ^since,
+        group_by: e.call_id,
+        select: {e.call_id, min(e.inserted_at)}
+    )
+    |> Map.new(fn {id, at} -> {id, to_datetime(at)} end)
+  end
+
+  # -- times -----------------------------------------------------------------------------------
+
+  defp delivery(requests, harness) do
+    requests
+    |> Enum.group_by(&(harness[&1.to_name] || &1.to_kind || "unknown"))
+    |> Map.new(fn {h, rows} ->
+      {h, buckets(rows, &span(&1.inserted_at, &1.delivered_at), @delivery)}
+    end)
+  end
+
+  # rows counted by the bucket their span falls in; a span not there yet is `never`
+  defp buckets(rows, span, limits, missing \\ "never") do
+    zero = Map.new([missing | Enum.map(limits, &elem(&1, 0))], &{&1, 0})
+
+    Enum.reduce(rows, zero, fn row, acc ->
+      key =
+        case span.(row) do
+          nil -> missing
+          s -> Enum.find_value(limits, fn {k, max} -> if is_nil(max) or s < max, do: k end)
+        end
+
+      Map.update!(acc, key, &(&1 + 1))
+    end)
+  end
+
+  defp span(_from, nil), do: nil
+  defp span(nil, _to), do: nil
+  defp span(from, to), do: max(DateTime.diff(to, from, :millisecond), 0) / 1000
+
+  # -- taken late --------------------------------------------------------------------------------
+
+  defp taken(requests, since) do
+    how = delivered_how(since)
+
+    # taken when first delivered: a request delivered again keeps its first time and taker
+    taken =
+      for c <- requests, c.delivered_at do
+        {at, meta} = Map.get(how, c.id, {c.delivered_at, nil})
+
+        %{
+          id: c.id,
+          to_name: c.to_name,
+          to_kind: c.to_kind,
+          asked_at: c.inserted_at,
+          taken_at: at,
+          how: meta
+        }
+      end
+
+    late = Enum.filter(taken, &late?/1)
+    active = active_between(late)
+
+    by_kind =
+      taken
+      |> Enum.group_by(&taken_kind(&1, &1.how))
+      |> Map.new(fn {kind, rows} -> {kind, taken_summary(rows, active)} end)
+
+    taken
+    |> taken_summary(active)
+    |> Map.merge(%{late_after_s: @late_s, by_kind: by_kind})
+  end
+
+  defp taken_summary(rows, active) do
+    spans = rows |> Enum.map(&span(&1.asked_at, &1.taken_at)) |> Enum.sort()
+    late = Enum.filter(rows, &late?/1)
+
+    %{
+      taken: length(rows),
+      late: length(late),
+      late_active: Enum.count(late, &MapSet.member?(active, &1.id)),
+      median_s: percentile(spans, 50),
+      p90_s: percentile(spans, 90)
+    }
+  end
+
+  defp late?(r), do: span(r.asked_at, r.taken_at) > @late_s
+
+  # nearest rank: the value at or below which p % of them lie; nil when there are none
+  defp percentile([], _p), do: nil
+  defp percentile(sorted, p), do: Enum.at(sorted, max(ceil(p * length(sorted) / 100) - 1, 0))
+
+  @doc """
+  The kind of session that took a request, from the call and the `delivered` event's meta
+  (what the taking connection said at attach, `Hub.Presence.takers/4`, `inbox`):
+  `hub_run` (an Amp or Codex thread: the hub runs a turn), `claude_code`,
+  `codex_push` (taken by a Codex session's push), `codex_inbox` (taken by a Codex session
+  by `inbox` or a wait: a plain `codex`, or one whose push was not on), `amp`,
+  `antigravity`, `other` (another harness), `unknown` (the ledger does not say: rows from
+  before the harness was kept, or a connection that named none, as a `hub` command run from a
+  plain shell).
+  """
+  def taken_kind(%{to_kind: kind}, _how) when kind in ~w(amp_thread codex_thread),
+    do: "hub_run"
+
+  def taken_kind(_call, %{"harness" => "codex"} = how),
+    do: if(how["how"] == "push", do: "codex_push", else: "codex_inbox")
+
+  def taken_kind(_call, %{"harness" => h}) when is_binary(h) do
+    case h do
+      "claude" -> "claude_code"
+      "amp" -> "amp"
+      "antigravity" -> "antigravity"
+      _ -> "other"
+    end
+  end
+
+  def taken_kind(_call, _how), do: "unknown"
+
+  # the first `delivered` event of each request asked in the window, when and how: from its
+  # calls (by time), then their events (by call), as SQLite keeps a CROSS JOIN's order; newest
+  # first, so `Map.new/2` keeps the first (as `Hub`'s `first_events/2` reads them)
+  defp delivered_how(since) do
+    repo().all(
+      from c in Call,
+        cross_join: e in Event,
+        where:
+          c.inserted_at >= ^since and c.status != "said" and e.call_id == c.id and
+            e.kind == "delivered",
+        order_by: [desc: e.id],
+        select: {c.id, e.inserted_at, e.meta}
+    )
+    |> Map.new(fn {id, at, meta} -> {id, {at, if(is_map(meta), do: meta, else: %{})}} end)
+  end
+
+  # The late requests whose callee was active on the hub between the ask and taking it: it
+  # asked or said something (a call from its name), or answered a call to it. One read of each
+  # kind per callee, over the span of its late requests, by index (`(from_name, inserted_at)`,
+  # `(to_name, status)`), and only the times: matched to each request here.
+  defp active_between(late) do
+    late
+    |> Enum.group_by(& &1.to_name)
+    |> Enum.flat_map(fn {name, rows} ->
+      from = rows |> Enum.map(& &1.asked_at) |> Enum.min(DateTime)
+      to = rows |> Enum.map(& &1.taken_at) |> Enum.max(DateTime)
+      times = activity(name, from, to)
+      for r <- rows, Enum.any?(times, &between?(&1, r.asked_at, r.taken_at)), do: r.id
+    end)
+    |> MapSet.new()
+  end
+
+  defp activity(name, from, to) do
+    asked =
+      repo().all(
+        from o in Call,
+          where: o.from_name == ^name and o.inserted_at > ^from and o.inserted_at < ^to,
+          select: o.inserted_at
+      )
+
+    answered =
+      repo().all(
+        from a in Call,
+          where:
+            a.to_name == ^name and a.status == "answered" and a.answered_at > ^from and
+              a.answered_at < ^to,
+          select: a.answered_at
+      )
+
+    asked ++ answered
+  end
+
+  defp between?(at, from, to),
+    do: DateTime.compare(at, from) == :gt and DateTime.compare(at, to) == :lt
+
+  # -- whatever their age ----------------------------------------------------------------------
+
+  defp open_old(now, minutes) do
+    before = DateTime.add(now, -minutes * 60, :second)
+
+    query =
+      from c in Call,
+        where: c.status in ^Call.open_statuses() and c.inserted_at < ^before
+
+    listed(query, now, asc: :id)
+  end
+
+  defp retried(since, attempts) do
+    query =
+      from c in Call,
+        where:
+          c.status != "said" and c.attempts >= ^attempts and
+            (c.status in ^Call.open_statuses() or c.inserted_at >= ^since)
+
+    listed(query, nil, desc: :attempts, asc: :id)
+  end
+
+  defp listed(query, now, order) do
+    total = repo().aggregate(query, :count)
+
+    calls =
+      repo().all(
+        from c in query,
+          order_by: ^order,
+          limit: @listed,
+          select: %{
+            call_id: c.id,
+            from: c.from_name,
+            to: c.to_name,
+            status: c.status,
+            attempts: c.attempts,
+            asked_at: c.inserted_at,
+            held_at: c.held_at
+          }
+      )
+      |> Enum.map(fn c ->
+        c = c |> Map.put(:held, c.held_at != nil) |> Map.delete(:held_at)
+        if now, do: Map.put(c, :age_s, age(c.asked_at, now)), else: c
+      end)
+
+    %{calls: calls, more: max(total - length(calls), 0)}
+  end
+
+  defp unheard do
+    waiting = Hub.waiting()
+
+    names =
+      for name <- Enum.sort(Hub.Presence.online_names()),
+          n = waiting[name],
+          is_integer(n) and n > 0,
+          Hub.Presence.listening(name) == "none",
+          do: %{name: name, waiting: n}
+
+    %{names: Enum.take(names, @listed), more: max(length(names) - @listed, 0)}
+  end
+
+  defp directory(now) do
+    online = MapSet.new(Hub.Presence.online_names())
+    unseen_before = DateTime.add(now, -@unseen_days * 86_400, :second)
+
+    rows =
+      repo().all(
+        from e in Endpoint, select: %{name: e.name, seen: e.last_seen_at, at: e.updated_at}
+      )
+
+    offline = Enum.reject(rows, &MapSet.member?(online, &1.name))
+
+    # connected now (`Hub.Presence`): `agents` also calls hub-run Amp and Codex threads
+    # online, which are woken per request and never connected
+    %{
+      known: length(rows),
+      connected: Enum.count(rows, &MapSet.member?(online, &1.name)),
+      not_connected: length(offline),
+      unseen_7_days:
+        Enum.count(offline, &(DateTime.compare(&1.seen || &1.at, unseen_before) == :lt)),
+      # folder names the hub forgot after `pruned_after_days` unseen (`Hub.prune_endpoints/1`), ever
+      pruned:
+        repo().all(from v in Event, where: v.kind == "endpoints_pruned", select: v.meta)
+        |> Enum.map(&(&1["count"] || &1[:count] || 0))
+        |> Enum.sum(),
+      pruned_after_days: Hub.prune_after_days()
+    }
+  end
+
+  # -- helpers ---------------------------------------------------------------------------------
+
+  defp harnesses(requests) do
+    requests |> Enum.map(& &1.to_name) |> Enum.uniq() |> Hub.harnesses()
+  end
+
+  defp age(at, now), do: max(DateTime.diff(now, at, :second), 0)
+
+  defp to_datetime(%DateTime{} = at), do: at
+  defp to_datetime(%NaiveDateTime{} = at), do: DateTime.from_naive!(at, "Etc/UTC")
+
+  defp to_datetime(at) when is_binary(at) do
+    case DateTime.from_iso8601(at) do
+      {:ok, dt, _} -> dt
+      _ -> at |> NaiveDateTime.from_iso8601!() |> DateTime.from_naive!("Etc/UTC")
+    end
+  end
+
+  defp repo, do: Hub.repo()
+end
