@@ -12,7 +12,8 @@ To use the hub, start with the [README](../README.md) and the
 
 You need Erlang/OTP and Elixir 1.20. The project is built and tested on OTP 29 with Elixir
 1.20.4. The release build pins the same versions (`MISE_ERLANG_VERSION`,
-`MISE_ELIXIR_VERSION` in `script/release-build.sh`).
+`MISE_ELIXIR_VERSION` in `script/release-build.sh`), and `.tool-versions` names them for `mise`
+and `asdf`. The Amp plugin's tests need `bun`.
 
 ```sh
 mix deps.get
