@@ -41,7 +41,7 @@ The tap clones the repository to read `Formula/agent-hub.rb`. That file comes wi
 agent-hub release; before it, the install finds no formula. The install and each upgrade print
 the data directory and the first steps.
 
-Coming from `chief`, the hub's earlier name? Read [Coming from chief](coming-from-chief.md)
+Coming from chief, this hub's earlier name? Read [Coming from chief](coming-from-chief.md)
 first: the two formulas install different commands, and the hub's data moves once.
 
 ## Start and stop
