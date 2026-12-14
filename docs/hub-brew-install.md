@@ -23,12 +23,10 @@ as a comment when you paste into it.
 - **A Mac:** Apple Silicon, macOS 15 or newer. The release brings its own Erlang and Elixir.
 - **An up-to-date Homebrew:** run `brew update` before installing. On macOS 15, Homebrew
   5.1.4 failed with `undefined method 'lock_or_wait'` even with the release already cached.
-- **GitHub CLI:** `gh` from Homebrew (`$(brew --prefix)/bin/gh`), logged in (`gh auth login`)
-  to an account that can read the repository. The repository is private, so the formula fetches the archive through `gh`.
-  No token goes into the environment, a file or a command line. Homebrew then checks the
-  archive's sha256 as usual.
+- **No GitHub account.** The formula downloads the release archive from its public URL and
+  Homebrew checks its sha256, as for any other formula.
 - **The `hub` name on your PATH.** GitHub's old `hub` formula (`brew list hub`) installs
-  `hub` too, and Homebrew refuses to install both. Remove it with `brew uninstall hub`, or give
+  `hub` too, and Homebrew cannot link both. Remove it with `brew uninstall hub`, or give
   the client another name: `client=` in `rel/make-formula.sh`, then regenerate the formula.
 
 ## Install
@@ -41,17 +39,10 @@ brew install oliver-kriska/agent-hub/agent-hub
 
 The tap clones the repository to read `Formula/agent-hub.rb`. That file comes with the first
 agent-hub release; before it, the install finds no formula. The install and each upgrade print
-the data directory and the first steps. If the tap fails, check access through `gh` and Git
-separately:
+the data directory and the first steps.
 
-```sh
-gh repo view oliver-kriska/agent-hub
-git ls-remote https://github.com/oliver-kriska/agent-hub.git HEAD
-```
-
-If `gh` cannot see the repository, check that its signed-in account has private beta access.
-If `gh` succeeds but Git fails, you can tell Git to use that login for github.com with
-`gh auth setup-git --hostname github.com`, then retry the tap. Skip this if Git already works.
+Coming from `chief`, the hub's earlier name? Read [Coming from chief](coming-from-chief.md)
+first: the two formulas install different commands, and the hub's data moves once.
 
 ## Start and stop
 
@@ -288,7 +279,7 @@ version is gone from the Cellar.
 
 ## Uninstall
 
-Stop your hub. If you started it at login, run `brew services stop agent-hub` first. If you ran `hub.setup`, first follow the [agent cleanup steps](../rel/overlays/README.md#uninstall-without-deleting-your-calls) while `hubctl` is still installed. Skip cleanup for integrations you did not add. Then remove the private formula and tap:
+Stop your hub. If you started it at login, run `brew services stop agent-hub` first. If you ran `hub.setup`, first follow the [agent cleanup steps](../rel/overlays/README.md#uninstall-without-deleting-your-calls) while `hubctl` is still installed. Skip cleanup for integrations you did not add. Then remove the formula and tap:
 
 ```sh
 brew uninstall oliver-kriska/agent-hub/agent-hub
@@ -301,76 +292,74 @@ The data directory stays. Uninstalling and reinstalling the formula does not res
 
 For a tag, `script/release-build.sh TAG` does the build, the staging below and a trial of the archive in one command, and prints the publishing steps for you to run. The steps below are the same ones by hand.
 
-To rehearse a private release before tagging it, set `V` to the exact version printed by
+To rehearse a release before tagging it, set `V` to the exact version printed by
 `rel/package.sh`, including the commit suffix for an untagged build. Stage the formula beside
 the archive:
 
 ```sh
 archive="_build/package/agent-hub-$V-macos-arm64.tar.gz"
 formula="_build/package/agent-hub.rb"
-rel/make-formula.sh --private "$archive" > "$formula.new" &&
+rel/make-formula.sh --public "$archive" > "$formula.new" &&
   mv "$formula.new" "$formula"
 ```
 
 This checks the archive's `.sha256`, `BUILD`, first-call guide and notices before emitting
-the formula. It needs no `gh` login and leaves `Formula/agent-hub.rb` alone.
+the formula, and only a successful run replaces the staged `agent-hub.rb`. It needs no login
+and leaves `Formula/agent-hub.rb` alone. The formula downloads the archive from the release
+of the repository that `repo=` in `rel/make-formula.sh` names, by its public URL; with
+`--public OWNER/REPO "$archive"` it names another repository, for a fork.
 
 To test the install, put the staged `agent-hub.rb` in a disposable tap's `Formula/` directory.
-Use that test prefix's `brew` and a separate cache for every step. The formula still names
-the real private URL, so copy the archive to the path printed by
+Use that test prefix's `brew` and a separate cache for every step. Before the release is
+published the formula's URL finds nothing, so copy the archive to the path printed by
 `brew --cache --build-from-source <tap>/agent-hub` before running `brew install <tap>/agent-hub`
 and `brew test <tap>/agent-hub`. If `--cache` refuses to load the formula, review it and trust
-just that formula with `brew trust --formula <tap>/agent-hub` in the test environment. The
-private downloader requires `bin/gh` in that prefix even when the archive is cached.
+just that formula with `brew trust --formula <tap>/agent-hub` in the test environment.
 
-After the private release is published, from a checkout with its tag:
+After the release is published, from a checkout with its tag:
 
 ```sh
 rel/make-formula.sh
 git add Formula/agent-hub.rb
 ```
 
-`rel/make-formula.sh` reads the sha256 from the published release's own `.sha256` file.
-If you staged the same archive, `cmp _build/package/agent-hub.rb Formula/agent-hub.rb` should report
-no difference. Then commit the formula. `rel/make-formula.sh --check` works offline: it
-checks that the formula matches the generator and that no newer tag exists. `brew update`
-then brings the new formula to every tap.
+`rel/make-formula.sh` reads the sha256 from the published release's own `.sha256` file
+(through `gh`, so the person making the formula needs a `gh` login; the people installing it
+do not). If you staged the same archive, `cmp _build/package/agent-hub.rb Formula/agent-hub.rb`
+should report no difference. Then commit the formula. `rel/make-formula.sh --check` works
+offline: it checks that the formula matches the generator and that no newer tag exists.
+`brew update` then brings the new formula to every tap.
 
-### Staging a public binary without publishing the source repository
-
-The commands under **Install** above still use the private tap. For a public release, the
-archive can live in a separate public GitHub releases repository and the formula in a
-public tap. Neither needs a copy of this checkout or its Git history. Homebrew downloads
-the public asset directly and verifies its checksum; the person installing agent-hub needs no
-GitHub login or `gh`.
-
-From a clean release build, set `RELEASE_REPO` to the public `OWNER/REPO` chosen to host
-the binaries and `V` to the archive version. Stage the formula locally:
+Then try it as someone without a GitHub account would: the archive by its plain URL, and the
+tap and install in a prefix that has never had agent-hub:
 
 ```sh
-archive="_build/package/agent-hub-$V-macos-arm64.tar.gz"
-formula="_build/package/agent-hub.rb"
-rel/make-formula.sh --public "$RELEASE_REPO" "$archive" > "$formula.new" &&
-  mv "$formula.new" "$formula"
+curl -fsSIL -o /dev/null "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz" && echo public
+brew tap oliver-kriska/agent-hub https://github.com/oliver-kriska/agent-hub.git && brew install oliver-kriska/agent-hub/agent-hub
 ```
 
-This checks the archive against its adjacent `.sha256`, validates the version and commit in
-`BUILD`, and requires both the first-call guide and the third-party notices index. Only a
-successful run replaces the staged `agent-hub.rb`. It doesn't change the private formula,
-publish a release, or edit a tap.
-Working from an untagged candidate rehearses the same steps without claiming a stable version.
+### A private fork
 
-For the public tag, rebuild and stage again rather than renaming a candidate. Review the
+`rel/make-formula.sh --private "$archive"` renders the formula for a private repository:
+Homebrew downloads the archive with the installer's own GitHub CLI login (`gh` from
+Homebrew, `gh auth login` to an account that can read the repository; no token goes into the
+environment, a file or a command line), then checks its sha256 as usual. It also keeps a
+`conflicts_with "hub"`. `rel/make-formula.sh --check` checks a committed formula in the form
+it has.
+
+### Before a public release
+
+For the release tag, rebuild and stage again rather than renaming a candidate. Review the
 archive contents (including the readable client scripts, plugin and migrations), third-party
-notices and agent-hub's own distribution terms before publishing. `rel/package.sh` and
-`--public` do **not** sign or notarize the release. For public distribution, sign the native
-code with Developer ID, submit it to Apple's notary service, and verify a quarantined
-download on a clean Mac with Gatekeeper enabled. Generate the checksum and formula from
+notices and agent-hub's own distribution terms (MIT, `LICENSE`) before publishing.
+`rel/package.sh` and `rel/make-formula.sh` do **not** sign or notarize the release. For
+public distribution, sign the native code with Developer ID, submit it to Apple's notary
+service, and verify a quarantined download on a clean Mac with Gatekeeper enabled. Generate the checksum and formula from
 the final signed bytes, not the unsigned rehearsal.
 
 Use the [first-call guide](../rel/overlays/README.md) for the release page. Publish only
-the approved package and its checksum as release assets, not the checkout, logs or test
-ledger. Before adding `agent-hub.rb` to the public tap, download both assets from the final tag
-without credentials, compare the digest with the staged formula, and check
-`shasum -a 256 -c` against the downloaded bytes. Then test the tap from a fresh prefix
-with `brew install`, `brew test` and the guide's first call.
+the approved package and its checksum as release assets, not logs or a test ledger. Before
+committing `Formula/agent-hub.rb`, download both assets from the final tag without
+credentials, compare the digest with the staged formula, and check `shasum -a 256 -c`
+against the downloaded bytes. Then test the tap from a fresh prefix with `brew install`,
+`brew test` and the guide's first call.

@@ -104,7 +104,42 @@ defmodule Hub.MakeFormulaTest do
     {out, 0} = render_release(ctx, env)
     assert out =~ "wrote Formula/agent-hub.rb (v#{@v}"
     assert File.read!(Path.join(ctx.tmp, "gh.args")) =~ "--repo #{repo} "
-    assert File.read!(Path.join(ctx.checkout, "Formula/agent-hub.rb")) =~ ~s(sha256 "#{sha}")
+    rb = File.read!(Path.join(ctx.checkout, "Formula/agent-hub.rb"))
+    assert rb =~ ~s(sha256 "#{sha}")
+    # the public form: the asset by its plain URL, no gh login for an install
+    assert rb =~
+             ~s(url "https://github.com/#{repo}/releases/download/v#{@v}/agent-hub-#{@v}-macos-arm64.tar.gz"\n)
+
+    refute rb =~ "GhReleaseDownloadStrategy"
+    refute rb =~ "conflicts_with"
+    assert rb =~ "https://github.com/#{repo}/blob/main/docs/hub-brew-install.md"
+    assert {"formula: v#{@v}\n", 0} = check(ctx)
+  end
+
+  defp check(ctx) do
+    System.cmd("sh", ["-c", ~s(exec sh "$0" --check 2>&1), "rel/make-formula.sh"],
+      cd: ctx.checkout
+    )
+  end
+
+  test "--check takes the committed formula's form: a private fork's keeps its gh download",
+       ctx do
+    archive(ctx)
+    {_, 0} = System.cmd("git", ["init", "-q", ctx.checkout])
+    assert {0, rb, ""} = stage(ctx, ["--private", @asset])
+    File.mkdir_p!(Path.join(ctx.checkout, "Formula"))
+    File.write!(Path.join(ctx.checkout, "Formula/agent-hub.rb"), rb)
+    assert {"formula: v#{@v}\n", 0} = check(ctx)
+
+    # the public form of the same release is checked as public
+    assert {0, public, ""} = stage(ctx, ["--public", @asset])
+    File.write!(Path.join(ctx.checkout, "Formula/agent-hub.rb"), public)
+    assert {"formula: v#{@v}\n", 0} = check(ctx)
+
+    # an edited one is not
+    File.write!(Path.join(ctx.checkout, "Formula/agent-hub.rb"), public <> "# edited\n")
+    assert {out, 1} = check(ctx)
+    assert out =~ "differs from what rel/make-formula.sh renders"
   end
 
   defp left_alone!(ctx, archive_files) do
@@ -139,6 +174,11 @@ defmodule Hub.MakeFormulaTest do
     # an absolute path gives the same formula
     assert {0, ^rb, ""} =
              stage(ctx, ["--public", "owner-x/releases.repo", Path.join(ctx.here, @asset)])
+
+    # without OWNER/REPO: repo= of the script
+    [_, repo] = Regex.run(~r/^repo=(\S+)$/m, File.read!(@script))
+    assert {0, own, ""} = stage(ctx, ["--public", @asset])
+    assert own == String.replace(rb, "owner-x/releases.repo", repo)
   end
 
   test "the private formula pins the unpublished archive and keeps the private downloader", ctx do
@@ -283,15 +323,17 @@ defmodule Hub.MakeFormulaTest do
     # too few or too many arguments: the usage on stderr
     for args <- [
           ["--public"],
-          ["--public", "o/r"],
           ["--public", "o/r", @asset, "extra"],
           ["--private"],
           ["--private", "o/r", @asset]
         ] do
       assert {2, "", err} = stage(ctx, args)
       assert err =~ "--private ARCHIVE"
-      assert err =~ "--public OWNER/REPO ARCHIVE"
+      assert err =~ "--public [OWNER/REPO] ARCHIVE"
     end
+
+    # one argument after --public is the archive
+    assert {2, "", "formula: invalid archive version\n"} = stage(ctx, ["--public", "o/r"])
 
     left_alone!(ctx, [@asset, @asset <> ".sha256"])
   end

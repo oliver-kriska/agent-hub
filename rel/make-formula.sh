@@ -1,9 +1,11 @@
 #!/bin/sh
 # Generate agent-hub's Homebrew formula for a published release or a local archive.
 #
-# By default, read the published release's .sha256 file and write Formula/agent-hub.rb for
-# this private tap. --private and --public instead verify local release files and write
-# only to stdout. The private formula uses the reader's `gh` login; the public one doesn't.
+# By default, read the published release's .sha256 file and write Formula/agent-hub.rb, the
+# tap's formula: the public form, which downloads the release asset by its plain URL, so an
+# install needs no GitHub login. --public and --private instead verify local release files
+# and write only to stdout. --private is the form for a private fork: brew downloads the
+# asset with the installer's own `gh` login.
 #
 #   rel/make-formula.sh               render for the newest v* tag in this checkout (refused
 #                                     when origin is not the repository repo= names)
@@ -11,11 +13,11 @@
 #   rel/make-formula.sh --check       check the committed formula, offline: it is what this
 #                                     script renders for its version and sha256, and no newer
 #                                     v* tag exists
-#   rel/make-formula.sh --private ARCHIVE     stage this tap's formula on stdout from the
-#                                             local archive and its .sha256; no tag needed
-#   rel/make-formula.sh --public OWNER/REPO ARCHIVE > agent-hub.rb.new && mv agent-hub.rb.new agent-hub.rb
-#                                     stage a formula for a public release from the local
-#                                     archive and its .sha256; no login, fetch or upload
+#   rel/make-formula.sh --public [OWNER/REPO] ARCHIVE    stage the tap's formula on stdout
+#                                     from the local archive and its .sha256 (for repo=, or
+#                                     OWNER/REPO); no tag, login, fetch or upload
+#   rel/make-formula.sh --private ARCHIVE     the same for a private repository: the
+#                                             formula downloads with the installer's gh login
 set -eu
 invoked_from=$PWD
 cd "$(dirname "$0")/.."
@@ -41,13 +43,13 @@ newest_tag() {
   git -c versionsort.suffix=- tag --list 'v[0-9]*' --sort=-version:refname | head -n 1 | sed 's/^v//'
 }
 
-# render VERSION SHA256 [private|public] > file
+# render VERSION SHA256 [public|private] > file
 render() {
   v=$1
   sha=$2
-  audience=${3:-private}
+  audience=${3:-public}
   asset="agent-hub-$v-macos-arm64.tar.gz"
-  # The private tap retains its pre.17 conflict. Current homebrew/core no longer has a
+  # The private form retains its pre.17 conflict. Current homebrew/core no longer has a
   # hub formula; brew's normal link check still protects an existing bin/hub.
   if [ "$client" = hub ] && [ "$audience" = private ]; then
     # The backticks are part of the formula's explanation.
@@ -176,19 +178,7 @@ class AgentHub < Formula
   def caveats
     <<~EOS
 RB
-  if [ "$audience" = public ]; then
-    cat <<RB
-      Start the local hub in one terminal:
-        hubd start
-      In another terminal, check the installed and running versions:
-        $client --version
-      Try your first call: #{opt_prefix}/README.md
-      Stop the hub with: hubd stop
-
-      Upgrades and uninstalls leave your data in ~/Library/Application Support/agent-hub.
-RB
-  else
-    cat <<RB
+  cat <<RB
       The hub keeps its data in ~/Library/Application Support/agent-hub (HUB_HOME to
       change it), outside this formula, so upgrades and uninstalls leave it alone.
 
@@ -207,7 +197,7 @@ RB
       \`hubd start\` restarts itself on the new version once the turns it runs have ended,
       migrating at start (a copy of the database is made before a migration), and
       running sessions' clients reconnect. HUB_AUTO_RESTART=0 turns the automatic restart
-      off. docs/hub-brew-install.md has the details.
+      off. The details: https://github.com/$repo/blob/main/docs/hub-brew-install.md
 
       With Amp: terminal Amp restarts the plugin by itself after an upgrade (at most twice
       per Amp process, and not while a thread's hub inbox is turned off: then reload it,
@@ -219,6 +209,12 @@ RB
       \`codex --no-daemon\` gets the same (<folder>-codex). \`hub listen off\` turns it off
       for the folder you are in, \`hub listen\` says whether it is on there and why,
       HUB_LISTEN=off turns it off for one session.
+RB
+  if [ "$audience" = public ]; then
+    cat <<RB
+
+      A first call between two names in a shell, without an agent, is in the
+      guide #{opt_prefix}/README.md.
 RB
   fi
   cat <<RB
@@ -267,8 +263,7 @@ case "${1:-}" in
   --private | --public)
     audience=${1#--}
     shift
-    if [ "$audience" = public ]; then
-      [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+    if [ "$audience" = public ] && [ "$#" -eq 2 ]; then
       repo=$1
       case "$repo" in
         *[!a-zA-Z0-9_./-]* | */*/* | /* | */ | .* | */.*) echo 'formula: expected OWNER/REPO' >&2; exit 2 ;;
@@ -309,7 +304,10 @@ case "${1:-}" in
       echo "$out: no version or no sha256 line" >&2
       exit 1
     fi
-    if ! render "$fv" "$fsha" | cmp -s - "$out"; then
+    # the form the committed formula has: a private fork's keeps its gh download
+    faud=public
+    ! grep -q '^class AgentHubGhReleaseDownloadStrategy ' "$out" || faud=private
+    if ! render "$fv" "$fsha" "$faud" | cmp -s - "$out"; then
       echo "$out differs from what rel/make-formula.sh renders for v$fv; regenerate it" >&2
       exit 1
     fi

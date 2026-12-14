@@ -78,6 +78,10 @@ Do not start the hub yet. The install puts `hubd`, `hubctl` and `hub` on your PA
 `/opt/homebrew/bin/hub` exists again, so Claude Code hooks and MCP entries that name it work
 again unchanged. Codex hooks and Antigravity entries that name it work again too.
 
+With chief still installed (step 2 skipped), Homebrew installs agent-hub but cannot link it:
+chief's `hub` is in the way, and the install ends with a link error. Then run
+`brew uninstall chief` and `brew link agent-hub`, and go on with step 4.
+
 If you use the archive instead, unpack it into `~/.local/agent-hub` as the
 [README](../README.md#archive) shows, and do not start it.
 

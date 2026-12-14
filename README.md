@@ -47,7 +47,8 @@ brew tap oliver-kriska/agent-hub https://github.com/oliver-kriska/agent-hub.git
 brew install oliver-kriska/agent-hub/agent-hub
 ```
 
-This puts three commands on your PATH:
+No GitHub account is needed: the formula downloads the release by its public URL. This puts
+three commands on your PATH:
 
 - `hubd` runs the hub (`start`, `stop`, `status`);
 - `hubctl` runs setup and maintenance tasks (`hubctl` alone lists them);
@@ -65,8 +66,8 @@ Make the install folder and enter it:
 mkdir -p ~/.local/agent-hub && cd ~/.local/agent-hub
 ```
 
-From the release page, download `agent-hub-V-macos-arm64.tar.gz` and its `.sha256` into that
-folder. Set `V` to the version on the files, without the `v`. Releases before the first
+From the [releases page](https://github.com/oliver-kriska/agent-hub/releases), download
+`agent-hub-V-macos-arm64.tar.gz` and its `.sha256` into that folder (no GitHub account needed). Set `V` to the version on the files, without the `v`. Releases before the first
 agent-hub release carry the project's old name; this README is not for those. Then run:
 
 ```sh

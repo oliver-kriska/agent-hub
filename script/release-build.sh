@@ -22,7 +22,8 @@
 #    `MIX_ENV=prod mix deps.get --only prod` and `MIX_ENV=prod sh rel/package.sh`, their output
 #    in build.log. Mise's versions: MISE_ERLANG_VERSION (default 29.0.5) and
 #    MISE_ELIXIR_VERSION (default 1.20.4-otp-29), as a folder outside a checkout needs them.
-# 4. `rel/make-formula.sh --private ARCHIVE` stages the formula, agent-hub.rb.staged.
+# 4. `rel/make-formula.sh --public ARCHIVE` stages the formula, agent-hub.rb.staged: the public
+#    form, which downloads the asset by its plain URL (no GitHub login for an install).
 # 5. script/release-trial.sh on the archive (with --from OLDER_ARCHIVE: the upgrade from that
 #    release too; with --import-from CHIEF_ARCHIVE: the import of a chief install's data folder
 #    into this release before its first start; one or the other), its output in trial.log.
@@ -162,7 +163,10 @@ finish() {
       echo "    '$out/$name' '$out/$name.sha256'"
       echo "  # then in a checkout at origin/main (cmp differs only if rel/make-formula.sh changed since the tag):"
       echo "  sh rel/make-formula.sh $version && cmp Formula/agent-hub.rb '$out/agent-hub.rb.staged' && sh rel/make-formula.sh --check"
-      echo "  git commit -m \"Formula: install the private $version release\" Formula/agent-hub.rb && git push origin HEAD:main"
+      echo "  git commit -m \"Formula: install the $version release\" Formula/agent-hub.rb && git push origin HEAD:main"
+      echo "  # then, as a stranger would (no GitHub login; brew upgrade in place of install where it is installed):"
+      echo "  curl -fsSIL -o /dev/null https://github.com/$formula_repo/releases/download/$tag/$name && echo the asset is public"
+      echo "  brew tap $formula_repo https://github.com/$formula_repo.git && brew install $formula_repo/agent-hub"
     fi
     printf '%-9s %s\n' exit "$code"
   }
@@ -242,10 +246,10 @@ cp "$archive" "$archive.sha256" "$out/"
 (cd "$out" && shasum -a 256 -c "$name.sha256" >/dev/null 2>&1) || { fail build "the copy in $out does not match its .sha256"; finish 1; }
 ok build "$name in $(($(date +%s) - started)) s"
 
-if (cd "$clone" && sh rel/make-formula.sh --private "$archive") >"$out/agent-hub.rb.staged" 2>"$out/formula.log" && [ -s "$out/agent-hub.rb.staged" ]; then
+if (cd "$clone" && sh rel/make-formula.sh --public "$archive") >"$out/agent-hub.rb.staged" 2>"$out/formula.log" && [ -s "$out/agent-hub.rb.staged" ]; then
   ok formula "staged from the archive (agent-hub.rb.staged)"
 else
-  fail formula "rel/make-formula.sh --private failed: $(tail -n 1 "$out/formula.log")"
+  fail formula "rel/make-formula.sh --public failed: $(tail -n 1 "$out/formula.log")"
 fi
 
 # -- the trial ---------------------------------------------------------------------------------

@@ -18,16 +18,18 @@ If you used chief, this hub's earlier name, start with [Coming from chief](comin
 instead: it installs agent-hub and brings your calls and names over.
 
 **1. Install.** You need an Apple Silicon Mac with macOS 15 or newer. The release brings its
-own Erlang and Elixir. You also need access to the repository, and the GitHub CLI logged in
-(`gh auth login`); without access, `gh` says "release not found". The first line sets `V` to
-the newest release; `gh release list -R oliver-kriska/agent-hub` lists them all. The first
-agent-hub release is the first to carry an `agent-hub-…` archive, so this pattern finds none
-in the older releases, which are chief's.
+own Erlang and Elixir; no GitHub account is needed. With Homebrew instead, follow
+[the hub through Homebrew](hub-brew-install.md) and go on at step 2. The first line sets `V`
+to the newest release that is not a pre-release, and stops when there is none (the
+[releases page](https://github.com/oliver-kriska/agent-hub/releases) lists them all; for a
+pre-release, set `V` by hand, without the `v`).
 
 ```sh
-V=$(gh release list -R oliver-kriska/agent-hub --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName | ltrimstr("v")') &&
+V=$(curl -fsSI -o /dev/null -w '%{redirect_url}' https://github.com/oliver-kriska/agent-hub/releases/latest | sed -n 's#.*/tag/v##p') &&
+  [ -n "$V" ] &&
   mkdir -p ~/.local/agent-hub && cd ~/.local/agent-hub &&
-  gh release download "v$V" -R oliver-kriska/agent-hub --pattern "agent-hub-$V-macos-arm64.tar.gz*" &&
+  curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz" &&
+  curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz.sha256" &&
   shasum -a 256 -c "agent-hub-$V-macos-arm64.tar.gz.sha256" &&
   tar xzf "agent-hub-$V-macos-arm64.tar.gz" &&
   ln -sfn "agent-hub-$V" current && cd current &&
@@ -138,7 +140,7 @@ task, and in the terminals that start `claude` or `codex`. Keep that path short:
 socket path is limited to 104 bytes on macOS.
 
 **From the release archive** (Apple Silicon, macOS 15 or newer; it brings its own Erlang and
-Elixir, nothing else to install). Step 1 above installs the current private release. Each
+Elixir, nothing else to install). Step 1 above installs the newest release. Each
 version unpacks into its own directory, `agent-hub-$V/`. `current` is
 a symlink to the one in use, so every path you store (an MCP configuration, a start line)
 stays the same when you upgrade.
@@ -148,10 +150,9 @@ ledger before changing it (see “Upgrading”). Keep `agent-hub-$V` writable by
 writes its temporary files there.
 
 The archive has no Developer ID signature or Apple notarization. Browsers
-normally mark macOS downloads for quarantine; `gh` and `curl` normally do not. Neither a
-missing warning nor a matching checksum identifies the developer. If Gatekeeper blocks
-the archive, do not run it. If you have repository access, use the source instructions
-below with a revision you trust; otherwise skip this build.
+normally mark macOS downloads for quarantine; `curl` does not. Neither a missing warning nor
+a matching checksum identifies the developer. If Gatekeeper blocks the archive, do not run
+it; use the source instructions below with a revision you trust instead.
 
 **From source.** This needs Erlang/OTP and Elixir 1.20; it is built and tested on OTP 29.
 
@@ -2592,7 +2593,8 @@ Run this from `~/.local/agent-hub`, with `V` set to the new version. Download an
 archive before touching `current` or stopping the running hub:
 
 ```sh
-gh release download "v$V" -R oliver-kriska/agent-hub --pattern "agent-hub-$V-macos-arm64.tar.gz*" --skip-existing &&
+curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz" &&
+  curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz.sha256" &&
   shasum -a 256 -c "agent-hub-$V-macos-arm64.tar.gz.sha256" &&
   tar xzf "agent-hub-$V-macos-arm64.tar.gz"
 ```

@@ -250,13 +250,15 @@ pushes, tags or installs anything. (`script/release-build.sh`)
 3. It clones the tag into `/tmp/release-build-VERSION`, always the same path: the build's
    path stays in the code, so only a build in the same path gives the same archive, byte for
    byte. Then `MIX_ENV=prod mix deps.get --only prod` and `MIX_ENV=prod sh rel/package.sh`.
-4. It stages the Homebrew formula from the archive (`rel/make-formula.sh --private ARCHIVE`;
-   `--public OWNER/REPO ARCHIVE` stages one for a public release, with no login).
+4. It stages the Homebrew formula from the archive (`rel/make-formula.sh --public ARCHIVE`):
+   the formula downloads the release asset by its public URL, so an install needs no GitHub
+   login. `--private ARCHIVE` is the form for a private fork.
 5. It runs `script/release-trial.sh` on the archive: unpacked in a throwaway folder, run under
    `env -i` with a throwaway home and data folder, and refused if its socket would be
    anywhere else. `--from OLDER_ARCHIVE` adds the upgrade from that release.
 
-At the end it prints the steps left for a person: publishing the release, and the formula.
+At the end it prints the steps left for a person: pushing the tag, publishing the release,
+committing the formula, and trying the plain download and `brew install` without a login.
 
 **The upgrade path.**
 

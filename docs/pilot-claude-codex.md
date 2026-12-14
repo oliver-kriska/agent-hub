@@ -77,9 +77,9 @@ A coding agent can run the install, the dry run and the setup for you. These ste
 
 ## Install, start, set up
 
-You need an Apple Silicon Mac with macOS 15 or later, read access to this repository, the
-GitHub CLI signed in (`gh auth login`), Codex 0.171 or later, and Claude Code 2.1.139 or
-later (an older one gets requests only between its turns). The
+You need an Apple Silicon Mac with macOS 15 or later, Codex 0.171 or later, and Claude Code
+2.1.139 or later (an older one gets requests only between its turns). No GitHub account is
+needed. The
 [README](../README.md#install-on-a-mac) has the Homebrew install (three lines) and the
 archive install; [hub-brew-install.md](hub-brew-install.md) has the details. With Homebrew,
 `hubd`, `hubctl` and `hub` are on your PATH, and the commands below are written that way.

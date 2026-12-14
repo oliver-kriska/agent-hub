@@ -22,7 +22,7 @@ defmodule Hub.ReleaseBuildTest do
   @formula ~S"""
   #!/bin/sh
   repo=owner-x/agent-hub
-  [ "$1" = --private ] && [ -f "$2" ] || exit 1
+  [ "$1" = --public ] && [ -f "$2" ] || exit 1
   echo "class AgentHub < Formula # $(basename "$2")"
   """
 
@@ -142,6 +142,14 @@ defmodule Hub.ReleaseBuildTest do
     assert summary =~ ~s(gh release create v0.0.9 --verify-tag --title "agent-hub v0.0.9")
     refute summary =~ "--prerelease"
     assert summary =~ "sh rel/make-formula.sh 0.0.9 && cmp Formula/agent-hub.rb"
+    assert summary =~ ~s(git commit -m "Formula: install the 0.0.9 release")
+    # the public release checked as a stranger would: no GitHub login
+    assert summary =~
+             "curl -fsSIL -o /dev/null https://github.com/owner-x/agent-hub/releases/download/v0.0.9/agent-hub-0.0.9-macos-arm64.tar.gz"
+
+    assert summary =~
+             "brew tap owner-x/agent-hub https://github.com/owner-x/agent-hub.git && brew install owner-x/agent-hub/agent-hub"
+
     assert out =~ "==== RELEASE TRIAL SUMMARY"
     assert summary =~ ~r/^exit +0$/m
   end
