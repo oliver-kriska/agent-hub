@@ -491,10 +491,18 @@ defmodule Hub.AgentsFolderTest do
 
     test "another process's folder, as lsof or /proc gives it" do
       dir = tmp_dir("other-cwd")
-      port = Port.open({:spawn_executable, "/bin/sleep"}, [:binary, {:cd, dir}, args: ["30"]])
+
+      port =
+        Port.open({:spawn_executable, "/bin/sh"}, [
+          :binary,
+          cd: dir,
+          args: ["-c", "echo ready; read -r line"]
+        ])
+
       on_exit(fn -> if Port.info(port), do: Port.close(port) end)
       {:os_pid, pid} = Port.info(port, :os_pid)
 
+      assert_receive {^port, {:data, "ready\n"}}
       assert HubProcs.cwd(pid) == dir
       assert HubProcs.cwd(999_999_999) == nil
     end

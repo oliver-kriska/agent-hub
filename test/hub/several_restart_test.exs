@@ -74,8 +74,11 @@ defmodule Hub.SeveralRestartTest do
     assert %{"type" => "accepted", "ref" => "sr1", "call_ids" => [bid, cid]} = recv(w)
 
     # both take their request; b answers, and the ask holds that answer unconfirmed
-    for sock <- [b, c], do: assert({_, false} = call_tool(sock, "inbox", %{}))
-    assert row(cid).status == "delivered"
+    for {sock, id} <- [{b, bid}, {c, cid}] do
+      assert {_, false} = call_tool(sock, "inbox", %{})
+      eventually(fn -> row(id).status == "delivered" end)
+    end
+
     {_, false} = call_tool(b, "answer", %{"call_id" => bid, "text" => "ans-b"})
     assert %{"type" => "answer", "call_id" => ^bid, "held_answer" => true} = recv(w)
 

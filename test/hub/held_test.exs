@@ -539,8 +539,11 @@ defmodule Hub.HeldTest do
       me = attach_as("x-me")
       # the callee takes pushed requests: a dispatch or a retry would reach it again
       bob = attach_as("x-bob", push: true, push_kinds: @seven)
-      id = delivered(me, bob)
-      assert %{"meta" => %{"kind" => "request"}} = await_event(bob)
+      # An inbox read could take the request before the push, or consume the push itself.
+      {_, false} = call_tool(me, "ask", %{"to" => "x-bob", "request" => "release 1.4"})
+      assert %{"meta" => %{"kind" => "request", "call_id" => cid}} = await_event(bob)
+      id = String.to_integer(cid)
+      eventually(fn -> Hub.repo().get!(Call, id).status == "delivered" end)
       before = Hub.repo().get!(Call, id)
       {_, false} = hold(bob, id)
       quiet(bob)

@@ -15,7 +15,11 @@ end)
 config :hub, Hub.Repo,
   database: Path.join(test_root, "hub.db"),
   pool: Ecto.Adapters.SQL.Sandbox,
-  pool_size: 5
+  # All DataCase tests share one connection per test and run synchronously. The
+  # sandbox owner exits before its proxy finishes ROLLBACK. Reusing that connection
+  # makes the next deferred BEGIN wait: otherwise its first read can turn into a
+  # write while the old writer still holds the lock, bypassing busy_timeout.
+  pool_size: 1
 
 config :hub, Oban, testing: :manual
 
