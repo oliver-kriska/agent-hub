@@ -196,12 +196,14 @@ source: `lsof -t var/hub.sock`).
 `hub setup` runs the install's `hubctl hub.setup` with the same options. `hub setup --help`
 lists them. Add `--dry-run` to any setup or removal command to preview it first.
 Plain setup links the skill and plugin for the clients it finds. The other integrations
-are opt-in. The hub records your choices in `hub-setup.json` and refreshes them at startup.
+are opt-in. The hub records the links and the hook and permission choices in `hub-setup.json`. At
+startup it renews the links and applies the recorded choices; it does not add hooks or MCP
+entries again that you removed.
 
 | Client | What setup writes | How to remove it |
 | --- | --- | --- |
 | Claude Code | Plain setup links `~/.claude/skills/hub`. | `hub setup --remove` removes the skill and Amp plugin links. |
-| Claude Code | `--hooks` adds SessionStart and Stop hooks (`hub wait-hook`) in `~/.claude/settings.json`. With Claude Code 2.1.139 or later, it also adds PostToolUse and PostToolUseFailure hooks (`--no-rearm` leaves them out). It runs `claude mcp add --scope user hub -- <hub> mcp --harness claude` when `claude` is on PATH, or prints the command for you. | `hub setup --remove-hooks` removes the hooks. Remove the MCP server separately with `claude mcp remove --scope user hub`. |
+| Claude Code | `--hooks` adds SessionStart and Stop hooks (`hub wait-hook`) in `~/.claude/settings.json`. With Claude Code 2.1.139 or later, it also adds PostToolUse and PostToolUseFailure hooks (`--no-rearm` leaves them out). It runs `claude mcp add --scope user hub -- <hub> mcp --harness claude` when `claude` is on PATH and no server named `hub` is there yet, or prints the command for you. | `hub setup --remove-hooks` removes the hooks. Remove the MCP server separately with `claude mcp remove --scope user hub`. |
 | Claude Code | `--hooks --allow-tools[=read\|all]` adds one `mcp__hub__<tool>` rule per allowed tool in `permissions.allow`. | `hub setup --hooks --no-allow-tools` or `hub setup --remove-hooks` |
 | Codex | `--codex` adds `[mcp_servers.hub]` in `config.toml` (in `$CODEX_HOME`, else `~/.codex`), plus SessionStart and UserPromptSubmit hooks (`hub codex-hook`) in `hooks.json`. Review and trust them in `/hooks` before use. | `hub setup --remove-codex` |
 | Codex | `--codex --allow-tools` sets `approval_mode = "approve"` in `[mcp_servers.hub.tools.<tool>]` for the allowed tools. | `hub setup --codex --no-allow-tools` or `hub setup --remove-codex` |

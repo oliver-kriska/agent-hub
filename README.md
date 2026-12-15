@@ -15,7 +15,7 @@ reply or keep working and check back later.
 | Client | How a request reaches it after setup |
 | --- | --- |
 | Claude Code | Hooks wake an idle terminal session. Version 2.1.139 and later can also receive requests during a turn. |
-| Codex | `codex --no-daemon` can start a turn on arrival. Plain `codex` reports waiting messages at your next prompt. |
+| Codex | `codex --no-daemon` can start a turn on arrival. With plain `codex`, a hook tells the model at your next message how many items wait. |
 | Amp | The inbox plugin delivers messages to an open thread, even while it works. |
 | Antigravity CLI (`agy`) | A hook signals mail at the next model call or turn end. With `--listen`, the conversation can wait for mail. |
 | Shell | Run `hub inbox` to check for messages or `hub next` to wait for one. |
@@ -44,8 +44,9 @@ maintenance). The release bundles Erlang and Elixir. You don't need a GitHub acc
 
 The compiled `hub` client uses the bundled runtime. The release links OpenSSL and includes
 SQLite in its native library. The build rejects links outside macOS or the release. Amp
-loads the TypeScript plugin itself, without Node or Bun. You supply the agent CLIs. If the
-hub runs Amp or Codex threads itself, it needs `amp` or `codex` on its PATH, plus `node`
+runs the TypeScript plugin in its own runtime; you don't install Node or Bun for it. You
+supply the agent CLIs. If the hub runs Amp or Codex threads itself, it needs `amp` or
+`codex` on its PATH, plus `node`
 for a CLI installed with npm.
 
 With Homebrew, `brew services start agent-hub` starts the hub now and at every login. Use
@@ -77,8 +78,8 @@ hub --as demo-writer ask demo-reviewer "What does DELETE /posts/:id return on su
 hub --as demo-reviewer inbox
 ```
 
-The first inbox is empty. An **offline** notice is expected: no agent is listening, so
-the question waits for the second `inbox`. Find it under `requests` and replace `CALL_ID`
+The first inbox is empty. The `ask` says that demo-reviewer has no connection to the hub
+now. That is expected: no agent is listening, so the question waits for the second `inbox`. Find it under `requests` and replace `CALL_ID`
 below with its `call_id`.
 
 ```sh
@@ -172,7 +173,7 @@ identify the builder. If Gatekeeper blocks it,
 
 ## Where it comes from
 
-We extracted agent-hub from a larger private project after about a month of daily use
+agent-hub was extracted from a larger private project after about a month of daily use
 across several projects on one Mac. Claude Code, Codex, Amp and Antigravity sessions
 exchanged more than 2,000 requests and lines through 39 pre-releases.
 This repository's history starts at the extraction, so the first commit contains the whole tree.

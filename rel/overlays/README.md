@@ -40,7 +40,7 @@ hubd start
 
 In a **second terminal**, run `hubd status` with the same `HUB_HOME` as at start. Continue when it says `hub ready`; this check takes no messages. `hub --version` shows the client and running hub builds if you need to compare them.
 
-Run these lines in order. The first inbox registers the reviewer's name, so there's no background process to start or wait for. An “offline” notice on the ask is expected: the request waits until the reviewer's next inbox.
+Run these lines in order. The first inbox registers the reviewer's name, so there's no background process to start or wait for. The ask says that demo-reviewer has no connection to the hub now. That is expected: the request waits until the reviewer's next inbox.
 
 ```sh
 hub --as demo-reviewer inbox
