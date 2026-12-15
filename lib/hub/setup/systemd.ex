@@ -29,8 +29,9 @@ defmodule Hub.Setup.Systemd do
       CLI.fail!("run this from a Linux release linked as ~/.local/agent-hub/current")
     end
 
-    if System.cmd("/usr/bin/id", ["-u"]) == {"0\n", 0},
-      do: CLI.fail!("set up the user service as your own user, not root")
+    {id, 0} = System.cmd("/usr/bin/id", ["-u"])
+    uid = String.to_integer(String.trim(id))
+    if uid == 0, do: CLI.fail!("set up the user service as your own user, not root")
 
     unless available?(),
       do:
@@ -59,6 +60,8 @@ defmodule Hub.Setup.Systemd do
         command(["daemon-reload"], dry)
 
       {state, false} ->
+        if why = Hub.Socket.writable_parent(Hub.Socket.socket_path(), uid), do: CLI.fail!(why)
+
         if state == :missing do
           if dry do
             CLI.info("would write #{path}:\n#{@unit}")

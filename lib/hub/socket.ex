@@ -41,7 +41,10 @@ defmodule Hub.Socket do
          {:ok, lsock} <- open(path) do
       File.chmod!(path, 0o600)
       {:ok, %File.Stat{inode: inode, uid: uid}} = File.lstat(path)
-      if why = open_dirs(path, uid), do: Logger.warning("hub: " <> why, plain: true)
+
+      if why = writable_parent(path, uid) || open_dirs(path, uid),
+        do: Logger.warning("hub: " <> why, plain: true)
+
       me = self()
       acceptor = spawn_link(fn -> accept_loop(lsock, me) end)
       {:ok, %{lsock: lsock, acceptor: acceptor, inode: inode}}
@@ -125,6 +128,41 @@ defmodule Hub.Socket do
       :ok -> {:cont, :ok}
       error -> {:halt, error}
     end
+  end
+
+  @doc "Startup advice only. The standalone client makes its own trust check on every connection."
+  def writable_parent(path, uid) do
+    dir = Path.dirname(path)
+
+    [dir, Hub.Endpoint.real_path(dir)]
+    |> Enum.uniq()
+    |> Enum.find_value(fn target ->
+      target
+      |> Path.split()
+      |> Enum.scan(&Path.join(&2, &1))
+      |> Enum.find_value(fn parent ->
+        with {:ok, %File.Stat{mode: mode, uid: owner, type: :directory}} <- File.lstat(parent),
+             true <- Bitwise.band(mode, 0o022) != 0,
+             sticky = Bitwise.band(mode, 0o1000) != 0,
+             true <- not sticky or parent == target do
+          fix =
+            if owner == uid and not sticky,
+              do: "run `chmod go-w #{sh_quote(parent)}`, or ",
+              else: ""
+
+          "untrusted socket: #{parent} is writable by group or others; clients will refuse #{path}. " <>
+            "For the person running the hub, to fix: #{fix}use a socket in a directory only you can change (--socket, HUB_SOCKET or HUB_HOME)"
+        else
+          _ -> nil
+        end
+      end)
+    end)
+  end
+
+  defp sh_quote(path) do
+    if path =~ ~r{\A[A-Za-z0-9_./-]+\z},
+      do: path,
+      else: "'" <> String.replace(path, "'", ~S('\'')) <> "'"
   end
 
   @doc """

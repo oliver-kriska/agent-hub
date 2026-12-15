@@ -160,6 +160,12 @@ case "$*" in
 esac
 EOF
     chmod +x systemctl
+    chmod 775 .local
+    if "$hub" setup --systemd >out 2>err; then fail 'enabled service under writable parent'; fi
+    grep -qF "chmod go-w $HOME/.local" err || fail "$(cat err)"
+    [ ! -e actions ] && [ ! -e "$unit" ] || fail 'service changed before refusal'
+    [ "$(stat -c %a .local)" = 775 ] || fail 'setup changed permissions'
+    chmod 755 .local
     "$hub" setup --systemd --dry-run >plan
     [ ! -e actions ] && [ ! -e "$unit" ] && grep -qF 'ExecStart=%h/.local/agent-hub/current/bin/hubd start' plan || fail 'service preview'
     "$hub" setup --systemd >install.log
@@ -227,6 +233,23 @@ if [ "$target" = runtime ]; then
   answer 'guide install with umask 002'
   stop
   umask 022
+
+  chmod 775 .local/share
+  "$hubd" start >start.log 2>&1 &
+  wrapper=$!
+  deadline=$(($(date +%s) + 60))
+  until [ -S "$data/hub.sock" ] && grep -qF "chmod go-w $HOME/.local/share" start.log; do
+    kill -0 "$wrapper" 2>/dev/null || fail 'hub refused to start'
+    [ "$(date +%s)" -lt "$deadline" ] || fail 'missing startup warning'
+    sleep 1
+  done
+  [ "$(grep -cF 'untrusted socket:' start.log)" = 1 ] || fail 'expected one warning'
+  [ "$(stat -c %a .local/share)" = 775 ] || fail 'startup changed permissions'
+  if "$hub" --as t-b inbox >out 2>err; then fail 'client accepted writable parent'; fi
+  grep -qF "chmod go-w $HOME/.local/share" err || fail "$(cat err)"
+  chmod 755 .local/share
+  ready
+  stop
 
   export XDG_DATA_HOME="$HOME/xdg"
   data=$XDG_DATA_HOME/agent-hub

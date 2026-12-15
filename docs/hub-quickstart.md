@@ -150,9 +150,11 @@ curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agen
   ln -sfnT "agent-hub-$V" "$base/current"
 ```
 
-The `chmod` matters on Ubuntu, where new folders are group-writable by default. The client
-refuses a hub whose socket sits below such a folder, and names the folder. If you set
-`XDG_DATA_HOME` or `HUB_HOME`, the same goes for the folders above that one.
+On Ubuntu, `umask 002` creates group-writable folders. Clients refuse a socket under
+one, even if the socket itself is private. `hubd start` warns and keeps running;
+`hub setup --systemd` stops before enabling the service. Neither changes existing
+permissions. If the folder is yours and isn't shared, run the `chmod go-w` command
+in the message. Otherwise choose a private location for `HUB_HOME`.
 
 After `OK` and a successful unpack, put `current/bin` on your PATH in each terminal.
 To start now and at login, use the systemd user service:

@@ -181,13 +181,13 @@ defmodule Hub.SocketTest do
     assert why =~ ":enotdir"
   end
 
-  test "a hub whose directory others can write starts, and says so in one warning line" do
+  test "a hub under a writable folder starts and names the fix in one warning line" do
     path = Hub.Socket.socket_path()
-    dir = Path.join(Path.dirname(path), "open")
-    other = Path.join(dir, "h.sock")
+    dir = Path.join(Path.dirname(path), "it's open")
+    other = Path.join(dir, "private/h.sock")
     on_exit(fn -> File.rm_rf(dir) end)
     File.mkdir_p!(dir)
-    File.chmod!(dir, 0o777)
+    File.chmod!(dir, 0o775)
     on_exit(fn -> Application.put_env(:hub, :hub_socket, path) end)
     Application.put_env(:hub, :hub_socket, other)
 
@@ -200,11 +200,29 @@ defmodule Hub.SocketTest do
     assert [line] =
              log
              |> String.split("\n", trim: true)
-             |> Enum.filter(&(&1 =~ "directories others can change"))
+             |> Enum.filter(&(&1 =~ "untrusted socket"))
 
-    assert line =~ "directories others can change: #{dir} (777)"
-    # not changed by the hub: it did not create it
-    assert mode(dir) == 0o777
+    assert line =~ "untrusted socket: #{dir} is writable by group or others"
+    assert line =~ "run `chmod go-w '#{Path.dirname(path)}/it'\\''s open'`"
+    assert mode(dir) == 0o775
+    assert mode(Path.dirname(other)) == 0o700
+  end
+
+  test "startup checks a linked parent even before setup creates the socket folder" do
+    base = Path.join(Path.dirname(Hub.Socket.socket_path()), "linked")
+    dir = Path.join(base, "open")
+    link = Path.join(base, "link")
+    on_exit(fn -> File.rm_rf(base) end)
+    File.mkdir_p!(Path.join(dir, "private"))
+    File.ln_s!("open/private", link)
+    path = Path.join(link, "missing/h.sock")
+    uid = File.stat!(dir).uid
+
+    File.chmod!(dir, 0o775)
+    assert Hub.Socket.writable_parent(path, uid) =~ "chmod go-w"
+    refute Hub.Socket.writable_parent(path, uid + 1) =~ "chmod"
+    File.chmod!(dir, 0o1777)
+    assert Hub.Socket.writable_parent(path, uid) == nil
   end
 
   test "open_dirs names a directory writable by group or others, or owned by someone else" do
