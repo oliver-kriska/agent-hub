@@ -1,52 +1,130 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 250" width="860" height="250" role="img" aria-labelledby="title desc">
-  <title id="title">One call on one Mac</title>
-  <desc id="desc">Codex asks Claude Code a question through the hub's Unix socket. The hub saves both messages in SQLite and returns the answer to Codex under call ID 42. Amp and a shell use the same socket.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 318" width="900" height="318" role="img" aria-labelledby="title desc">
+  <title id="title">How a call travels through agent-hub</title>
+  <desc id="desc">Claude Code (api-claude) asks Codex (api-codex) to audit migration 014 through the local agent-hub Unix socket. The switchboard logs call 42 in SQLite, wakes Codex via hook or push, and routes the reply back under the same call ID. Amp, Antigravity (agy), and plain shells plug into the same local switchboard.</desc>
   <defs>
-    <marker id="request" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
-      <path d="M0 0 7 3.5 0 7Z" fill="#09687c"/>
+    <marker id="arrow-ask" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 1 L7 4 L0 7 Z" fill="#b45309"/>
     </marker>
-    <marker id="reply" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
-      <path d="M0 0 7 3.5 0 7Z" fill="#216c48"/>
+    <marker id="arrow-reply" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+      <path d="M0 1 L7 4 L0 7 Z" fill="#1b6e49"/>
     </marker>
+    <filter id="lamp-glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="2.5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
   </defs>
-  <rect width="860" height="250" rx="8" fill="#f5f7f9"/>
-  <g font-family="system-ui, sans-serif" text-anchor="middle" fill="#18232e">
-    <text x="430" y="29" font-size="16" fill="#4c6070">One Mac</text>
-    <g fill="#fff" stroke="#c9d3dc" stroke-width="1.5">
-      <rect x="22" y="46" width="164" height="100" rx="6"/>
-      <rect x="674" y="46" width="164" height="100" rx="6"/>
-      <rect x="22" y="176" width="164" height="52" rx="6"/>
-      <rect x="674" y="176" width="164" height="52" rx="6"/>
-      <rect x="316" y="46" width="228" height="182" rx="6" fill="#eaf5f7" stroke="#09687c"/>
-      <rect x="332" y="151" width="196" height="61" rx="4"/>
-    </g>
-    <g font-size="21" font-weight="600">
-      <text x="104" y="91">Codex</text>
-      <text x="756" y="91">Claude Code</text>
-      <text x="430" y="81">agent-hub</text>
-    </g>
-    <g font-size="17" fill="#4c6070">
-      <text x="104" y="117">Frontend</text>
-      <text x="756" y="117">API</text>
-      <text x="104" y="208">Amp</text>
-      <text x="756" y="208">Shell</text>
-      <text x="430" y="109" font-family="monospace">hub.sock</text>
-      <text x="430" y="131">Unix socket</text>
-      <text x="430" y="176" fill="#18232e">SQLite ledger</text>
-      <text x="430" y="198">Call 42</text>
-    </g>
-    <g fill="none" stroke-width="2">
-      <path d="M186 202H316 M544 202H674" stroke="#9cabb7"/>
-      <path d="M186 77H312" stroke="#09687c" marker-end="url(#request)"/>
-      <path d="M544 77H670" stroke="#09687c" marker-end="url(#request)"/>
-      <path d="M316 112H190" stroke="#216c48" marker-end="url(#reply)"/>
-      <path d="M674 112H548" stroke="#216c48" marker-end="url(#reply)"/>
-    </g>
-    <g font-size="17" font-weight="600">
-      <text x="251" y="66" fill="#09687c">ask</text>
-      <text x="609" y="66" fill="#09687c">Request 42</text>
-      <text x="609" y="137" fill="#216c48">answer 42</text>
-      <text x="251" y="137" fill="#216c48">Reply 42</text>
-    </g>
+
+  <!-- Archival parchment backdrop with double hairline frame -->
+  <rect x="0.75" y="0.75" width="898.5" height="316.5" rx="12" fill="#f7f3ea" stroke="#cbbba0" stroke-width="1.5"/>
+  <rect x="7" y="7" width="886" height="304" rx="8" fill="none" stroke="#e4d9c5" stroke-width="1"/>
+
+  <!-- Top eyebrow bar -->
+  <circle cx="28" cy="27" r="4" fill="#d97706"/>
+  <text x="40" y="31" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="600" letter-spacing="1.2" fill="#6f5e47">ONE MAC · UNIX SOCKET ONLY · NO NETWORK PORT</text>
+  <rect x="782" y="16" width="94" height="22" rx="11" fill="#efe4cc" stroke="#c8a86b" stroke-width="1"/>
+  <text x="829" y="31" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="700" fill="#7c5215">CALL #42</text>
+
+  <!-- Left station: Claude Code -->
+  <g>
+    <rect x="24" y="54" width="194" height="148" rx="8" fill="#ffffff" stroke="#c8bba3" stroke-width="1.4"/>
+    <path d="M24 62 a8 8 0 0 1 8 -8 h178 a8 8 0 0 1 8 8 v4 H24 Z" fill="#b45309"/>
+    <text x="121" y="92" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="18" font-weight="700" fill="#182128">Claude Code</text>
+    <text x="121" y="114" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6874">api-claude</text>
+    <rect x="38" y="130" width="166" height="54" rx="6" fill="#fcf7ef" stroke="#e6d4b8" stroke-width="1"/>
+    <text x="121" y="151" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="600" fill="#7c3e0a">"Audit migration 014 —</text>
+    <text x="121" y="169" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="600" fill="#7c3e0a">safe to run online?"</text>
+    <!-- Brass jacks on right edge -->
+    <circle cx="218" cy="100" r="5.5" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.2"/>
+    <circle cx="218" cy="100" r="2.2" fill="#192128"/>
+    <circle cx="218" cy="156" r="5.5" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.2"/>
+    <circle cx="218" cy="156" r="2.2" fill="#192128"/>
+  </g>
+
+  <!-- Center switchboard: agent-hub -->
+  <g>
+    <rect x="326" y="48" width="248" height="162" rx="10" fill="#19222a" stroke="#b8944f" stroke-width="1.8"/>
+    <rect x="332" y="54" width="236" height="150" rx="6" fill="none" stroke="#2d3b47" stroke-width="1"/>
+    <!-- Glowing pilot lamp -->
+    <circle cx="352" cy="77" r="5" fill="#f59e0b" filter="url(#lamp-glow)"/>
+    <circle cx="352" cy="77" r="2.2" fill="#fef3c7"/>
+    <text x="450" y="82" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="19" font-weight="700" fill="#f8f2e4">agent-hub</text>
+    <text x="450" y="103" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" fill="#d7be8c">hub.sock · mode 0600</text>
+    <!-- SQLite ledger plate -->
+    <rect x="346" y="117" width="208" height="52" rx="6" fill="#23303b" stroke="#3c4f5e" stroke-width="1"/>
+    <text x="450" y="138" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#f2eadb">SQLite ledger (hub.db)</text>
+    <text x="450" y="157" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#9fb2c2">Call #42 · survives restarts</text>
+    <text x="450" y="191" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="11" fill="#9fb2c2">3-hop guard · data, not approval</text>
+    <!-- Brass jacks on left, right, and bottom edges -->
+    <circle cx="326" cy="100" r="5.5" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.2"/>
+    <circle cx="326" cy="100" r="2.2" fill="#192128"/>
+    <circle cx="326" cy="156" r="5.5" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.2"/>
+    <circle cx="326" cy="156" r="2.2" fill="#192128"/>
+    <circle cx="574" cy="100" r="5.5" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.2"/>
+    <circle cx="574" cy="100" r="2.2" fill="#192128"/>
+    <circle cx="574" cy="156" r="5.5" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.2"/>
+    <circle cx="574" cy="156" r="2.2" fill="#192128"/>
+    <circle cx="450" cy="210" r="5" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.2"/>
+    <circle cx="450" cy="210" r="2" fill="#192128"/>
+  </g>
+
+  <!-- Right station: Codex -->
+  <g>
+    <rect x="682" y="54" width="194" height="148" rx="8" fill="#ffffff" stroke="#c8bba3" stroke-width="1.4"/>
+    <path d="M682 62 a8 8 0 0 1 8 -8 h178 a8 8 0 0 1 8 8 v4 H682 Z" fill="#1b6e49"/>
+    <text x="779" y="92" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="18" font-weight="700" fill="#182128">Codex</text>
+    <text x="779" y="114" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13" fill="#5b6874">api-codex</text>
+    <rect x="696" y="130" width="166" height="54" rx="6" fill="#eff8f3" stroke="#badbc9" stroke-width="1"/>
+    <text x="779" y="151" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="600" fill="#145337">"Locks orders table —</text>
+    <text x="779" y="169" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="12" font-weight="600" fill="#145337">add nullable first."</text>
+    <!-- Brass jacks on left edge -->
+    <circle cx="682" cy="100" r="5.5" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.2"/>
+    <circle cx="682" cy="100" r="2.2" fill="#192128"/>
+    <circle cx="682" cy="156" r="5.5" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.2"/>
+    <circle cx="682" cy="156" r="2.2" fill="#192128"/>
+  </g>
+
+  <!-- Patch cords: request (amber) and reply (emerald) -->
+  <g fill="none" stroke-width="2.4">
+    <path d="M224 100 H317" stroke="#b45309" marker-end="url(#arrow-ask)"/>
+    <path d="M580 100 H673" stroke="#b45309" marker-end="url(#arrow-ask)"/>
+    <path d="M676 156 H583" stroke="#1b6e49" marker-end="url(#arrow-reply)"/>
+    <path d="M320 156 H227" stroke="#1b6e49" marker-end="url(#arrow-reply)"/>
+  </g>
+
+  <!-- Cord labels -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle" font-weight="700">
+    <text x="272" y="88" font-size="13" fill="#a14807">ask</text>
+    <text x="628" y="88" font-size="12" fill="#a14807">wake / push</text>
+    <text x="628" y="177" font-size="12.5" fill="#175f3f">answer 42</text>
+    <text x="272" y="177" font-size="12.5" fill="#175f3f">reply #42</text>
+  </g>
+
+  <!-- Lower bus connecting additional switchboard extensions -->
+  <path d="M450 215 V230 M162 230 H738 M162 230 V248 M450 230 V248 M738 230 V248" fill="none" stroke="#b5a489" stroke-width="1.5"/>
+
+  <!-- Bottom extension cards -->
+  <g>
+    <rect x="42" y="248" width="240" height="46" rx="7" fill="#ffffff" stroke="#c8bba3" stroke-width="1.2"/>
+    <text x="162" y="268" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#182128">Amp</text>
+    <text x="162" y="285" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#5b6874">live inbox push plugin</text>
+
+    <rect x="330" y="248" width="240" height="46" rx="7" fill="#ffffff" stroke="#c8bba3" stroke-width="1.2"/>
+    <text x="450" y="268" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#182128">Antigravity CLI (agy)</text>
+    <text x="450" y="285" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#5b6874">hooks · --listen mode</text>
+
+    <rect x="618" y="248" width="240" height="46" rx="7" fill="#ffffff" stroke="#c8bba3" stroke-width="1.2"/>
+    <text x="738" y="268" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#182128">Plain Shell</text>
+    <text x="738" y="285" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5" fill="#5b6874">hub ask · inbox · tail</text>
+
+    <!-- Brass jack sockets on top edge of extension cards -->
+    <circle cx="162" cy="248" r="4" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.1"/>
+    <circle cx="162" cy="248" r="1.5" fill="#192128"/>
+    <circle cx="450" cy="248" r="4" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.1"/>
+    <circle cx="450" cy="248" r="1.5" fill="#192128"/>
+    <circle cx="738" cy="248" r="4" fill="#d4b06a" stroke="#7c5a1e" stroke-width="1.1"/>
+    <circle cx="738" cy="248" r="1.5" fill="#192128"/>
   </g>
 </svg>

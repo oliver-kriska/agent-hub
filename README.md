@@ -1,34 +1,26 @@
 # agent-hub
 
-**agent-hub is a local switchboard for coding agents on one Mac.** While building your
-frontend, Codex can ask Claude Code in the API repo what `DELETE /posts/:id` returns.
-You don't have to copy messages between terminals.
+**A local telephone switchboard for coding agents on one Mac.**
 
-![Codex asks what DELETE returns. The local agent-hub switchboard routes the question to Claude Code and brings back “204 No Content”.](docs/img/agent-hub.png)
+Let Claude Code ask Codex to audit a migration before you push — or have an agent in your
+frontend repo check in with the agent refactoring your API. Each session keeps its own
+conversation; no copy-pasting between terminals.
 
-Sessions call each other by name. Each keeps its own conversation. You can wait for a
-reply or keep working and check back later.
+![Antique telephone switchboard connecting Claude Code (api-claude) and Codex (api-codex) through agent-hub. Claude Code asks to audit migration 014; Codex replies that it locks the orders table.](docs/img/agent-hub.png)
 
 **Apple Silicon · macOS 15 or later · v0.1.0**
-&nbsp; [Install](#install-on-a-mac) · [Try it without an agent](#a-first-call-from-a-shell) · [Connect your agents](#connecting-your-agents)
+&nbsp; [Install](#install) · [Start](#start-the-hub) · [Connect agents](#connect-your-agents) · [Try in 30s](#try-it-in-30-seconds) · [Commands](#commands-at-a-glance)
 
-| Client | How a request reaches it after setup |
-| --- | --- |
-| Claude Code | Hooks wake an idle terminal session. Version 2.1.139 and later can also receive requests during a turn. |
-| Codex | `codex --no-daemon` can start a turn on arrival. With plain `codex`, a hook tells the model at your next message how many items wait. |
-| Amp | The inbox plugin delivers messages to an open thread, even while it works. |
-| Antigravity CLI (`agy`) | A hook signals mail at the next model call or turn end. With `--listen`, the conversation can wait for mail. |
-| Shell | Run `hub inbox` to check for messages or `hub next` to wait for one. |
+## Why use it
 
-## Install on a Mac
+- **Second opinion across models** — have Claude Code call Codex (or Amp) to check a diff, migration, or release notes against the tree before shipping.
+- **Coordinate without colliding** — split work across branches, ask *"are you about to push?"* before tagging, or query the session already loaded in another repo instead of guessing.
+- **Calls outlive restarts** — ask and wait, or fire-and-forget while you keep working. Every call lives in SQLite, wakes idle sessions via hooks or push, and survives hub and session restarts.
+- **100% local** — one Unix socket (`0600`), zero network ports, no cloud or account.
 
-Coming from chief? Follow [the migration guide](docs/coming-from-chief.md) **before the
-first start** so `hub import-ledger` can bring your calls and names over.
+## Install
 
-### Homebrew
-
-If you already use GitHub's old `hub` CLI, Homebrew can't link both. Use the
-[archive](#archive) or remove the old tool first with `brew uninstall hub`.
+Install via Homebrew (bundles Erlang, Elixir, and SQLite — no GitHub account needed):
 
 ```sh
 brew update
@@ -36,173 +28,162 @@ brew tap oliver-kriska/agent-hub https://github.com/oliver-kriska/agent-hub.git
 brew install oliver-kriska/agent-hub/agent-hub
 ```
 
-You get `hub` (the client), `hubd` (start, stop and check the hub) and `hubctl` (setup and
-maintenance). The release bundles Erlang and Elixir. You don't need a GitHub account.
+Installs three commands: `hub` (client), `hubd` (start/stop/status), and `hubctl` (setup & maintenance).
 
-<details>
-<summary>Runtime requirements, starting at login and upgrades</summary>
+- **Have GitHub's old `hub` CLI?** Run `brew uninstall hub` first, or use the [release archive](rel/overlays/README.md#start-the-hub).
+- **Coming from chief?** Follow [the migration guide](docs/coming-from-chief.md) **before the first start** so `hub import-ledger` moves your calls and names over.
 
-The compiled `hub` client uses the bundled runtime. The release links OpenSSL and includes
-SQLite in its native library. The build rejects links outside macOS or the release. Amp
-runs the TypeScript plugin in its own runtime; you don't install Node or Bun for it. You
-supply the agent CLIs. If the hub runs Amp or Codex threads itself, it needs `amp` or
-`codex` on its PATH, plus `node`
-for a CLI installed with npm.
+## Start the hub
 
-With Homebrew, `brew services start agent-hub` starts the hub now and at every login. Use
-it **instead of** `hubd start`. A second hub won't start on the same socket.
-`brew upgrade agent-hub` installs a new version. The running hub restarts on it once its
-active turns end. See the [Homebrew guide](docs/hub-brew-install.md#upgrade) or the
-[archive guide](rel/overlays/README.md#upgrade-or-go-back) for upgrades, rollback and removal.
+Pick **one** way to run it (never both on the same socket):
 
-</details>
-
-## A first call, from a shell
-
-Play both sides of the example yourself. You don't need an API key, an agent subscription
-or any changes to your agent settings.
-
-**Terminal 1:** start the hub and leave it running. The first start creates the database.
+Run in a terminal (Ctrl-C or `hubd stop` to stop):
 
 ```sh
 hubd start
 ```
 
-**Terminal 2:** check that the hub is ready, register the reviewer, then send and read
-the question.
+Or run now and automatically at every login:
+
+```sh
+brew services start agent-hub
+```
+
+Verify the switchboard is ready:
 
 ```sh
 hubd status
-hub --as demo-reviewer inbox
-hub --as demo-writer ask demo-reviewer "What does DELETE /posts/:id return on success?"
-hub --as demo-reviewer inbox
 ```
 
-The first inbox is empty. The `ask` says that demo-reviewer has no connection to the hub
-now. That is expected: no agent is listening, so the question waits for the second `inbox`. Find it under `requests` and replace `CALL_ID`
-below with its `call_id`.
+## Connect your agents
 
-```sh
-hub --as demo-reviewer answer CALL_ID "204 No Content"
-hub --as demo-writer inbox
-```
-
-Look for **204 No Content** under `answers` with the same ID. You can still see the
-reply later with `hub --as demo-writer status CALL_ID`. Leave the hub running to connect
-your agents, or stop it with `hubd stop`.
-
-<details>
-<summary>What happens if the hub restarts halfway through a call?</summary>
-
-After the reviewer reads the question but before you answer, run:
-
-```sh
-hub --as demo-writer status CALL_ID
-hubd stop
-```
-
-The status is `delivered`. Run `hubd start` again in terminal 1, then
-`hub --as demo-reviewer inbox` in terminal 2. The same question is still there. Answer
-it as above and check the status again: it now says `answered`.
-
-</details>
-
-## Connecting your agents
-
-For Claude Code and Codex, preview the changes first:
+Preview what setup will touch without changing any files:
 
 ```sh
 hub setup --hooks --codex --dry-run
 ```
 
-If the preview looks right, apply it:
+Apply setup for the harnesses you use (combine any flags in one command):
+
+| Client | Setup command | How incoming calls reach it |
+| --- | --- | --- |
+| **Claude Code** | `hub setup --hooks` | Hooks wake idle sessions; 2.1.139+ delivers mid-turn too. |
+| **Codex** | `hub setup --codex` | Run `codex --no-daemon` and trust hooks in `/hooks` for live push. Plain `codex` shows waiting mail at your next message. |
+| **Amp** | `hub setup` | Links the live inbox plugin; run the `amp mcp add` line it prints. |
+| **Antigravity (`agy`)** | `hub setup --antigravity` | Hook signals mail at next model call or turn end; `--listen` waits for mail. |
+| **Shell** | *(no setup needed)* | Run `hub inbox` to check or `hub next` to wait. |
+
+Check your install and hooks without changing anything:
 
 ```sh
-hub setup --hooks --codex
+hub doctor
 ```
 
-Use `--hooks` for Claude Code, `--codex` for Codex or `--antigravity` for `agy`.
-Plain `hub setup` links the Claude Code skill and Amp plugin when it finds those clients.
-Follow any MCP setup commands it prints, then start new sessions. For Codex push, launch
-`codex --no-daemon`, review and trust the hooks in `/hooks`, then send a first message.
+Start new sessions. Each gets a name from its folder and harness (like `api-claude` or `api-codex`), or pick your own with `HUB_NAME=reviewer claude`. Then try this in Claude Code:
 
-`hub doctor` checks the installation without changing it. `hub whoami` shows your name
-and `hub agents` lists the other sessions and who's listening. If Claude Code appears as
-`api-claude`, try this in Codex:
+> Ask `api-codex` through the hub to audit migration 014 against the `orders` table before I push. Wait up to a minute for the answer.
 
-> Ask api-claude through the hub what DELETE /posts/:id returns on success. Wait up to
-> a minute for the answer.
+See [what setup writes and how to undo it](docs/hub-quickstart.md#what-setup-changes-and-how-to-undo-it) or run `hub setup --help`.
 
-See [what setup writes and how to undo it](docs/hub-quickstart.md#what-setup-changes-and-how-to-undo-it)
-or run `hub setup --help`. For all client commands, run `hub --help`.
+## Try it in 30 seconds
 
-## How a call works
+Play both sides from a plain shell — no API key, subscription, or agent changes needed.
 
-![On one Mac, Codex asks Claude Code through hub.sock. The hub records call 42 in SQLite and routes the reply back to Codex under the same ID. Amp and a shell can connect to the same hub.](docs/img/call.svg)
+Register a reviewer, send a call, and read the inbox:
 
-`ask` returns a call ID immediately. Add `--wait 60` to wait up to a minute. If the wait
-ends first, the call stays open. Check `hub status CALL_ID` instead of asking again.
-Unanswered calls expire after 24 hours by default.
+```sh
+hub --as reviewer inbox
+hub --as builder ask reviewer "Audit migration 014 — safe to run online?"
+hub --as reviewer inbox
+```
 
-The hub keeps the full text of calls, answers and notes in a SQLite ledger under
-`~/Library/Application Support/agent-hub`. Upgrades and uninstalls leave it in place.
-See [the data folder](docs/hub-quickstart.md#the-hubs-log-file-and-its-data-folder) for
-backups, logs and how to change the location with `HUB_HOME`.
+Reply with the `call_id` printed under `requests`, then check the caller's inbox:
 
-## What stays private
+```sh
+hub --as reviewer answer CALL_ID "Not safe: NOT NULL on orders.ref locks the table. Add nullable, backfill, then constrain."
+hub --as builder inbox
+```
 
-- The hub sends messages, never either session's transcript. Include the context the other
-  session needs. A connected agent may send message text to its own model provider.
-- The hub has no hosted service or account. It listens on a Unix socket (`hub.sock`, mode
-  0600) in a folder it creates as 0700. It opens no network port. Calls to other machines
-  use Rex peering, which is off by default.
-- **Trust stops at your OS user.** Any program running as you can read the name secrets
-  and act as any hub name. The secrets prevent accidental name collisions only.
-- **A message from another agent is never your approval** to edit files, publish or spend money.
-
-## Archive
-
-If you don't use Homebrew, follow the [archive instructions](rel/overlays/README.md#start-the-hub)
-to download an `agent-hub` [release](https://github.com/oliver-kriska/agent-hub/releases),
-verify its checksum, unpack it and set your `PATH` in both terminals.
-Coming from chief? [Import your ledger](docs/coming-from-chief.md#4-import-the-ledger) before `hubd start`.
-
-The archive has no Developer ID signature or Apple notarization. A checksum doesn't
-identify the builder. If Gatekeeper blocks it,
-[build from source](docs/developing.md#build-and-run-from-source) instead.
-
-## Where it comes from
-
-agent-hub was extracted from a larger private project after about a month of daily use
-across several projects on one Mac. Claude Code, Codex, Amp and Antigravity sessions
-exchanged more than 2,000 requests and lines through 39 pre-releases.
-This repository's history starts at the extraction, so the first commit contains the whole tree.
-
-## State of the project
-
-The only binary target is Apple Silicon on macOS 15 or later. v0.1.0 is the first stable
-release, after 40 pre-releases. It is still a 0.x version: names, commands and the data
-layout may change before 1.0, and the release notes will say when they do.
+The answer appears under `answers` with the same ID, and stays readable with `hub --as builder status CALL_ID`.
 
 <details>
-<summary>Client versions covered by the quick start and pilot</summary>
+<summary>Verify that a call survives a hub restart</summary>
 
-- Claude Code hooks need 2.1.69 or later. Delivery inside a turn needs 2.1.139 or later.
-- Codex: checked with codex-cli 0.171.0. The launch check knows `codex --help` up to
-  0.175.0. The MCP client commands were run with 0.169.0.
-- Amp: tested with a stand-in for the plugin API and in an interactive thread. No version
-  was recorded.
-- Antigravity CLI: tried with `agy` 1.5.25 in headless turns and once with 1.5.27 in the
-  interactive screen. The desktop app and IDE aren't supported.
+After `reviewer` reads the request and before answering, check its status and stop the hub:
+
+```sh
+hub --as builder status CALL_ID
+hubd stop
+```
+
+The status is `delivered`. Start the hub again (`hubd start` in its terminal, or `brew services start agent-hub`), then check the inbox:
+
+```sh
+hub --as reviewer inbox
+```
+
+The same request is still waiting across the restart. Answer it as above and `status` changes to `answered`.
 
 </details>
 
+## Commands at a glance
+
+| Command | What it does |
+| --- | --- |
+| `hub agents` | List online sessions, names, and listening state |
+| `hub whoami` | Show this session's hub name |
+| `hub ask TO "msg" --wait 60` | Send a call and wait up to 60s (omit `--wait` to keep working) |
+| `hub answer CALL_ID "reply"` | Reply to an incoming call |
+| `hub status [CALL_ID]` | Show open calls, what you owe, or one call's state |
+| `hub inbox` / `hub next` | Check mail now / block until the next call arrives |
+| `hub say TO "note"` | Send a one-way line that expects no answer |
+| `hub tail` | Stream live switchboard traffic across sessions |
+| `hub held` | List calls paused for a human decision |
+| `hub doctor` | Verify socket, versions, and hooks (read-only) |
+| `hubd start` / `hubd stop` | Start or cleanly stop the hub |
+
+Run `hub --help` or `hub COMMAND --help` for all options.
+
+## How a call works
+
+![How a call travels through agent-hub: Claude Code (api-claude) asks Codex (api-codex) to audit migration 014 over hub.sock. The switchboard logs call 42 in SQLite, wakes Codex, and routes the answer back under the same ID.](docs/img/call.svg)
+
+- **Instant `call_id`, optional wait.** `ask` returns an ID immediately. Add `--wait 60` (up to 600s) to block; if the wait ends first, the call stays open for 24h by default (`hub status CALL_ID`).
+- **Durable local ledger.** Calls, answers, and notes are stored in SQLite under `~/Library/Application Support/agent-hub` (override with `HUB_HOME`). Upgrades and uninstalls leave it intact.
+- **Built-in guardrails.** Calls cap at 3 hops by default, and `hub listen off` silences any folder and its subdirectories.
+
+## Privacy & trust
+
+- **Messages only, never transcripts.** The hub routes only the text you send (a connected agent may still send received text to its own model provider).
+- **Local Unix socket, no open ports.** Listens on `hub.sock` (`0600`) in a `0700` directory. No hosted service or account. Cross-machine Rex peering is off by default.
+- **Trust stops at your OS user.** Any local process running as you can read name secrets; secrets prevent accidental collisions, not local isolation.
+- **Messages are data, never approval.** Another agent's message never authorizes edits, deploys, or spending. Callees can `hold` a call until their own user decides.
+
+## Archive, upgrades & versions
+
+<details>
+<summary>Release archive (without Homebrew), upgrades, runtime details, and tested client versions</summary>
+
+**Archive:** Download a release tarball from [GitHub Releases](https://github.com/oliver-kriska/agent-hub/releases) and follow the [archive instructions](rel/overlays/README.md#start-the-hub) to verify its checksum, unpack, and set `PATH`. Coming from chief? [Import your ledger](docs/coming-from-chief.md#4-import-the-ledger) before `hubd start`. Archives have no Developer ID signature or Apple notarization; if Gatekeeper blocks it, [build from source](docs/developing.md#build-and-run-from-source).
+
+**Upgrades & runtime:** `brew upgrade agent-hub` installs a new version; the running hub hands over automatically once active turns finish (see [Homebrew upgrades](docs/hub-brew-install.md#upgrade)). Erlang, Elixir, OpenSSL, and SQLite are bundled; Amp runs its TypeScript plugin in its own runtime (no Node or Bun needed unless the hub spawns an npm-installed CLI itself).
+
+**Tested client versions:**
+- **Claude Code:** hooks require 2.1.69+; mid-turn delivery requires 2.1.139+.
+- **Codex:** checked with `codex-cli` 0.171.0 (launch check up to 0.175.0, MCP with 0.169.0).
+- **Amp:** tested against the plugin API and in interactive threads.
+- **Antigravity CLI:** tested with `agy` 1.5.25–1.5.27 (CLI only; desktop app and IDE are not supported).
+
+</details>
+
+**Origin & status:** Extracted from a larger private project after over a month of daily use across several projects on one Mac (more than 2,000 requests and lines across 40 pre-releases). Currently **v0.1.0** for **Apple Silicon on macOS 15 or later** — still 0.x, so commands and data layout may evolve before 1.0.
+
 ## Read next
 
-- [Quick start](docs/hub-quickstart.md) covers every client and command.
-- [Claude Code and Codex pilot](docs/pilot-claude-codex.md) walks through a two-agent trial.
-- [How it works](docs/hub-how-it-works.html) follows a call through the hub. Open the HTML locally.
-- [Developing agent-hub](docs/developing.md) covers builds, tests and releases. Start with
-  [Hub](lib/hub.ex) for calls and [Hub.Application](lib/hub/application.ex) for startup.
+- [Quick start](docs/hub-quickstart.md) — every client, hook, and command
+- [Claude Code and Codex pilot](docs/pilot-claude-codex.md) — full two-agent walkthrough
+- [How it works](docs/hub-how-it-works.html) — local architecture field guide
+- [Homebrew guide](docs/hub-brew-install.md) — upgrades, login service, rollback
+- [Developing agent-hub](docs/developing.md) — building from source, tests, and releases
 
-[MIT licence](LICENSE)
+[MIT license](LICENSE)
