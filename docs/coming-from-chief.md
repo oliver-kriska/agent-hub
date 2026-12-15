@@ -10,9 +10,6 @@ import the old ledger from the old data folder into the new one, start the new h
 restart your sessions. Your calls, hub names, held items, listen-off folders and setup
 choices come with you.
 
-Steps marked **(after the rename)** need an agent-hub release, so they cannot run before one
-is published. The others run today.
-
 The shell blocks have no `#` comments: zsh does not treat a pasted `#` as a comment.
 
 ## Before you start
@@ -20,8 +17,7 @@ The shell blocks have no `#` comments: zsh does not treat a pasted `#` as a comm
 - If you set `CHIEF_HOME`, give that folder to the import as `--from`. From now on, set
   `HUB_HOME` instead. Update your shell profile too.
 - If you put a PATH in `~/.homebrew/services/chief.env`, put the same line in the file named
-  after the new formula, `~/.homebrew/services/agent-hub.env`, before step 5 (after the
-  rename).
+  after the new formula, `~/.homebrew/services/agent-hub.env`, before step 5.
 - Keep the steps in this order: install, import, start. The import refuses to run while a hub
   answers on the new socket. It also refuses when the new data folder already has a database,
   and the first start makes one.
@@ -66,7 +62,7 @@ From here until step 3, Claude Code's hub hooks fail, because they run
 `/opt/homebrew/bin/hub` and that file is gone. Open sessions show a Stop hook error after each
 turn. The errors stop once step 3 puts `hub` back.
 
-## 3. Install agent-hub (after the rename)
+## 3. Install agent-hub
 
 ```sh
 brew update
@@ -86,7 +82,7 @@ follows from how Homebrew links and was not tried on a real install. Then run
 If you use the archive instead, unpack it into `~/.local/agent-hub` as the
 [README](../README.md#archive) shows, and do not start it.
 
-## 4. Import the ledger (after the rename)
+## 4. Import the ledger
 
 The import reads the old data folder and writes into the new one. First the dry run. It
 writes nothing:
@@ -187,7 +183,7 @@ running.
 Exit status: 0 imported (with `--dry-run`: it would import); 1 refused, the copy failed, or an
 old entry could not be removed (the import itself stands); 2 a usage error.
 
-## 5. Start agent-hub (after the rename)
+## 5. Start agent-hub
 
 ```sh
 brew services start agent-hub
@@ -207,7 +203,7 @@ The first start repeats the setup in the copied record:
 It does not write the SessionStart and Stop hooks, MCP servers, Codex's part, or the allow
 rules of Claude Code and Codex. It does not make the Antigravity skill link again either.
 
-## 6. Set up what the start does not (after the rename)
+## 6. Set up what the start does not
 
 Preview with the options you used before, for example:
 
@@ -296,3 +292,14 @@ build of agent-hub, in a throwaway home. The old install's own hub made the call
 notes and lines. After the import, every one read back from the new hub. The old folder was
 the same, entry by entry. The database had exactly this build's migrations and none of
 chief's tables, and the first start copied nothing.
+
+A real setup was then moved this way, from chief 0.1.0-pre.39 installed with Homebrew to
+agent-hub 0.1.0-pre.40, with chief uninstalled first: 2,285 calls, 226 endpoints and 224 name
+files. The old database still had its `-wal` file, with the `-shm` beside it, and the import
+read it. Afterwards an old call read back from the new hub and `hub doctor` reported no
+failure. Claude Code's hooks and allow rules needed nothing, Codex kept its tool approvals and
+its trust of the hub's hooks, and the first start added no re-arm entries again. One setup step
+was left, the line the import's plan named for the Antigravity skill link.
+
+Not tried on a real install: the link error with chief still installed (step 3), a move from
+Homebrew to the archive, and `brew services` for the new hub.
