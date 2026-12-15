@@ -144,10 +144,15 @@ base="$HOME/.local/agent-hub"
 curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz" &&
   curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz.sha256" &&
   sha256sum -c "agent-hub-$V-linux-arm64.tar.gz.sha256" &&
-  mkdir -p "$base" &&
+  mkdir -p "$base" "$HOME/.local/share" &&
+  chmod go-w "$HOME/.local" "$HOME/.local/share" "$base" &&
   tar -xzf "agent-hub-$V-linux-arm64.tar.gz" -C "$base" &&
   ln -sfnT "agent-hub-$V" "$base/current"
 ```
+
+The `chmod` matters on Ubuntu, where new folders are group-writable by default. The client
+refuses a hub whose socket sits below such a folder, and names the folder. If you set
+`XDG_DATA_HOME` or `HUB_HOME`, the same goes for the folders above that one.
 
 After `OK` and a successful unpack, put `current/bin` on your PATH in each terminal.
 To start now and at login, use the systemd user service:
