@@ -20,7 +20,7 @@ defmodule Hub.MixProject do
           # rel/package.sh sets the release's version from `git describe` (a pre-release tag,
           # or the last tag plus the commit); a plain `mix release` keeps the app's version.
           version: release_version(),
-          steps: [:assemble, &drop_runtime_output/1, &copy_amp_plugin/1, &compile_hub_client/1]
+          steps: [:assemble, &drop_runtime_output/1, &copy_plugins/1, &compile_hub_client/1]
         ]
       ]
     ]
@@ -45,20 +45,23 @@ defmodule Hub.MixProject do
     release
   end
 
-  # Every Amp plugin file (priv/amp/*.ts) also under amp/ in the release root, a path without
+  # Copy Amp and OpenCode plugins to the release root, a path without
   # the version in it: a Homebrew install's opt/agent-hub/libexec/amp/hub-inbox.ts stays the same
   # across upgrades, so it can be symlinked once, and `hub.setup` (also its refresh at every
   # hub start) links whatever amp/*.ts holds. lib/hub-<vsn>/priv/amp/ keeps its copies.
-  defp copy_amp_plugin(release) do
+  defp copy_plugins(release) do
     vsn = release.applications[:hub][:vsn]
-    from = Path.join([release.path, "lib", "hub-#{vsn}", "priv", "amp"])
-    to = Path.join(release.path, "amp")
-    File.mkdir_p!(to)
 
-    for name <- File.ls!(from),
-        String.ends_with?(name, ".ts") and not String.starts_with?(name, "."),
-        File.regular?(Path.join(from, name)),
-        do: File.cp!(Path.join(from, name), Path.join(to, name))
+    for harness <- ~w(amp opencode) do
+      from = Path.join([release.path, "lib", "hub-#{vsn}", "priv", harness])
+      to = Path.join(release.path, harness)
+      File.mkdir_p!(to)
+
+      for name <- File.ls!(from),
+          String.ends_with?(name, ".ts") and not String.starts_with?(name, "."),
+          File.regular?(Path.join(from, name)),
+          do: File.cp!(Path.join(from, name), Path.join(to, name))
+    end
 
     release
   end

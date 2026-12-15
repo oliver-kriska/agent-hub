@@ -37,7 +37,7 @@ defmodule Hub.AntigravityClientTest do
 
     File.mkdir_p!(Path.join(dir, "bin"))
 
-    for name <- ~w(agy language_server),
+    for name <- ~w(agy language_server opencode),
         do: File.ln_s!(System.find_executable("perl"), Path.join([dir, "bin", name]))
 
     File.mkdir_p!(Path.join(dir, "work-a"))
@@ -594,6 +594,49 @@ defmodule Hub.AntigravityClientTest do
       assert a =~ "pong"
       Port.close(port)
     end
+  end
+
+  test "OpenCode's shared server requires the plugin stamp and isolates replies and idle reminders",
+       ctx do
+    demo = attach("demo")
+
+    argv = [
+      Path.join(ctx.tmp_dir, "bin/opencode"),
+      Path.join(ctx.tmp_dir, "run.pl") | hub(["mcp", "--harness", "opencode"])
+    ]
+
+    {_, port} = detached(ctx, argv, [{"XDG_CONFIG_HOME", ctx.tmp_dir}])
+    initialize(port)
+    ask = %{"name" => "ask", "arguments" => %{"to" => "demo", "request" => "ping"}}
+    assert %{"isError" => true} = rpc(port, 2, "tools/call", ask)
+    assert Hub.repo().aggregate(Hub.Call, :count) == 0
+
+    stamped = fn p, id ->
+      update_in(p["arguments"], &Map.merge(&1, %{"_hub_session" => id, "_hub_root" => id}))
+    end
+
+    result = rpc(port, 3, "tools/call", stamped.(ask, "ses_A"))
+    assert result["isError"] == false, inspect(result)
+
+    assert [%{id: id, from_name: "work-a-opencode", from_session: "opencode:ses_A"}] =
+             Hub.repo().all(Hub.Call)
+
+    {_, false} = call_tool(demo, "answer", %{"call_id" => id, "text" => "pong"})
+    inbox = %{"name" => "inbox", "arguments" => %{}}
+    refute tool_text(rpc(port, 4, "tools/call", stamped.(inbox, "ses_B"))) =~ "pong"
+
+    reminder = fn session, listen ->
+      {_, cli} = detached(ctx, hub(["opencode-hook", session]), [{"HUB_LISTEN", listen}])
+      {out, 0} = collect(cli)
+      out
+    end
+
+    assert reminder.("ses_B", nil) == ""
+    assert reminder.("ses_A", "off") == ""
+    assert reminder.("ses_A", nil) =~ ~r/\A[0-9a-f]{16}\n\z/
+    assert tool_text(rpc(port, 5, "tools/call", stamped.(inbox, "ses_A"))) =~ "pong"
+    assert reminder.("ses_A", nil) == ""
+    Port.close(port)
   end
 
   describe "listening (--listen)" do

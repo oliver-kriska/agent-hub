@@ -10,10 +10,10 @@ defmodule Hub.AgentProc do
   `PID@START#THREAD`. The process's life is the part before `#`.
   """
 
-  # An Amp thread id (`T-` and a UUID's characters, at most 40) or an Antigravity conversation
-  # id (a UUID, 36), so the key stays within the 80 bytes `Hub.Tools` takes: a pid of 10
+  # An Amp thread id, OpenCode session id or Antigravity conversation UUID. To keep
+  # the key within the 80 bytes `Hub.Tools` takes, a pid of 10
   # digits, the start's 24 characters and the two separators leave 44
-  @thread ~r/\A(?:T-[A-Za-z0-9-]{1,40}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})\z/
+  @thread ~r/\A(?:T-[A-Za-z0-9-]{1,40}|ses_[A-Za-z0-9]{1,40}|[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})\z/
 
   @doc """
   The key for a client's `agent` (pid and start, and its `thread` if it has one), or nil when

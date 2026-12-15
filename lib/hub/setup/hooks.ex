@@ -702,6 +702,29 @@ defmodule Hub.Setup.Hooks do
 
   # -- editing ------------------------------------------------------------------------------
 
+  # OpenCode masks comments and trailing commas with spaces for this reader. The offsets
+  # therefore apply to the original file too. Its caller has already validated the JSON.
+  @doc false
+  def edit_member(text, json, group, key, value, keep_comments) do
+    root = parse!(json)
+
+    case member(root, group) do
+      nil ->
+        insert(text, root, member_text(group, %{key => value}))
+
+      {_, object} when value != nil ->
+        insert(text, object, member_text(key, value))
+
+      {_, {:object, _, _, [_]}} ->
+        {i, _} = member_at(root, group)
+        cut(text, root, i, keep_comments)
+
+      {_, object} ->
+        {i, _} = member_at(object, key)
+        cut(text, object, i, keep_comments)
+    end
+  end
+
   defp insert_entry(text, event, entry) do
     root = parse!(text)
 
@@ -799,7 +822,11 @@ defmodule Hub.Setup.Hooks do
     case items do
       [] ->
         inner = if pretty?, do: nl <> at <> item <> nl <> base, else: item
-        splice(text, s + 1, close, inner)
+        # An empty JSONC object may still contain a comment.
+        start =
+          if String.trim(binary_part(text, s + 1, close - s - 1)) == "", do: s + 1, else: close
+
+        splice(text, start, close, inner)
 
       _ ->
         last_end = item_end(List.last(items))
@@ -809,14 +836,17 @@ defmodule Hub.Setup.Hooks do
   end
 
   # Takes item `i` out of the object or array `node`, with its comma.
-  defp cut(text, {_kind, s, e, items}, i) do
+  defp cut(text, {_kind, s, e, items}, i, keep \\ nil) do
     item = Enum.at(items, i)
 
-    cond do
-      i > 0 -> splice(text, item_end(Enum.at(items, i - 1)), item_end(item), "")
-      length(items) > 1 -> splice(text, item_start(item), item_start(Enum.at(items, 1)), "")
-      true -> splice(text, s + 1, e - 1, "")
-    end
+    {from, to} =
+      cond do
+        i > 0 -> {item_end(Enum.at(items, i - 1)), item_end(item)}
+        length(items) > 1 -> {item_start(item), item_start(Enum.at(items, 1))}
+        true -> {s + 1, e - 1}
+      end
+
+    splice(text, from, to, if(keep, do: keep.(binary_part(text, from, to - from)), else: ""))
   end
 
   # a scalar {:scalar, start, stop} has a member's shape {key, key start, node}: first

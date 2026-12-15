@@ -1774,7 +1774,12 @@ defmodule Hub.Conn do
     if Hub.Numbers.stated(%{"session" => number, "session_from" => "hook"}).number do
       process = process(msg["agent"])
       seen(number, process, state.sock)
-      {new?, mark} = Hub.mail(number, Hub.Numbers.child_of?(number, msg["root"]), process)
+      # A shared OpenCode server cannot tell which chat should see name-only mail at idle.
+      # Its reminder is for items already addressed to this conversation only.
+      bound_only =
+        String.starts_with?(number, "opencode:") or Hub.Numbers.child_of?(number, msg["root"])
+
+      {new?, mark} = Hub.mail(number, bound_only, process)
 
       # `listening` only when the conversation's `agy` lists the tool `listen` (its MCP server
       # said so at attach): the hook tells a conversation to call `listen` only then, so no
@@ -2143,6 +2148,7 @@ defmodule Hub.Conn do
         "quiet_lines" => true
       }
       |> put_upgrade()
+      |> put_if(match?("opencode:" <> _, ep.number), "opencode_session", ep.number)
       |> put_if(info[:source], "source", info[:source])
       |> put_if(info[:secret], "secret", info[:secret])
       |> put_if(info[:took_over], "took_over", %{"connected_holders" => info[:holders]})

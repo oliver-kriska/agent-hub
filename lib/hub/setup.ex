@@ -62,7 +62,13 @@ defmodule Hub.Setup do
   (`--remove-antigravity`) takes out the server, the hook and that link, and does nothing
   else. The files are not part of the record. The link is renewed at start, like the others,
   once it is there.
+
+  OpenCode (`--opencode`) gets the inbox plugin, the skill and a local MCP server. Only
+  `--allow-tools` adds permissions. `--remove-opencode` removes that server, rules we
+  recorded writing, and the two links. The refresh never changes OpenCode's config.
   """
+
+  alias Hub.Setup.OpenCode
 
   @copy_marker ".agent-hub-setup"
   @copy_header "// Copied by agent-hub hub.setup"
@@ -84,6 +90,9 @@ defmodule Hub.Setup do
           hooks: nil | :add | :remove | :rearm_off,
           codex: nil | :add | :remove,
           codex_home: String.t(),
+          opencode: nil | :add | :remove,
+          opencode_config: String.t(),
+          opencode_allow: nil | :read | :reply | :all | :off,
           antigravity: nil | :add | :remove,
           claude_allow: nil | :read | :reply | :all | :off,
           codex_allow: nil | :read | :reply | :all | :off,
@@ -159,7 +168,7 @@ defmodule Hub.Setup do
     opts = defaults(opts)
 
     # a removal flag does that one thing and nothing else
-    removal = Enum.find([:hooks, :codex, :antigravity], &(opts[&1] == :remove))
+    removal = Enum.find([:hooks, :codex, :antigravity, :opencode], &(opts[&1] == :remove))
     # without Claude Code's version: read only once nothing refuses the run (`settle_hooks/2`)
     hooks = if removal in [nil, :hooks], do: hooks_plan(Map.put(opts, :version_later, true))
     codex = if removal in [nil, :codex], do: codex_plan(opts), else: :none
@@ -177,6 +186,9 @@ defmodule Hub.Setup do
     opts
     |> Map.put_new(:hooks, nil)
     |> Map.put_new(:codex, nil)
+    |> Map.put_new(:opencode, nil)
+    |> Map.put_new(:opencode_allow, nil)
+    |> Map.put_new_lazy(:opencode_config, fn -> OpenCode.config_dir(opts.home, nil) end)
     |> Map.put_new_lazy(:settings, fn -> Hub.Setup.Hooks.settings_path(opts.home) end)
     |> Map.put_new_lazy(:codex_home, fn -> Hub.Setup.Codex.home(opts.home) end)
     |> Map.put_new(:antigravity, nil)
@@ -210,13 +222,18 @@ defmodule Hub.Setup do
           remove = %{opts | mode: :remove}
           for item <- antigravity_items(remove), do: plan_item(item, remove)
 
+        :opencode ->
+          remove = %{opts | mode: :remove}
+          for item <- opencode_items(remove), do: plan_item(item, remove)
+
         _ ->
           nil
       end
 
     claude_allow = claude_allow_plan(opts, hooks)
     codex_allow = codex_allow_plan(opts, codex)
-    check_plans!(opts, plan, hooks, codex, antigravity, [claude_allow, codex_allow])
+    opencode = opencode_plan(opts)
+    check_plans!(opts, plan, hooks, codex, antigravity, opencode, [claude_allow, codex_allow])
     hooks = settle_hooks(opts, hooks)
     claude_allow = settle_allow(opts, hooks, claude_allow)
     # the choice goes before its rules do: a run that stops halfway leaves none to re-add
@@ -234,6 +251,7 @@ defmodule Hub.Setup do
 
     write_antigravity(opts, antigravity, written)
     written = written ++ changed_paths(opts, antigravity)
+    written = write_allow(opts, opencode, :opencode_allow, written)
 
     cond do
       opts.hooks == :remove ->
@@ -253,6 +271,11 @@ defmodule Hub.Setup do
         carry_out(plan, opts, written)
         Enum.each(Hub.Setup.Antigravity.report(opts, antigravity), &Hub.CLI.info/1)
 
+      opts.opencode == :remove ->
+        carry_out(plan, opts, written)
+        Enum.each(OpenCode.report(opencode, opts), &Hub.CLI.info/1)
+        Hub.CLI.info(if(opts.dry_run, do: "dry run: nothing changed", else: "done"))
+
       true ->
         carry_out(plan, opts, written)
 
@@ -269,9 +292,12 @@ defmodule Hub.Setup do
         Enum.each(allow_lines(claude_allow, opts), &Hub.CLI.info/1)
         Enum.each(Hub.Setup.Codex.report(opts, codex), &Hub.CLI.info/1)
         Enum.each(allow_lines(codex_allow, opts), &Hub.CLI.info/1)
+        Enum.each(OpenCode.report(opencode, opts), &Hub.CLI.info/1)
+
+        choices = for {:ok, p} <- [claude_allow, codex_allow, opencode], p.choice != nil, do: p
 
         Enum.each(
-          Hub.Setup.Allow.closing(for({:ok, p} <- [claude_allow, codex_allow], do: p), opts),
+          Hub.Setup.Allow.closing(choices, opts),
           &Hub.CLI.info/1
         )
 
@@ -280,7 +306,9 @@ defmodule Hub.Setup do
         # Claude Code's and Amp's: Antigravity's report names its own restart
         changed? =
           Enum.any?(plan, fn {_name, step} ->
-            elem(step, 0) in [:make, :replace, :remove] and not antigravity_step?(step, opts)
+            elem(step, 0) in [:make, :replace, :remove] and
+              not under?(step_path(step), opts.antigravity_config) and
+              not under?(step_path(step), opts.opencode_config)
           end) or
             match?({:change, _, _, [_ | _]}, hooks) or match?({:run, _}, mcp) or
             match?({:ok, %{action: :write}}, claude_allow)
@@ -337,14 +365,19 @@ defmodule Hub.Setup do
 
   defp changed_paths(_opts, _plan), do: []
 
-  defp antigravity_step?(step, opts),
-    do: Enum.any?(Tuple.to_list(step), &(is_binary(&1) and under?(&1, opts.antigravity_config)))
+  defp opencode_plan(%{opencode: nil}), do: nil
+
+  defp opencode_plan(opts) do
+    with :ok <- if(opts.opencode == :add, do: stable_client(opts), else: :ok) do
+      OpenCode.plan(opts, record(opts[:data_dir] || data_dir())["opencode_allow"])
+    end
+  end
 
   defp under?(path, dir), do: String.starts_with?(path, dir <> "/")
 
-  defp check_plans!(opts, plan, hooks, codex, antigravity, allows) do
-    blocked = for {:blocked, why} <- [hooks, codex, antigravity], uniq: true, do: why
-    allow_errors = for {:error, why} <- allows, do: why
+  defp check_plans!(opts, plan, hooks, codex, antigravity, opencode, allows) do
+    blocked = for {:blocked, why} <- [hooks, codex, antigravity, opencode], uniq: true, do: why
+    allow_errors = for {:error, why} <- [opencode | allows], do: why
 
     settings =
       for {:error, why} <- [hooks],
@@ -375,10 +408,13 @@ defmodule Hub.Setup do
         :ok
 
       reasons ->
-        if plan && opts.antigravity != :remove, do: show_items(plan, %{opts | dry_run: true})
+        if plan && opts.antigravity != :remove && opts.opencode != :remove,
+          do: show_items(plan, %{opts | dry_run: true})
+
         preview_hooks(opts, hooks)
         Enum.each(Hub.Setup.Codex.preview(opts, codex), &Hub.CLI.info/1)
         Enum.each(Hub.Setup.Antigravity.preview(opts, antigravity), &Hub.CLI.info/1)
+        Enum.each(OpenCode.report(opencode, %{opts | dry_run: true}), &Hub.CLI.info/1)
 
         for {:ok, allow} <- allows,
             line <- Hub.Setup.Allow.report(allow, %{opts | dry_run: true}),
@@ -574,7 +610,8 @@ defmodule Hub.Setup do
   # of the release would break at the next upgrade.
   defp stable_client(%{kind: :release, stable?: false, root: root, client: client} = opts) do
     if String.starts_with?(client, root <> "/") do
-      flags = for flag <- [:hooks, :codex, :antigravity], opts[flag] == :add, do: "--#{flag}"
+      flags =
+        for flag <- [:hooks, :codex, :antigravity, :opencode], opts[flag] == :add, do: "--#{flag}"
 
       {:blocked,
        "the hub client here is #{client}, a path that changes with each version; " <>
@@ -946,6 +983,16 @@ defmodule Hub.Setup do
     key = Atom.to_string(key)
 
     if plan.action == :write do
+      if backup = plan[:backup] do
+        case Hub.Setup.Hooks.write(backup, nil, plan.old) do
+          :ok ->
+            :ok
+
+          {:error, why} ->
+            Hub.CLI.fail!("stopped: cannot back up #{Hub.CLI.home(plan.path)}: #{why}")
+        end
+      end
+
       put_record!(opts, key, plan.before)
 
       # `allow_write`: the writer, for a test that needs a write to fail after the plan
@@ -1274,7 +1321,8 @@ defmodule Hub.Setup do
         "claude_version",
         "rearm_added",
         "claude_allow",
-        "codex_allow"
+        "codex_allow",
+        "opencode_allow"
       ])
 
     kept = if opts[:rearm_wanted] == false, do: Map.put(kept, "rearm", false), else: kept
@@ -1333,6 +1381,7 @@ defmodule Hub.Setup do
       # `--allow-tools`'s choices, as their writes left them (`write_allow/4`)
       |> put_some(:claude_allow, old["claude_allow"])
       |> put_some(:codex_allow, old["codex_allow"])
+      |> put_some(:opencode_allow, old["opencode_allow"])
 
     Hub.Release.write_record!(path, Jason.encode!(record) <> "\n")
   end
@@ -1519,6 +1568,9 @@ defmodule Hub.Setup do
       settings: Hub.Setup.Hooks.settings_path(home),
       codex: flags[:codex],
       codex_home: Hub.Setup.Codex.home(home),
+      opencode: flags[:opencode],
+      opencode_config: OpenCode.config_dir(home),
+      opencode_allow: flags[:opencode_allow],
       antigravity: flags[:antigravity],
       antigravity_config: Hub.Setup.Antigravity.config_dir(home),
       antigravity_allow: flags[:antigravity_allow] == true,
@@ -1647,7 +1699,32 @@ defmodule Hub.Setup do
          ]}
       end
 
-    skill_items ++ plugin_items ++ antigravity_items(opts)
+    skill_items ++ plugin_items ++ antigravity_items(opts) ++ opencode_items(opts)
+  end
+
+  # Like Antigravity, a plain run or refresh only renews our existing links and copies.
+  defp opencode_items(opts) do
+    config = opts[:opencode_config] || OpenCode.config_dir(opts.home, nil)
+
+    {plugin, skills} =
+      if opts.kind == :release,
+        do: {"opencode", "skills"},
+        else: {"priv/opencode", "rel/overlays/skills"}
+
+    items = [
+      {"plugin", Path.join([opts.link_root, plugin, "hub-inbox.ts"]),
+       Path.join(config, "plugins/hub-inbox.ts"),
+       [~r{\A(.+)/opencode/hub-inbox\.ts\z}, ~r{\A(.+)/priv/opencode/hub-inbox\.ts\z}]},
+      {"skill", Path.join([opts.link_root, skills, "hub"]), Path.join(config, "skills/hub"),
+       [~r{\A(.+)/skills/hub/?\z}, ~r{\A(.+)/rel/overlays/skills/hub/?\z}]}
+    ]
+
+    for {_, source, dest, patterns} = item <- items,
+        opts[:opencode] != nil or File.dir?(config),
+        dir = Path.basename(Path.dirname(source)),
+        opts[:opencode] == :add or opts.mode == :remove or
+          match?({:ours, _}, what_is_at(dest, patterns, archive(opts, dir, dest))),
+        do: item
   end
 
   # The hub skill in Antigravity's personal skills folder, `~/.gemini/config/skills/`, only
@@ -1723,11 +1800,18 @@ defmodule Hub.Setup do
   def record_problem(_data_dir), do: nil
 
   defp plan_item({name, source, dest, patterns}, opts, origin \\ :setup) do
-    dir = if name == "skill", do: "skills", else: "amp"
-    found = what_is_at(dest, patterns, archive(opts, dir, dest))
+    dir = Path.basename(Path.dirname(source))
+    # OpenCode resolves its plugin's real path to find bin/hub. A copy would instead
+    # look for an executable in the user's config directory, including after refresh.
+    mode = if dir == "opencode" and opts.mode == :copy, do: :link, else: opts.mode
+
+    found =
+      if dir == "opencode" and mode != :remove and not File.regular?(source),
+        do: {:unchecked, "plugin source missing: #{source}"},
+        else: what_is_at(dest, patterns, archive(opts, dir, dest))
 
     step =
-      case {opts.mode, found} do
+      case {mode, found} do
         # left alone on a removal; refused otherwise, and --force does not help
         {:remove, {:unchecked, why}} ->
           {:leave, dest, why}
@@ -1744,8 +1828,8 @@ defmodule Hub.Setup do
         {:remove, {:other, what}} ->
           {:leave, dest, what}
 
-        {_, :nothing} ->
-          {:make, opts.mode, dest, source}
+        {mode, :nothing} ->
+          {:make, mode, dest, source}
 
         {mode, {:ours, what}} ->
           cond do
@@ -1975,7 +2059,7 @@ defmodule Hub.Setup do
         "#{pad}#{Hub.CLI.home(dest)}: left alone, #{what} (not a link of this hub's)"
 
       {:right, dest, source} ->
-        "#{pad}#{Hub.CLI.home(dest)} #{arrow(opts.mode)} #{source} (already there)"
+        "#{pad}#{Hub.CLI.home(dest)} #{arrow(if(Hub.Setup.Hooks.link?(dest), do: :link, else: :copy))} #{source} (already there)"
 
       {:make, mode, dest, source} ->
         "#{pad}#{Hub.CLI.home(dest)} #{arrow(mode)} #{source} (#{would.(made(mode), "would be " <> made(mode))})"

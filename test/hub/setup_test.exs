@@ -17,6 +17,7 @@ defmodule Hub.SetupTest do
           {"bin/hub", ""},
           {"releases/start_erl.data", "17 #{tag}"},
           {"skills/hub/SKILL.md", "skill #{tag}"},
+          {"opencode/hub-inbox.ts", "OpenCode #{tag}\n"},
           {"amp/hub-inbox.ts", "plugin #{tag}\n"}
         ] do
       File.mkdir_p!(Path.dirname(Path.join(root, path)))
@@ -83,6 +84,228 @@ defmodule Hub.SetupTest do
 
   defp skill(ctx), do: Path.join(ctx.home, ".claude/skills/hub")
   defp plugin(ctx), do: Path.join(ctx.home, ".config/amp/plugins/hub-inbox.ts")
+
+  describe "OpenCode" do
+    alias Hub.Setup.OpenCode
+    alias Mix.Tasks.Hub.Setup, as: TaskSetup
+
+    setup ctx do
+      config = OpenCode.config_dir(ctx.home, Path.join(ctx.tmp_dir, "xdg"))
+
+      %{
+        config: config,
+        json: Path.join(config, "opencode.json"),
+        inbox: Path.join(config, "plugins/hub-inbox.ts"),
+        native_skill: Path.join(config, "skills/hub"),
+        install: opts(ctx, %{opencode_config: config, opencode: :add}),
+        remove: opts(ctx, %{opencode_config: config, opencode: :remove})
+      }
+    end
+
+    test "the task scopes the tiers and keeps removal separate", ctx do
+      assert OpenCode.config_dir(ctx.home, nil) == Path.join(ctx.home, ".config/opencode")
+      assert ctx.config == Path.join(ctx.tmp_dir, "xdg/opencode")
+
+      for {args, choice} <- [
+            {[], nil},
+            {["--allow-tools"], :reply},
+            {["--allow-tools=all"], :all},
+            {["--allow-tools=read"], :read},
+            {["--no-allow-tools"], :off}
+          ] do
+        flags = TaskSetup.context_flags(TaskSetup.flags!(["--opencode" | args]))
+        assert flags[:opencode] == :add
+        assert flags[:opencode_allow] == choice
+        refute flags[:claude_allow] || flags[:codex_allow] || flags[:antigravity_allow]
+      end
+
+      flags = TaskSetup.context_flags(TaskSetup.flags!(~w(--remove-opencode --dry-run)))
+      assert flags[:opencode] == :remove and flags[:dry_run]
+
+      for args <- [
+            ~w(--opencode --remove),
+            ~w(--remove-opencode --hooks),
+            ~w(--remove-opencode --remove-codex),
+            ~w(--remove-opencode --no-rearm),
+            ~w(--opencode --antigravity --allow-tools)
+          ] do
+        assert_raise Mix.Error, fn -> TaskSetup.flags!(args) end
+      end
+    end
+
+    test "only on request, one local server with no permissions, two links, isolated removal",
+         ctx do
+      assert run(Map.put(ctx.install, :dry_run, true)) =~ "would add mcp.hub"
+      refute File.exists?(ctx.install.data_dir)
+      run(%{ctx.install | opencode: nil})
+      refute File.exists?(ctx.config)
+      run(ctx.install)
+
+      assert Jason.decode!(File.read!(ctx.json)) == %{
+               "mcp" => %{
+                 "hub" => %{
+                   "type" => "local",
+                   "command" => [ctx.install.client, "mcp", "--harness", "opencode"],
+                   "enabled" => true
+                 }
+               }
+             }
+
+      assert File.read_link!(ctx.inbox) == Path.join(ctx.rel, "opencode/hub-inbox.ts")
+      assert File.read_link!(ctx.native_skill) == Path.join(ctx.rel, "skills/hub")
+      assert run(ctx.install) =~ "mcp.hub already there"
+      assert Path.wildcard(ctx.json <> "*.bak") == []
+      assert run(%{ctx.remove | dry_run: true}) =~ "would remove mcp.hub"
+      assert File.exists?(ctx.inbox)
+      run(ctx.remove)
+      run(ctx.remove)
+      assert Jason.decode!(File.read!(ctx.json)) == %{}
+      assert File.lstat(ctx.inbox) == {:error, :enoent}
+      assert File.lstat(ctx.native_skill) == {:error, :enoent}
+      assert File.exists?(skill(ctx)) and File.exists?(plugin(ctx))
+    end
+
+    test "a checkout plugin stays a symlink even with --copy", ctx do
+      root = Path.join(ctx.tmp_dir, "checkout")
+
+      for file <- [
+            "rel/overlays/bin/hubctl",
+            "rel/overlays/skills/hub/SKILL.md",
+            "priv/opencode/hub-inbox.ts"
+          ] do
+        path = Path.join(root, file)
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, file)
+      end
+
+      o = %{ctx.install | kind: :checkout, root: root, link_root: root, mode: :copy}
+      run(o)
+      assert File.read_link!(ctx.inbox) == Path.join(root, "priv/opencode/hub-inbox.ts")
+      assert File.regular?(Path.join(ctx.native_skill, "SKILL.md"))
+    end
+
+    test "JSONC comments, escaped strings, unrelated keys and trailing commas survive both edits",
+         ctx do
+      path = ctx.json <> "c"
+
+      original = ~S"""
+      {
+        // héllo
+        "mcp": {"mine": {"url": "https://example.org/\"/*,}//",}, /* only mine */},
+        "permission": {"bash": "ask", "hub_inbox": "deny", "hub_status": "allow",},
+        "plugin": ["my-plugin",],
+      }
+      """
+
+      File.mkdir_p!(ctx.config)
+      File.write!(path, original)
+      install = Map.put(ctx.install, :opencode_allow, :reply)
+      preview = run(%{install | dry_run: true})
+      assert preview =~ "would back up"
+      assert preview =~ "hub_answer"
+      refute preview =~ "hub_ask"
+      assert File.ls!(ctx.config) == ["opencode.jsonc"]
+      run(install)
+      refute File.exists?(ctx.json)
+      assert {:ok, ^path, text, config, :same} = OpenCode.status(install)
+      assert text =~ "// héllo"
+      assert text =~ "/* only mine */"
+      assert config["permission"]["hub_inbox"] == "deny"
+      assert config["permission"]["hub_answer"] == "allow"
+      run(install)
+      assert [backup] = Path.wildcard(path <> "*.bak")
+      assert File.read!(backup) == original
+      assert Bitwise.band(File.stat!(backup).mode, 0o777) == 0o600
+      run(ctx.remove)
+      assert File.read!(path) == original
+    end
+
+    test "exact tier exceptions only; never override wildcard denials, legacy false, or exact ask",
+         ctx do
+      initial = %{
+        "permission" => %{
+          "*" => "ask",
+          "hub_a*" => "deny",
+          "hub_inbo?" => "deny",
+          "hub_hold" => "ask",
+          "hub_note" => "allow"
+        },
+        "tools" => %{"hub_post" => false}
+      }
+
+      File.mkdir_p!(ctx.config)
+      File.write!(ctx.json, Jason.encode!(initial))
+      run(Map.put(ctx.install, :opencode_allow, :all))
+      read = fn -> Jason.decode!(File.read!(ctx.json))["permission"] end
+
+      assert read.() ==
+               Map.merge(
+                 initial["permission"],
+                 Map.new(
+                   ~w(hub_whoami hub_status hub_channel hub_progress hub_cancel),
+                   &{&1, "allow"}
+                 )
+               )
+
+      run(Map.put(ctx.install, :opencode_allow, :read))
+      refute read.()["hub_cancel"] || read.()["hub_progress"]
+      run(Map.put(ctx.install, :opencode_allow, :off))
+      assert read.() == initial["permission"]
+      run(ctx.remove)
+      assert Jason.decode!(File.read!(ctx.json)) == initial
+    end
+
+    test "a changed permission and replacement plugin stay on removal", ctx do
+      run(Map.put(ctx.install, :opencode_allow, :reply))
+      changed = put_in(Jason.decode!(File.read!(ctx.json)), ["permission", "hub_answer"], "deny")
+      File.write!(ctx.json, Jason.encode!(changed))
+      File.rm!(ctx.inbox)
+      File.write!(ctx.inbox, "mine")
+      run(ctx.remove)
+      assert Jason.decode!(File.read!(ctx.json)) == %{"permission" => %{"hub_answer" => "deny"}}
+      assert File.read!(ctx.inbox) == "mine"
+      refute Hub.Setup.record(ctx.install.data_dir)["opencode_allow"]
+    end
+
+    test "ambiguous or invalid files, different server and foreign plugin refuse before any write",
+         ctx do
+      File.mkdir_p!(ctx.config)
+
+      for original <- [
+            "{",
+            ~s({"mcp":false}),
+            ~s({"mcp":{},"mcp":{}}),
+            ~s({"mcp":{"hub":{"type":"remote","url":"private"}}})
+          ] do
+        File.write!(ctx.json, original)
+
+        for o <- [
+              ctx.install,
+              ctx.remove,
+              %{ctx.install | dry_run: true},
+              %{ctx.install | force: true}
+            ] do
+          refute refused(o) =~ "private"
+        end
+
+        assert File.read!(ctx.json) == original
+      end
+
+      File.write!(ctx.json, "{}")
+      File.write!(ctx.json <> "c", "{}")
+      refused(ctx.install)
+      File.rm!(ctx.json <> "c")
+      File.mkdir_p!(Path.dirname(ctx.inbox))
+      File.write!(ctx.inbox, "mine")
+      refused(ctx.install)
+      assert File.read!(ctx.json) == "{}"
+      assert Path.wildcard(ctx.json <> "*.bak") == []
+      assert File.read!(ctx.inbox) == "mine"
+
+      refute File.exists?(ctx.native_skill) || File.exists?(plugin(ctx)) ||
+               File.exists?(ctx.install.data_dir)
+    end
+  end
 
   test "a skills folder that is a file is refused, on a dry run too: not read as nothing there",
        ctx do

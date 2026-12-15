@@ -210,6 +210,7 @@ entries again that you removed.
 | Amp | Plain setup links `~/.config/amp/plugins/hub-inbox.ts` and prints `amp mcp add hub -- <hub> mcp --harness amp` for you to run. | `hub setup --remove` removes the plugin and skill links. Use `amp mcp remove hub` for the server. |
 | Antigravity CLI | `--antigravity` adds the server `hub` in `~/.gemini/config/mcp_config.json`, a hook `hub` on PreInvocation and Stop in `hooks.json`, and the skill link `~/.gemini/config/skills/hub`. | `hub setup --remove-antigravity` |
 | Antigravity CLI | `--antigravity --allow-tools` adds `mcp(hub/TOOL)` rules in `~/.gemini/antigravity-cli/settings.json`. | `hub setup --remove-antigravity` removes all hub tool rules, including ones you added by hand. |
+| OpenCode | `--opencode` adds `mcp.hub` to `opencode.json` or `opencode.jsonc` and links `plugins/hub-inbox.ts` and `skills/hub` under `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`). `--allow-tools` adds exact `hub_TOOL` permissions. | `hub setup --opencode --no-allow-tools` removes recorded allows. `hub setup --remove-opencode` also removes the server and links. |
 
 Without `--allow-tools`, setup adds no tool permissions. See [which tools each level
 allows](#allowing-the-hubs-own-tools-in-claude-code-and-codex-opt-in) before choosing one.
@@ -1381,6 +1382,35 @@ next refusal. The plugin remembers the
 last 512 events it appended, in memory: one offered again is confirmed, not appended twice.
 After Amp restarts, one can come twice. Inspect `hub --as NAME inbox` and known calls with
 `status`, then re-enable. An older hub or client marks the event at the hub's write.
+
+## OpenCode: one inbox per conversation
+
+With agent-hub 0.1.1 or later running, preview setup, apply it and check the result:
+
+```sh
+hub setup --opencode --dry-run
+hub setup --opencode
+hub doctor
+```
+
+Restart OpenCode and ask it to call `hub_whoami` and `hub_agents`. In a folder called
+`api`, the default name is `api-opencode`. Conversations in one process share the name.
+Use the MCP tools, not a shell command: the plugin stamps each call with the conversation's
+ID. If the stamp is missing, the server refuses the call. To reach a particular conversation,
+use `hub ask api-opencode --session NUMBER "Review migration 014"` with the full
+`opencode:ses_…` number from `hub agents --json`.
+
+Ask OpenCode to call `hub_inbox` for new requests. A request to the name alone waits for
+a conversation to take it. Replies go back to the conversation that asked. At turn end,
+the plugin checks for mail addressed to that chat if it has used the hub. It adds a reminder
+for the next turn without reading the mail or starting a model turn. `hub listen off` in
+the project or `HUB_LISTEN=off` disables reminders. Nothing wakes an idle chat.
+
+Setup keeps existing comments and backs up the config before editing. If both config files
+exist or `mcp.hub` already points elsewhere, it stops. Permissions stay unchanged unless
+you opt in with `--allow-tools` (read and reply), `--allow-tools=read` or `--allow-tools=all`.
+This integration targets OpenCode 1.17.2. We checked the plugin API and tested with stand-ins,
+not a live model session.
 
 ## An Antigravity CLI session: mail at its next step (v0.1.0-pre.25 and later)
 

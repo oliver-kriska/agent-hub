@@ -295,7 +295,7 @@ defmodule HubName do
   # right after it starts an agent: measured 0.5-3.5 s, it gives up at about 9 s, hard cap
   # 10 s. Past that a wait cannot help.
   @pane_wait_ms 12_000
-  @known ~w(claude amp codex)
+  @known ~w(claude amp codex opencode)
   @runtimes ~w(node bun deno)
   @packages [{"@anthropic-ai/claude-code", "claude"}, {"@sourcegraph/amp", "amp"}, {"@openai/codex", "codex"}]
 
@@ -419,6 +419,11 @@ defmodule HubName do
   def cli_check(explicit, opts) do
     chain = Keyword.get_lazy(opts, :chain, &HubProcs.chain/0)
     if server = CodexHook.shared_server(chain), do: HubCli.die(cli_note(server))
+
+    with {:ok, list} <- chain,
+         {_, _, {_, "opencode", _, _}, _} <- subject(list) do
+      HubCli.die("use OpenCode's hub MCP tools: only the plugin can identify this conversation")
+    end
 
     if match?({_, "env"}, explicit) do
       if outer = nested(chain), do: HubCli.die(nested_cli_note(outer))
@@ -930,7 +935,7 @@ defmodule HubName do
   defp harness(:mcp, opts, comm, args), do: valid(opts[:harness]) || known(comm, args) || valid(clean(comm))
   defp harness(_cli, _opts, comm, args), do: known(comm, args)
 
-  @doc "The harness (claude, amp, codex, antigravity) a process is, by its command name and arguments, or nil."
+  @doc "The harness (claude, amp, codex, opencode, antigravity) a process is, by its command name and arguments, or nil."
   def harness_of(comm, args), do: known(comm, args)
 
   # Antigravity's CLI: the process is `agy`, the harness's word `antigravity`

@@ -412,7 +412,7 @@ defmodule Hub.GateScriptTest do
       assert calls =~ "format --check-formatted\n"
       assert calls =~ "compile --force --warnings-as-errors\n"
       assert calls =~ "test --partitions 2\n"
-      assert calls =~ "bun test test/amp\n"
+      assert calls =~ "bun test test/amp test/opencode\n"
     end
 
     test "a personal string in a tracked file: red, named by file, line and kind", ctx do
@@ -478,7 +478,7 @@ defmodule Hub.GateScriptTest do
 
       assert File.read!(Path.join(ctx.repo, "tmp/gate/bun.log")) =~ "(fail) a slow one"
       refute File.read!(Path.join(ctx.repo, "tmp/gate/bun-rerun.log")) =~ "(fail)"
-      assert length(String.split(File.read!(ctx.log), "bun test test/amp\n")) == 3
+      assert length(String.split(File.read!(ctx.log), "bun test test/amp test/opencode\n")) == 3
 
       File.rm!(ctx.log <> ".bun-failed")
       {code, out} = gate(ctx, [], [{"FAKE_BUN_FAIL", "1"}, {"FAKE_BUN_RERUN_FAIL", "1"}])

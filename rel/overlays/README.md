@@ -103,7 +103,8 @@ Only after that succeeds, start `current/bin/hubd start`. In another terminal in
 Stop the hub you started. If you only tried the shell example, there are no agent settings to remove. If you ran `hubctl hub.setup`, undo the options you used **before** removing agent-hub:
 
 - For Claude Code hooks: `hubctl hub.setup --remove-hooks`. For Codex hooks and its MCP entry: `hubctl hub.setup --remove-codex`.
-- For the skill and Amp plugin: `hubctl hub.setup --remove`. These three commands run separately; each accepts `--dry-run`.
+- For OpenCode: `hubctl hub.setup --remove-opencode`. For Antigravity: `hubctl hub.setup --remove-antigravity` (this also removes any hub tool rules you added by hand in Antigravity).
+- For the skill and Amp plugin: `hubctl hub.setup --remove`. Run each removal command separately. Each accepts `--dry-run`.
 - Claude Code and Amp MCP entries are separate. Only if the `hub` entry points to this installation, remove it with `claude mcp remove --scope user hub` or `amp mcp remove hub`, respectively. Restart the affected sessions.
 
 For Homebrew, run `brew uninstall agent-hub`. For the archive, remove its `current` link, the unpacked version you no longer need and its `PATH` entry. Keep the data directory (`~/Library/Application Support/agent-hub`, or your `HUB_HOME`); it holds your calls and name secrets.

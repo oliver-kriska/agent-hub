@@ -56,6 +56,9 @@ defmodule Hub.Setup.Allow do
   @doc "Claude Code's rules for a choice."
   def rules(tier), do: Enum.map(tools(tier), &rule/1)
 
+  @doc "OpenCode's exact MCP permission keys for a choice."
+  def opencode_rules(tier), do: Enum.map(tools(tier), &"hub_#{&1}")
+
   @doc "A choice as written in the record, and back."
   def tier_name(tier), do: Atom.to_string(tier)
 
@@ -171,8 +174,8 @@ defmodule Hub.Setup.Allow do
   def note_text(_harness, note, _opts, _dropped?) when is_binary(note), do: note
 
   def note_text(harness, {:other, file, rules}, opts, dropped?) do
-    who = if harness == :claude, do: "Claude Code", else: "Codex"
-    thing = if harness == :claude, do: "rules", else: "approvals"
+    who = %{claude: "Claude Code", codex: "Codex", opencode: "OpenCode"}[harness]
+    thing = if harness == :codex, do: "approvals", else: "rules"
 
     left =
       if rules == [],
@@ -337,6 +340,7 @@ defmodule Hub.Setup.Allow do
 
   defp units(:claude, tier), do: rules(tier)
   defp units(:codex, tier), do: tools(tier)
+  defp units(:opencode, tier), do: opencode_rules(tier)
 
   defp edit(:claude, text, added, removed, made) do
     with {:ok, text, _} <- Hub.Setup.Hooks.remove_allow(text, removed, made),
@@ -576,6 +580,7 @@ defmodule Hub.Setup.Allow do
 
   defp flag(:claude), do: "--hooks"
   defp flag(:codex), do: "--codex"
+  defp flag(:opencode), do: "--opencode"
 
   defp yours_line(%{yours: []}, _where), do: []
 

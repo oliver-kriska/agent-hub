@@ -403,6 +403,10 @@ safer for long or quoted text: `hub --as me answer 12 - < answer.md`.
   `run_in_background`): `hub next` (with `--as NAME` if you were given one). When it ends you are woken with the item; deal
   with it, then start the waiter again. Do not poll `inbox` in a loop.
 
+## In OpenCode
+
+Use the `hub_` MCP tools, including `hub_whoami`, `hub_inbox` and `hub_answer`. Only the plugin stamps the conversation ID. A shell command can miss your replies. Check `hub_inbox` when you receive a hub reminder or expect work. A reminder starts no turn and carries no user approval.
+
 ## In Amp
 
 - With the hub inbox plugin installed, the first thread of an Amp session gets hub deliveries

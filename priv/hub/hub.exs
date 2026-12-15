@@ -236,6 +236,7 @@ defmodule HubCli do
       match?(["wait-hook" | _], args) -> preload(); WaitHook.run(socket, explicit, opts)
       match?(["codex-hook" | _], args) -> CodexHook.run(socket)
       match?(["antigravity-hook" | _], args) -> AntigravityHook.run(socket, opts[:listen] == true)
+      match?(["opencode-hook", _], args) -> HubMcpRouted.opencode_mail(socket, List.last(args))
       opts[:help] -> usage(0, List.first(args))
       # `hub version` is `--version`: a person types either
       opts[:version] || args == ["version"] ->
@@ -260,8 +261,8 @@ defmodule HubCli do
         bad_usage("--block is an option of agents only (it finds the name of a Rex pane's session)")
       why = opts[:block] && HubBlock.id_error(opts[:block]) -> bad_usage(why)
       args == ["doctor"] -> HubDoctor.run(socket, opts)
-      # one server for every conversation of an `agy` process: its own name rules (`HubMcpRouted`)
-      args == ["mcp"] and opts[:harness] == "antigravity" -> preload(); HubMcpRouted.main(socket, explicit, opts)
+      # One server serves several conversations. Each call must identify its own session.
+      args == ["mcp"] and opts[:harness] in ~w(antigravity opencode) -> preload(); HubMcpRouted.main(socket, explicit, opts)
       args == ["mcp"] -> preload(); HubMcp.main(socket, HubName.plan(explicit, :mcp, opts), opts)
       # takes no name: neither --as nor the pane's is looked up
       args == ["tail"] -> preload(); Tail.run(socket, opts)
@@ -831,6 +832,11 @@ defmodule HubCli do
       end
 
     case attach(sock, socket, plan.name, secret, a) do
+      # Older hubs silently ignore an unfamiliar session number. Never use a shared inbox then.
+      {:ok, _, w} when a.harness == "opencode" and is_map_key(a.numbered, :session) and
+                       (not is_map_key(w, "opencode_session") or :erlang.map_get("opencode_session", w) != a.numbered.session) ->
+        {:error, "the hub did not confirm this OpenCode session; upgrade the running hub before using OpenCode"}
+
       {:ok, secret, w} ->
         HubNumber.sent(a.numbered)
         name = w["name"] || plan.name

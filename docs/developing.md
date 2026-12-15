@@ -13,7 +13,7 @@ To use the hub, start with the [README](../README.md) and the
 You need Erlang/OTP and Elixir 1.20. The project is built and tested on OTP 29 with Elixir
 1.20.4. The release build pins the same versions (`MISE_ERLANG_VERSION`,
 `MISE_ELIXIR_VERSION` in `script/release-build.sh`), and `.tool-versions` names them for `mise`
-and `asdf`. The Amp plugin's tests need `bun`.
+and `asdf`. The Amp and OpenCode plugin tests need `bun`.
 
 ```sh
 mix deps.get
@@ -57,8 +57,8 @@ release under `env -i` with a throwaway home and data folder.
 
 ## Tests
 
-The suite is ExUnit (`test/`) plus one Bun test for the Amp plugin (`test/amp/`, run with
-`bun test test/amp`). The tests use their own folder, database and socket under
+The suite is ExUnit (`test/`) plus Bun tests for the Amp and OpenCode plugins
+(`bun test test/amp test/opencode`). The tests use their own folder, database and socket under
 `/tmp/hub-test-PID`, removed at the end (`config/test.exs`), so a test run never meets a
 running hub.
 
@@ -140,7 +140,7 @@ The gate is every check, once, on one commit, before it is merged to `main`:
    Over a load of 60 (`--load-hard`) it never runs: it waits for the load to fall, at most 30
    minutes, and then exits 2. At that load a run measures only the machine.
 3. It runs the format check, the compile with `--force --warnings-as-errors`, the whole suite
-   in partitions (the failures once more if any failed), `bun test test/amp`, the formula
+   in partitions (the failures once more if any failed), `bun test test/amp test/opencode`, the formula
    check (`rel/make-formula.sh --check`), the names and secrets checks, and checks that the
    head and the worktree did not change.
 4. It lists the TCP listeners and the install folder before and after, and prints what
@@ -195,7 +195,7 @@ meaning. `test/hub/wire_compat_test.exs` pins what an older client sends and rea
 byte. (`lib/hub/socket.ex`, its moduledoc)
 
 **Session numbers.** A number is `<harness>:<session id>` (`claude:…`, `codex:…`, `amp:…`,
-`antigravity:…`): one per agent session, kept across compaction and resume, new after Claude
+`antigravity:…`, `opencode:ses_…`): one per agent session, kept across compaction and resume, new after Claude
 Code's `/clear` or a new Codex thread. A client states its number when it attaches, with where
 it took it from (a hook's input, the environment, the harness's plugin, the tool call, or the
 environment the process started with, which can be stale after `/clear`). The first delivery

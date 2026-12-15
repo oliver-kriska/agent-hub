@@ -31,7 +31,7 @@
 #    files; the test files that name a module the diff changes (lib/, test/support/, the
 #    client's priv/hub/); and the
 #    guards from the table below (a path pattern, the tests it needs, and why). A change
-#    under priv/amp/ or test/amp/ adds bun test test/amp to the same line.
+#    under the Amp or OpenCode plugin or its tests adds both Bun suites to the same line.
 #    Over 25 files in all, the files found only by a module name are left to the gate: listed
 #    apart, not in the line (a change to lib/hub.ex names most hub tests); --all keeps them.
 # 3. With --run, it runs that line (only when the static checks passed) and ends with one
@@ -414,7 +414,7 @@ if [ "$all" = 0 ] && [ "$(grep -c . "$tmp/run")" -gt 25 ]; then
   gate_left=$(grep -c . "$tmp/by-module")
 fi
 bun=''
-grep -Eq '^(priv/amp/|test/amp/|package\.json$|bun\.lock)' "$tmp/files" && bun=1
+grep -Eq '^((priv|test)/(amp|opencode)/|package\.json$|bun\.lock)' "$tmp/files" && bun=1
 nt=$(grep -c . "$tmp/run")
 
 echo "== the tests this diff must run, and why"
@@ -425,7 +425,7 @@ if [ "$gate_left" != 0 ]; then
   echo "== named by module, left to the gate ($gate_left files; --all lists and runs them too)"
   sed 's/^/  /' "$tmp/by-module"
 fi
-[ -z "$bun" ] || echo "  bun test test/amp  (the diff touches the Amp plugin or its tests)"
+[ -z "$bun" ] || echo "  bun test test/amp test/opencode  (the diff touches a plugin or its tests)"
 
 line=''
 if [ "$nt" = 0 ] && [ -z "$bun" ]; then
@@ -435,14 +435,14 @@ else
   if [ -z "$bun" ]; then
     cmd="mix test $files"
   elif [ "$nt" = 0 ]; then
-    cmd="bun test test/amp"
+    cmd="bun test test/amp test/opencode"
   else
-    cmd="sh -c 'mix test $files && bun test test/amp'"
+    cmd="sh -c 'mix test $files && bun test test/amp test/opencode'"
   fi
   line="script/test-lock.sh --wait-max 15m --what worker-check -- $cmd"
   what="$nt files"
   [ "$nt" != 1 ] || what="1 file"
-  [ -z "$bun" ] || what="$what, and bun test test/amp"
+  [ -z "$bun" ] || what="$what, and bun test test/amp test/opencode"
   note tests "$what"
   [ "$gate_left" = 0 ] || note gate "$gate_left files named only by a module, left to the gate (over 25 in all; --all runs them)"
   note run "$line"
@@ -462,11 +462,11 @@ if [ "$run" = 1 ] && [ -n "$line" ]; then
       if [ -z "$bun" ]; then
         sh script/test-lock.sh --wait-max 15m --what worker-check -- mix test "$@"
       elif [ "$nt" = 0 ]; then
-        sh script/test-lock.sh --wait-max 15m --what worker-check -- bun test test/amp
+        sh script/test-lock.sh --wait-max 15m --what worker-check -- bun test test/amp test/opencode
       else
         # shellcheck disable=SC2016 # "$@" is the inner shell's
         sh script/test-lock.sh --wait-max 15m --what worker-check -- \
-          sh -c 'mix test "$@" && bun test test/amp' sh "$@"
+          sh -c 'mix test "$@" && bun test test/amp test/opencode' sh "$@"
       fi
       echo $? >"$tmp/rc"
     } 2>&1 | tee "$tmp/run.log"

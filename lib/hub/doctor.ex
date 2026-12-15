@@ -8,8 +8,8 @@ defmodule Hub.Doctor do
   It changes nothing: no file, no link, no settings, no hub data. It asks the hub one `held`
   question (the one `hub held` asks: no name, no presence, nothing written), reads the files
   `hub.setup` writes through the same functions setup uses (`Hub.Setup`,
-  `Hub.Setup.Claude`, `Hub.Setup.Codex`, `Hub.Setup.Antigravity`), and runs none of
-  `claude`, `codex`, `agy` or `amp` (a PATH lookup only). The home is written as `~`; no
+  `Hub.Setup.Claude`, `Hub.Setup.Codex`, `Hub.Setup.Antigravity`, `Hub.Setup.OpenCode`), and runs none of
+  `claude`, `codex`, `agy`, `opencode` or `amp` (a PATH lookup only). The home is written as `~`; no
   environment value and no secret is printed.
 
   Each group of checks has #{1_500} ms; the hub's answer #{1_000} ms. A group that runs over is
@@ -24,7 +24,7 @@ defmodule Hub.Doctor do
   - the caller: whether listening is off in the current folder (`hub listen off`'s list, or
     `HUB_LISTEN=off` in this environment), and, run by `hub doctor`, the name a `hub` command
     there would get and from where (worked out by the client, `HUB_DOCTOR_CALLER`);
-  - per harness (Claude Code, Amp, Codex, Antigravity): found or not and by what sign; the
+  - per harness (Claude Code, Amp, Codex, OpenCode, Antigravity): found or not and by what sign; the
     skill or plugin link; the MCP server entry (Amp's too, read from its settings file); the hook entries; for Antigravity whether the
     server and the hook agree about `--listen`, the settings `--listen` needs, and the choice
     setup recorded; for Claude Code and Codex one line on which hub tools a session may use
@@ -68,6 +68,7 @@ defmodule Hub.Doctor do
       build: Hub.Build.read(),
       start: start_command(setup),
       codex_exe: absolute_exe("codex"),
+      opencode_exe: absolute_exe("opencode"),
       agy_exe: absolute_exe("agy")
     })
     |> Hub.Setup.defaults()
@@ -126,6 +127,7 @@ defmodule Hub.Doctor do
       {"claude", &claude/1},
       {"amp", &amp/1},
       {"codex", &codex/1},
+      {"opencode", &opencode/1},
       {"antigravity", &antigravity/1},
       {"sessions", &sessions/1}
     ]
@@ -1055,6 +1057,79 @@ defmodule Hub.Doctor do
     end
   end
 
+  defp opencode(opts) do
+    dir = opts.opencode_config
+    add = "#{opts.command} --opencode"
+
+    if File.dir?(dir) or opts[:opencode_exe] != nil do
+      found = if File.dir?(dir), do: dir, else: "`opencode` on PATH"
+      install = Map.put(opts, :opencode, :add)
+
+      checks =
+        case Hub.Setup.OpenCode.status(opts) do
+          {:ok, file, _, config, state} ->
+            mcp =
+              case state do
+                :same ->
+                  check("opencode.mcp", :ok, "#{file}: mcp.hub runs this install's client", nil)
+
+                :absent ->
+                  check("opencode.mcp", :warn, "#{file}: no mcp.hub", add)
+              end
+
+            [mcp, opencode_allow(opts, file, config)]
+
+          {:error, why} ->
+            [
+              check(
+                "opencode.mcp",
+                :warn,
+                why,
+                "check the global OpenCode config before running #{add}"
+              )
+            ]
+        end
+
+      [check("opencode", :ok, "found: #{found}", nil)] ++
+        links(install, "opencode", Path.join(dir, "plugins")) ++
+        links(install, "opencode", Path.join(dir, "skills")) ++ checks
+    else
+      [check("opencode", :skipped, "not found: no #{dir}, no `opencode` on PATH", nil)]
+    end
+  end
+
+  defp opencode_allow(opts, file, config) do
+    {record, note} =
+      Hub.Setup.Allow.trusted(:opencode, Hub.Setup.record(opts.data_dir)["opencode_allow"], file)
+
+    present = Hub.Setup.OpenCode.present(config)
+    rules = if present == [], do: "none", else: Enum.join(present, ", ")
+    found = "#{file}: exact hub allows in permission: #{rules}"
+    found = if note, do: found <> "; " <> Hub.Setup.Allow.doctor_note(note), else: found
+    missing = if record, do: record["wrote"] -- present, else: []
+
+    found =
+      if missing == [],
+        do: found,
+        else: found <> "; changed or removed by hand: #{Enum.join(missing, ", ")}"
+
+    case Hub.Setup.OpenCode.protected(config, Hub.Setup.Allow.opencode_rules(:all) -- present) do
+      {:ok, []} ->
+        check("opencode.allow", :ok, found, nil)
+
+      {:ok, skipped} ->
+        check(
+          "opencode.allow",
+          :ok,
+          found <> "; existing rules left alone: #{Enum.join(skipped, ", ")}",
+          nil
+        )
+
+      {:error, why} ->
+        check("opencode.allow", :warn, "#{file}: #{why}", nil)
+    end
+  end
+
   defp codex(opts) do
     case Hub.Setup.Codex.plan(Map.put(opts, :codex, nil)) do
       :none ->
@@ -1366,6 +1441,9 @@ defmodule Hub.Doctor do
         "starts again; an MCP server only when the session restarts"
 
   defp restart_for("amp"), do: "Amp: restart Amp (its listener and MCP server start with it)"
+
+  defp restart_for("opencode"),
+    do: "OpenCode: restart OpenCode to reload the plugin and MCP server"
 
   defp restart_for("codex"),
     do: "Codex: restart the session (its MCP server and its push start with it)"
@@ -1680,11 +1758,13 @@ defmodule Hub.Doctor do
   defp step_dest({:unchecked, dest, _}), do: dest
 
   defp link_check(id, step, opts) do
-    # a plain run does not link Antigravity's skill
+    # a plain run does not install the optional links
     setup =
-      if String.starts_with?(id, "antigravity."),
-        do: "#{opts.command} --antigravity",
-        else: opts.command
+      case id do
+        "antigravity." <> _ -> "#{opts.command} --antigravity"
+        "opencode." <> _ -> "#{opts.command} --opencode"
+        _ -> opts.command
+      end
 
     case step do
       {:right, dest, _} ->

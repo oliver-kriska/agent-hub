@@ -147,17 +147,17 @@ defmodule Hub.WorkerCheckTest do
                "(script/worker-check.sh)"
   end
 
-  test "the Amp plugin: bun test test/amp on the same line", ctx do
+  test "the plugins: both Bun suites on the same line", ctx do
     put(ctx.repo, "priv/amp/hub-inbox.ts", "x\n")
     {0, out} = check(ctx)
-    assert line(out, "tests") == "0 files, and bun test test/amp"
-    assert line(out, "run") =~ ~r/-- bun test test\/amp$/
+    assert line(out, "tests") == "0 files, and bun test test/amp test/opencode"
+    assert line(out, "run") =~ ~r/-- bun test test\/amp test\/opencode$/
 
     put(ctx.repo, "lib/demo/foo.ex", "defmodule Demo.Foo do\nend\n")
     {0, out} = check(ctx)
 
     assert line(out, "run") =~
-             "-- sh -c 'mix test test/demo/alias_test.exs test/demo/foo_test.exs && bun test test/amp'"
+             "-- sh -c 'mix test test/demo/alias_test.exs test/demo/foo_test.exs && bun test test/amp test/opencode'"
   end
 
   test "nothing to run: says so, and the static checks alone decide", ctx do

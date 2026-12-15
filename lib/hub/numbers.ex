@@ -63,7 +63,7 @@ defmodule Hub.Numbers do
   @table __MODULE__
   @fresh ~w(hook env plugin call)
   @froms ["start" | @fresh]
-  @format ~r/\A(claude|codex|amp|antigravity):[A-Za-z0-9._-]{1,128}\z/
+  @format ~r/\A(?:(?:claude|codex|amp|antigravity):[A-Za-z0-9._-]{1,128}|opencode:ses_[A-Za-z0-9]{1,40})\z/
   # as `Hub.Tools` takes an agent key
   @key_bytes 80
   # how long a start-up claim waits for another claim of its number (`claiming/2`)

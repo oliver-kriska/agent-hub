@@ -1,9 +1,10 @@
 defmodule Mix.Tasks.Hub.Setup do
   @shortdoc "Link the hub skills and Amp plugins into your home directory, now and at every hub start"
   @moduledoc """
-      mix hub.setup [--dry-run] [--force] [--copy | --remove] [--hooks] [--rearm | --no-rearm] [--codex] [--allow-tools[=read|all] | --no-allow-tools] [--antigravity]
+      mix hub.setup [--dry-run] [--force] [--copy | --remove] [--hooks] [--rearm | --no-rearm] [--codex] [--opencode] [--allow-tools[=read|all] | --no-allow-tools] [--antigravity]
       mix hub.setup --remove-hooks [--dry-run]
       mix hub.setup --remove-codex [--dry-run]
+      mix hub.setup --remove-opencode [--dry-run]
       mix hub.setup --remove-antigravity [--dry-run]
 
   Links `~/.claude/skills/hub` to the hub skill and `~/.config/amp/plugins/hub-inbox.ts` to
@@ -115,8 +116,17 @@ defmodule Mix.Tasks.Hub.Setup do
   - `--remove-codex` takes out that table and those hooks and does nothing else. A file left
     empty is deleted (a link is kept, emptied). Codex's records of your trust stay.
 
+  OpenCode 1.x (opt-in), under `$XDG_CONFIG_HOME/opencode` (else `~/.config/opencode`):
+
+  - `--opencode` adds the local server `mcp.hub` to `opencode.json` (or the existing
+    `opencode.jsonc`), keeping comments and backing up a file before changing it. It links
+    `plugins/hub-inbox.ts` and `skills/hub`. Restart OpenCode to load the plugin.
+  - `--allow-tools` uses the tiers below and exact `permission.hub_TOOL` rules, leaving
+    existing rules and denials alone. `--no-allow-tools` takes out only recorded allows.
+  - `--remove-opencode` takes out this server, the recorded allows and the two links alone.
+
   The hub's own tools in Claude Code and Codex (opt-in, `Hub.Setup.Allow`). Without a flag
-  setup writes no permission rule, and each session asks its person before it uses a hub tool.
+  setup writes no permission rule.
 
   - `--allow-tools`, with `--hooks`, `--codex` or both: one rule per hub tool, by its exact
     name, for the read tools (`whoami`, `agents`, `status`, `inbox`, `channel`) and the reply
@@ -196,6 +206,8 @@ defmodule Mix.Tasks.Hub.Setup do
     remove_hooks: :boolean,
     codex: :boolean,
     remove_codex: :boolean,
+    opencode: :boolean,
+    remove_opencode: :boolean,
     antigravity: :boolean,
     remove_antigravity: :boolean,
     allow_tools: :boolean,
@@ -204,7 +216,7 @@ defmodule Mix.Tasks.Hub.Setup do
   ]
 
   # the taking-out options: one a run
-  @removes [:remove, :remove_hooks, :remove_codex, :remove_antigravity]
+  @removes [:remove, :remove_hooks, :remove_codex, :remove_opencode, :remove_antigravity]
 
   @doc false
   def switches, do: @switches
@@ -246,10 +258,12 @@ defmodule Mix.Tasks.Hub.Setup do
       dry_run: opts[:dry_run] == true,
       hooks: hooks_choice(opts),
       codex: codex_choice(opts),
+      opencode: opencode_choice(opts),
       antigravity: antigravity_choice(opts),
       antigravity_allow: opts[:antigravity] == true and opts[:allow_tools] in [true, "all"],
       claude_allow: if(opts[:hooks] == true, do: allow),
       codex_allow: if(opts[:codex] == true, do: allow),
+      opencode_allow: if(opts[:opencode] == true, do: allow),
       antigravity_listen: opts[:listen],
       rearm: opts[:rearm]
     ]
@@ -283,32 +297,33 @@ defmodule Mix.Tasks.Hub.Setup do
          Enum.all?(opts, fn {k, v} -> k in [:dry_run | @removes] or v != true end),
        do: Hub.CLI.fail!(one_remove(command, removes, opts[:dry_run] == true))
 
+    tiered? = Enum.any?([:hooks, :codex, :opencode], &(opts[&1] == true))
+
     bad? =
       args != [] ||
         (opts[:remove] &&
-           (opts[:copy] || opts[:force] || opts[:hooks] || opts[:codex] || opts[:antigravity])) ||
+           (opts[:copy] || opts[:force] || tiered? || opts[:antigravity])) ||
         (opts[:remove_hooks] && other_than_dry_run?.(:remove_hooks)) ||
         (opts[:remove_codex] && other_than_dry_run?.(:remove_codex)) ||
+        (opts[:remove_opencode] && other_than_dry_run?.(:remove_opencode)) ||
         (opts[:remove_antigravity] && other_than_dry_run?.(:remove_antigravity)) ||
         (tier != nil and tier not in ["read", "all"]) ||
-        (allow != nil and !(opts[:hooks] || opts[:codex] || opts[:antigravity])) ||
-        (allow == false and !(opts[:hooks] || opts[:codex])) ||
+        (allow != nil and not tiered? and opts[:antigravity] != true) ||
+        (allow == false and not tiered?) ||
         Enum.count(argv, &(&1 in ["--allow-tools", "--no-allow-tools"])) > 1 ||
         (opts[:listen] != nil && opts[:antigravity] != true) ||
-        (opts[:rearm] != nil &&
-           (opts[:remove] || opts[:remove_hooks] || opts[:remove_codex] ||
-              opts[:remove_antigravity]))
+        (opts[:rearm] != nil and removes != [])
 
     if bad?, do: Hub.CLI.fail!(usage(command) <> "\n\nWhat each option does: #{command} --help")
 
     # one flag, two meanings: Claude Code's and Codex's tiers, Antigravity's every tool
-    if allow != nil and opts[:antigravity] == true and (opts[:hooks] || opts[:codex]),
+    if allow != nil and opts[:antigravity] == true and tiered?,
       do: Hub.CLI.fail!(two_runs(command, opts, tier))
 
     if allow == "read" and opts[:antigravity] == true,
       do:
         Hub.CLI.fail!(
-          "#{command}: --allow-tools=read is for --hooks and --codex; Antigravity's " <>
+          "#{command}: --allow-tools=read is for --hooks and --codex and --opencode; Antigravity's " <>
             "--allow-tools allows every hub tool. Run them one at a time."
         )
 
@@ -317,10 +332,11 @@ defmodule Mix.Tasks.Hub.Setup do
 
   defp usage(command) do
     "usage: #{command} [--dry-run] [--force] [--copy | --remove] [--hooks] [--rearm | --no-rearm] [--codex] " <>
-      "[--allow-tools[=read|all] | --no-allow-tools] " <>
+      "[--opencode] [--allow-tools[=read|all] | --no-allow-tools] " <>
       "[--antigravity [--allow-tools] [--listen | --no-listen]]\n" <>
       "       #{command} --remove-hooks [--dry-run]\n" <>
       "       #{command} --remove-codex [--dry-run]\n" <>
+      "       #{command} --remove-opencode [--dry-run]\n" <>
       "       #{command} --remove-antigravity [--dry-run]"
   end
 
@@ -356,15 +372,18 @@ defmodule Mix.Tasks.Hub.Setup do
       --no-rearm                Claude Code: take those two entries out, and keep them out until
                                 --rearm (recorded)
       --codex                   Codex: the hub's MCP server in config.toml and its hooks in hooks.json
+      --opencode                OpenCode: the hub's MCP server in opencode.json or opencode.jsonc,
+                                the inbox plugin and the skill; back up the config before editing
       --antigravity             Antigravity CLI (agy): the hub's MCP server, its hook and the skill,
                                 under ~/.gemini/config
       --listen, --no-listen     with --antigravity: an agy conversation whose turn ended waits on
                                 the hub for its next item (recorded; --no-listen turns it off)
-      --allow-tools[=read|all]  with --hooks, --codex or both: let a session use the hub's own tools
+      --allow-tools[=read|all]  with --hooks, --codex or --opencode: let a session use hub tools
                                 without asking you (the tiers below)
       --allow-tools             with --antigravity: every hub tool in agy (=all the same, =read refused)
-      --no-allow-tools          with --hooks or --codex: take out the rules setup recorded writing
+      --no-allow-tools          with --hooks, --codex or --opencode: remove recorded rules only
       --copy                    copy the skill and plugin instead of linking them
+                                (OpenCode's plugin always needs a link to find the hub)
       --force                   replace something else at the skill's or the plugin's place
 
     Taking out (each alone, or with --dry-run):
@@ -373,9 +392,10 @@ defmodule Mix.Tasks.Hub.Setup do
                                 (the MCP server stays; it names the line that takes it out)
       --remove-codex            the hub's table in config.toml (every approval in it, Codex's own
                                 too) and its hooks in hooks.json
+      --remove-opencode         OpenCode's hub server, recorded allow rules, plugin and skill links
       --remove-antigravity      the hub's server, hook, mcp(hub/TOOL) rules and skill link in agy
 
-    --allow-tools for --hooks and --codex: one rule per hub tool, by its exact name.
+    --allow-tools for --hooks, --codex and --opencode: one rule per hub tool, by its exact name.
       read tools:   #{tools.(:read)}
       reply tools:  #{tools.(:reply)}
       start tools:  #{tools.(:start)}
@@ -385,13 +405,13 @@ defmodule Mix.Tasks.Hub.Setup do
     #{Hub.Setup.Allow.not_requests()}
 
     Refused (exit 1, nothing changed):
-      --allow-tools or --no-allow-tools in a run with --antigravity and --hooks or --codex
+      --allow-tools or --no-allow-tools in a run with --antigravity and --hooks, --codex or --opencode
         (it names the two runs to make instead); --allow-tools=read with --antigravity
-      --allow-tools without --hooks, --codex or --antigravity; --no-allow-tools without --hooks
-        or --codex; more than one of --allow-tools and --no-allow-tools
+      --allow-tools without --hooks, --codex, --opencode or --antigravity; --no-allow-tools without
+        --hooks, --codex or --opencode; more than one of --allow-tools and --no-allow-tools
       --listen or --no-listen without --antigravity
       --rearm or --no-rearm with a --remove option; --remove with any setting-up option
-      more than one of --remove, --remove-hooks, --remove-codex and --remove-antigravity (it
+      more than one of --remove, --remove-hooks, --remove-codex, --remove-opencode and --remove-antigravity (it
         names the runs to make instead, one at a time)
       any argument that is not an option; an --allow-tools= value other than read or all
 
@@ -405,7 +425,9 @@ defmodule Mix.Tasks.Hub.Setup do
 
   defp two_runs(command, opts, tier) do
     harnesses =
-      for {key, flag} <- [hooks: "--hooks", codex: "--codex"], opts[key] == true, do: flag
+      for {key, flag} <- [hooks: "--hooks", codex: "--codex", opencode: "--opencode"],
+          opts[key] == true,
+          do: flag
 
     flag =
       case opts[:allow_tools] do
@@ -489,6 +511,14 @@ defmodule Mix.Tasks.Hub.Setup do
     cond do
       opts[:codex] == true -> :add
       opts[:remove_codex] == true -> :remove
+      true -> nil
+    end
+  end
+
+  defp opencode_choice(opts) do
+    cond do
+      opts[:opencode] == true -> :add
+      opts[:remove_opencode] == true -> :remove
       true -> nil
     end
   end

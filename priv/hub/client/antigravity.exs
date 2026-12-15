@@ -1,5 +1,8 @@
 defmodule HubMcpRouted do
   @moduledoc """
+  OpenCode and Antigravity share this router. OpenCode's plugin stamps the arguments before
+  the MCP call (`tool.execute.before`); those keys stop here, before the tool sees them.
+
   `hub mcp --harness antigravity`: the MCP server Antigravity's CLI starts, one per `agy`
   process, which serves every conversation of that process (its chats, and the subagents they
   start). So a conversation is the session here, not the process: each tool call carries its
@@ -35,12 +38,12 @@ defmodule HubMcpRouted do
   def main(socket, explicit, opts) do
     parent = self()
     spawn_link(fn -> stdin_loop(parent) end)
-    # no push: nothing in Antigravity shows a pushed event
-    opts = opts |> Keyword.put(:push, false) |> Keyword.put(:harness, "antigravity")
+    opts = Keyword.put(opts, :push, false)
+    opts = if opts[:harness] == "opencode", do: Keyword.delete(opts, :listen), else: opts
     chain = HubProcs.chain()
 
     state =
-      case cli(chain) do
+      case host(opts[:harness], chain) do
         {:ok, agy} ->
           plan = explicit |> HubName.plan(:mcp, Keyword.put(opts, :chain, chain)) |> HubName.settle(socket)
           holder(%{socket: socket, plan: plan, opts: opts, agy: agy, convs: %{}, refused: nil, holder: nil, secret: nil,
@@ -209,6 +212,14 @@ defmodule HubMcpRouted do
     %{state | secret: keep(secret, state.secret)}
   end
 
+  defp host("antigravity", chain), do: cli(chain)
+  defp host("opencode", chain) do
+    case HubName.agent(chain, :cli, []) do
+      %{harness: "opencode"} = agent -> {:ok, Map.take(agent, [:pid, :started])}
+      _ -> {:no, "Start the hub MCP server from OpenCode with the hub plugin installed. Nothing was sent."}
+    end
+  end
+
   @doc """
   The `agy` process this server runs under (`%{pid, started}`), or `{:no, why}`: the
   nearest process above it that is not a shell or launcher must be `agy`.
@@ -303,8 +314,8 @@ defmodule HubMcpRouted do
         respond(id, %{})
         state
 
-      {:ok, %{"method" => "tools/call", "id" => id, "params" => %{} = p}} ->
-        call(id, p, line, state)
+      {:ok, %{"method" => "tools/call", "id" => id, "params" => %{} = p} = m} ->
+        if state.opts[:harness] == "opencode", do: opencode_call(id, p, m, state), else: call(id, p, line, state)
 
       # a call given up: its conversation's process knows it (the others ignore the id)
       {:ok, %{"method" => "notifications/cancelled"}} ->
@@ -339,6 +350,42 @@ defmodule HubMcpRouted do
           "It does not return on a timer. If it ends in an error, do not call it again on your own: " <>
           "you are told when to call it.",
       "inputSchema" => %{"type" => "object", "properties" => %{}}}
+  end
+
+  @opencode_id ~r/\Ases_[A-Za-z0-9]{1,40}\z/
+  defp opencode_id?(id), do: is_binary(id) and Regex.match?(@opencode_id, id)
+
+  defp opencode_call(id, p, m, state) do
+    args = p["arguments"]
+    cond do
+      state.refused -> result(id, state.refused); state
+      p["name"] not in HubCli.tool_names() -> result(id, "unknown tool #{inspect_name(p["name"])}"); state
+      not is_map(args) or not opencode_id?(args["_hub_session"]) or not opencode_id?(args["_hub_root"]) ->
+        result(id, "Missing OpenCode session ID. Check the hub plugin with `hub doctor` and restart OpenCode. Nothing was sent.")
+        state
+      true ->
+        session = args["_hub_session"]
+        root = args["_hub_root"]
+        keys = %{session: "opencode:" <> session, session_from: "plugin",
+                 session_agent: %{"pid" => state.agy.pid, "started" => state.agy.started, "thread" => session}}
+        keys = if root == session, do: keys, else: Map.put(keys, :session_root, "opencode:" <> root)
+        line = JSON.encode!(put_in(m, ["params", "arguments"], Map.drop(args, ["_hub_session", "_hub_root"])))
+        state |> poke() |> send_to(keys, line)
+    end
+  end
+
+  # An opaque mark only: the plugin adds a fixed reminder, never the mail or a new turn.
+  def opencode_mail(socket, id) do
+    with true <- opencode_id?(id),
+         nil <- HubCli.socket_path_error(socket),
+         nil <- HubCli.trust_error(socket),
+         nil <- ListenOff.why_off(socket, File.cwd!()),
+         %{"new" => true, "mark" => mark} <- AntigravityHook.mail(socket, "opencode:" <> id, nil, nil),
+         true <- is_binary(mark) and Regex.match?(~r/\A[0-9a-f]{16}\z/, mark) do
+      IO.puts(mark)
+    else
+      _ -> :ok
+    end
   end
 
   defp call(id, p, line, state) do
@@ -611,7 +658,7 @@ defmodule AntigravityHook do
          nil <- HubCli.trust_error(socket) do
       # a child is told only of what is bound to it: its process's name does not count
       agent = if(is_nil(root), do: agy.())
-      reply = ask(socket, number(id), root && number(root), agent)
+      reply = mail(socket, number(id), root && number(root), agent)
 
       cond do
         mail = mail? && remind(socket, event, id, reply) -> mail
@@ -711,7 +758,7 @@ defmodule AntigravityHook do
   defp say("Stop"), do: %{"decision" => "continue", "reason" => @line}
 
   # the hub's `mail` reply (a map), or nil when it failed
-  defp ask(socket, number, root, agent) do
+  def mail(socket, number, root, agent) do
     task =
       Task.async(fn ->
         with {:ok, sock} <- :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false], @budget_ms) do

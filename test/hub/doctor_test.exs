@@ -27,6 +27,7 @@ defmodule Hub.DoctorTest do
           {"bin/hub", ""},
           {"releases/start_erl.data", "17 v2"},
           {"skills/hub/SKILL.md", "skill"},
+          {"opencode/hub-inbox.ts", "OpenCode plugin\n"},
           {"amp/hub-inbox.ts", "plugin\n"}
         ] do
       File.mkdir_p!(Path.dirname(Path.join(root, path)))
@@ -98,12 +99,45 @@ defmodule Hub.DoctorTest do
     assert %{status: :fail} = by_id(checks, "hub.answers")
     assert %{status: :skipped} = by_id(checks, "hub.build")
 
-    for harness <- ~w(claude amp codex antigravity),
+    for harness <- ~w(claude amp codex opencode antigravity),
         do: assert(%{status: :skipped} = by_id(checks, harness))
 
     assert Hub.Doctor.exit_status(checks) == 1
     # the home as ~, nowhere the throwaway home's own path
     refute Enum.any?(checks, &String.contains?(&1.found <> (&1.fix || ""), ctx.home))
+  end
+
+  test "OpenCode checks the config, inbox plugin and skill without running the harness", ctx do
+    o = opts(ctx, %{opencode_exe: "/unused/opencode"})
+    dir = o.opencode_config
+    empty = Hub.Doctor.checks(o)
+
+    for id <- ~w(opencode.plugin opencode.skill opencode.mcp) do
+      assert %{status: :warn, fix: "hubctl hub.setup --opencode"} = by_id(empty, id)
+    end
+
+    refute File.exists?(dir)
+    path = Path.join(dir, "opencode.jsonc")
+    write!(path, "// OpenCode\n{\"permission\":{\"hub_answer\":\"deny\"},}\n")
+
+    ExUnit.CaptureIO.capture_io(fn ->
+      Hub.Setup.run(%{o | opencode: :add, opencode_allow: :reply, dry_run: false})
+    end)
+
+    checks = Hub.Doctor.checks(o)
+
+    for id <- ~w(opencode opencode.plugin opencode.skill opencode.mcp opencode.allow) do
+      assert %{status: :ok} = by_id(checks, id)
+    end
+
+    assert by_id(checks, "opencode.allow").found =~ "hub_inbox"
+    assert by_id(checks, "opencode.mcp").found =~ "~/.config/opencode/opencode.jsonc"
+    other = ~s({"mcp":{"hub":{"type":"remote","url":"do-not-print"}}})
+    File.write!(path, other)
+    checks = Hub.Doctor.checks(o)
+    assert %{status: :warn} = by_id(checks, "opencode.mcp")
+    refute Hub.Doctor.text(checks) =~ "do-not-print"
+    assert File.read!(path) == other
   end
 
   test "codex.mcp: an older table of the hub's, and the command that updates it", ctx do

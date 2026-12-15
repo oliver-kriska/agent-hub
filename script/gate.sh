@@ -24,7 +24,7 @@
 #        The log of each partition that failed is kept as tmp/gate/first-failures-I.log
 #        before the rerun writes over it (rerun-failures-I.log for a rerun's), and the
 #        summary names those partitions and shows the first 20 lines of each failure;
-#      - bun test test/amp, and once more when it failed. The first run's log stays as
+#      - bun test test/amp test/opencode, and once more when it failed. The first run's log stays as
 #        tmp/gate/bun.log (the rerun's is bun-rerun.log), and the summary names the tests that
 #        failed in it;
 #      - sh rel/make-formula.sh --check (a tree with no Formula/ folder: a line saying so);
@@ -393,14 +393,14 @@ bun_failed() {
 }
 # bun once more when it failed (a test's time limit under load, as the suite's rerun): the
 # first run's log stays as bun.log
-if step bun "$out/bun.log" bun test test/amp; then
+if step bun "$out/bun.log" bun test test/amp test/opencode; then
   bun_counts "$out/bun.log" bun
 else
   bun_counts "$out/bun.log" bun
   bun_failed "$out/bun.log"
-  echo "== bun rerun: bun test test/amp"
+  echo "== bun rerun: bun test test/amp test/opencode"
   s=$(date +%s)
-  run bun test test/amp >"$out/bun-rerun.log" 2>&1
+  run bun test test/amp test/opencode >"$out/bun-rerun.log" 2>&1
   rc2=$?
   if [ "$rc2" = 0 ]; then
     bun_flaky=1
