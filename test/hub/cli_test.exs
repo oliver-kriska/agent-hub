@@ -527,12 +527,20 @@ defmodule Hub.CliTest do
   end
 
   describe "next" do
-    # The CLI's connection holds an inbox wait (elixir's start-up takes a while).
+    # The previous inbox command can disconnect between lookup and get_state
+    # while the next CLI starts. Wait for the connection that actually holds a wait.
     defp await_waiting(name) do
       await_child(fn ->
         case Registry.lookup(Hub.Presence, name) do
-          [{conn, _}] -> map_size(:sys.get_state(conn).waits) == 1
-          _ -> false
+          [{conn, _}] ->
+            try do
+              map_size(:sys.get_state(conn).waits) == 1
+            catch
+              :exit, {reason, _} when reason in [:noproc, :normal] -> false
+            end
+
+          _ ->
+            false
         end
       end)
     end
