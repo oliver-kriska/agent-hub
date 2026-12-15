@@ -15,6 +15,11 @@ running clients, which led to the changes in chief 0.1.0-pre.9 described under U
 were tested in a throwaway Homebrew and with a packaged build whose release folder was
 deleted under it.
 
+**State (2026-12-15):** a plain `brew upgrade` on a real setup, from agent-hub 0.1.0-pre.40 to
+0.1.0, needed no step. The hub, started with `hubd start`, logged the new build about a
+minute after the install and ran 0.1.0 within about two minutes of it. A call from before
+the upgrade read back as answered, and `hub doctor` reported no failure.
+
 The shell blocks on this page have no `#` comments on purpose: macOS's zsh does not treat `#`
 as a comment when you paste into it.
 
