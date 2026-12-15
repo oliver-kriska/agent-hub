@@ -221,7 +221,8 @@ defmodule Hub.SocketTest do
     File.chmod!(dir, 0o775)
     assert Hub.Socket.writable_parent(path, uid) =~ "chmod go-w"
     refute Hub.Socket.writable_parent(path, uid + 1) =~ "chmod"
-    File.chmod!(dir, 0o1777)
+    # File.chmod!/2 drops the sticky bit.
+    assert {_, 0} = System.cmd("chmod", ["1777", dir])
     assert Hub.Socket.writable_parent(path, uid) == nil
   end
 
