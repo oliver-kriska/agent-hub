@@ -1,0 +1,72 @@
+#!/bin/sh
+# Trial the published bytes, not the build tree. Only the image builds use the
+# network. No checkout, data directory or Docker socket is mounted in a trial.
+set -eu
+
+refuse() { echo "release-linux-trial: not started: $1" >&2; exit 2; }
+usage() { refuse 'usage: script/release-linux-trial.sh [--from OLDER_ARCHIVE] ARCHIVE'; }
+
+from=
+if [ "${1:-}" = --from ]; then
+  [ "$#" = 3 ] && [ -n "$2" ] || usage
+  from=$2
+  shift 2
+fi
+[ "$#" = 1 ] || usage
+case $1 in ''|-*) usage ;; esac
+
+here=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
+tmp=$(mktemp -d)
+cleanup() {
+  if [ -s "$tmp/cid" ]; then docker rm -f "$(cat "$tmp/cid")" >/dev/null 2>&1 || :; fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# Check the copy we will actually send. Compare the whole sidecar, including
+# the basename, rather than letting a checksum file choose what to read.
+stage() {
+  name=${1##*/}
+  version=${name#agent-hub-}
+  version=${version%-linux-arm64.tar.gz}
+  case $version in ''|*[!0-9A-Za-z.+-]*) refuse "bad version in $name" ;; esac
+  [ "$name" = "agent-hub-$version-linux-arm64.tar.gz" ] || refuse "not a Linux arm64 archive: $name"
+  [ -f "$1" ] && [ -f "$1.sha256" ] || refuse "need $1 and $1.sha256"
+  [ ! -e "$tmp/$name" ] || refuse 'the older version must differ from the new one'
+  cp -- "$1" "$tmp/$name"
+  (cd "$tmp" && shasum -a 256 "$name") >"$tmp/check"
+  cmp -s "$tmp/check" "$1.sha256" || refuse "$1 does not match $1.sha256"
+  echo "sha256 ok: $name"
+}
+
+stage "$1"
+new=$version
+old=
+if [ -n "$from" ]; then
+  stage "$from"
+  old=$version
+else
+  echo 'upgrade skipped (no --from archive)'
+fi
+cp "$here/linux-trial.sh" "$tmp/"
+(cd "$tmp" && tar --format=ustar -cf trial.tar linux-trial.sh agent-hub-*.tar.gz)
+
+for distro in debian12 ubuntu2204 ubuntu2404; do
+  for target in runtime no-perl no-ps; do
+    echo "==== $distro linux/arm64: $target"
+    image=$(docker build -q --platform linux/arm64 --build-arg DISTRO="$distro" \
+      --target "$target" - <"$here/linux-trial.Dockerfile")
+    docker create --platform linux/arm64 --init --network none --cidfile "$tmp/cid" -i \
+      "$image" env -i HOME=/home/tester PATH=/usr/bin:/bin LANG=C.UTF-8 RELEASE_DISTRIBUTION=none \
+      timeout -k 10 420 sh -ec 'tar -xf -; exec sh linux-trial.sh "$@"' sh \
+      "$target" "$new" "$old" >/dev/null
+    cid=$(cat "$tmp/cid")
+    docker start -ai "$cid" <"$tmp/trial.tar"
+    docker rm "$cid" >/dev/null
+    rm "$tmp/cid"
+  done
+done
+echo "==== Linux arm64 release trial passed: $new"

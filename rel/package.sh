@@ -1,7 +1,7 @@
 #!/bin/sh
-# Build the archive to hand to another Mac: a fresh prod release (it carries its own Erlang
-# runtime, OpenSSL linked in and SQLite in its NIF, so the receiver installs nothing), packed
-# as _build/package/agent-hub-<version>-macos-<arch>.tar.gz with a .sha256 beside it.
+# Build the macOS archive here. For Linux use script/release-linux.sh: it runs this same
+# assembly in a pinned container with a git archive instead of the host checkout.
+# Both include Erlang, OpenSSL and SQLite and have a .sha256 beside the .tar.gz.
 # Unpacked, it is one directory, agent-hub-<version>/. Nothing is uploaded or published here.
 #
 # The version is `git describe --tags` of the commit, without the leading v:
@@ -23,24 +23,31 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-[ "$(uname -s)" = Darwin ] || { echo "package.sh: builds macOS archives only" >&2; exit 1; }
-
-# Built from a commit, or the version would not say what is inside.
-if [ -n "$(git status --porcelain)" ]; then
-  echo "package.sh: the checkout has changes that are not committed; commit them or build elsewhere" >&2
-  exit 1
-fi
-
-describe=$(git describe --tags --match 'v[0-9]*' 2>/dev/null) || {
-  echo "package.sh: no v* tag before this commit (git fetch --tags, or tag one: git tag v0.1.0-pre.1)" >&2
-  exit 1
-}
-version="${describe#v}"
+case $(uname -s) in
+  Darwin)
+    platform=macos
+    arch=$(uname -m)
+    if [ -n "$(git status --porcelain)" ]; then
+      echo "package.sh: the checkout has changes that are not committed; commit them or build elsewhere" >&2
+      exit 1
+    fi
+    commit=$(git rev-parse HEAD)
+    describe=$(git describe --tags --match 'v[0-9]*' "$commit")
+    version=${describe#v}
+    stamp=$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y%m%d%H%M.%S "$commit")
+    ;;
+  Linux)
+    [ "$#" = 3 ] && [ "$(uname -m)" = aarch64 ] || { echo 'use script/release-linux.sh' >&2; exit 1; }
+    platform=linux
+    arch=arm64
+    version=$1 commit=$2 stamp=$3
+    ;;
+  *) exit 1 ;;
+esac
 # The version names files and the archive's top directory (bsdtar's -s rule uses |).
 case "$version" in
   *[!0-9A-Za-z.+-]* | "") echo "package.sh: version '$version' (from tag) has characters other than 0-9 A-Z a-z . + -" >&2; exit 1 ;;
 esac
-commit=$(git rev-parse HEAD)
 
 # Compiled code keeps the path of the folder it was built in: not a home folder, nor one
 # named after its owner (rel/check-paths.sh).
@@ -67,7 +74,10 @@ printf 'agent-hub %s (commit %s)\n' "$version" "$commit" > "$rel/BUILD"
   echo "package.sh: releases/$built/sys.config does not say RUNTIME_CONFIG=false: bin/hub would start through bin/hubd eval" >&2
   exit 1
 }
-bin_mode=$(stat -f %Lp "$rel/bin/hubd")
+case $platform in
+  macos) bin_mode=$(stat -f %Lp "$rel/bin/hubd") ;;
+  linux) bin_mode=$(stat -c %a "$rel/bin/hubd") ;;
+esac
 chmod a-x "$rel/bin/hubd"
 if "$rel/bin/hub" --help > /dev/null 2>&1; then direct=1; else direct=0; fi
 chmod "$bin_mode" "$rel/bin/hubd"
@@ -79,22 +89,34 @@ chmod "$bin_mode" "$rel/bin/hubd"
 # makes its own at its first `hubd` or `hubctl` command (rel/env.sh.eex). bin/hub needs none.
 rm -f "$rel/releases/COOKIE"
 
-arch=$(uname -m)
-# The notes promise Apple Silicon and macOS 15 or newer; an Erlang rebuilt against a
-# dynamic OpenSSL (or a newer SDK target) must not ship silently.
-rel/check-macho.sh "$rel" "$arch" 15.0
+case $platform in
+  macos) rel/check-macho.sh "$rel" "$arch" 15.0 ;;
+  linux)
+    # Give the bundled library a private name, so that even if removed it cannot
+    # silently resolve to the system's libcrypto.so.3.
+    set -- "$rel"/lib/crypto-*/priv/lib
+    crypto=$1
+    cp /opt/libcrypto.so.3 "$crypto/libhubcrypto.so.3"
+    patchelf --set-soname libhubcrypto.so.3 "$crypto/libhubcrypto.so.3"
+    for so in crypto.so otp_test_engine.so; do
+      # shellcheck disable=SC2016 # expanded by the ELF loader
+      patchelf --replace-needed libcrypto.so.3 libhubcrypto.so.3 --force-rpath --set-rpath '$ORIGIN' "$crypto/$so"
+    done
+    cp rel/linux/README.md "$rel/README.md"
+    rel/check-elf.sh "$rel"
+    ;;
+esac
 # Use the assembled release, not all of mix.lock (which includes build/test dependencies).
 rel/install-notices.sh "$rel"
 # ...and whatever else could bring the builder's home in: nothing of it ships.
 rel/check-paths.sh release "$rel"
 
-name="agent-hub-$version-macos-$arch"
+name="agent-hub-$version-$platform-$arch"
 out=_build/package
 mkdir -p "$out"
 rm -f "$out/$name.tar.gz" "$out/$name.tar.gz.sha256" "$out/$name.tar" "$out/$name.again.tar.gz"
 
 # Every file, folder and link at the commit's time (UTC both ways), not the build's
-stamp=$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y%m%d%H%M.%S "$commit")
 TZ=UTC0 find "$rel" -exec touch -h -t "$stamp" {} +
 (cd "$(dirname "$rel")" && find hubd | LC_ALL=C sort) >"$out/$name.list"
 
@@ -103,9 +125,13 @@ TZ=UTC0 find "$rel" -exec touch -h -t "$stamp" {} +
 # the build machine must not travel inside the archive); owner 0 with no names (the
 # builder's login name stays here); then gzip with no name or time in its header.
 pack() {
-  COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --uid 0 --gid 0 --numeric-owner \
+  # Linux file flags become SCHILY.fflags headers that GNU tar warns about on every file.
+  output=$1
+  set -- --no-mac-metadata --no-xattrs
+  if [ "$platform" = linux ]; then set -- "$@" --no-fflags; fi
+  COPYFILE_DISABLE=1 tar "$@" --uid 0 --gid 0 --numeric-owner \
     -C "$(dirname "$rel")" -n -T "$out/$name.list" -s "|^hubd|agent-hub-$version|" -cf "$out/$name.tar"
-  gzip -n -9 -c "$out/$name.tar" >"$1"
+  gzip -n -9 -c "$out/$name.tar" >"$output"
   rm -f "$out/$name.tar"
 }
 pack "$out/$name.tar.gz"

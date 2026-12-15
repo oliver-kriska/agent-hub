@@ -20,6 +20,14 @@ defmodule Hub.CheckPathsTest do
   end
 
   describe "folder: before a build" do
+    # ExUnit puts :tmp_dir inside the checkout, which can itself be under /home.
+    setup do
+      {path, 0} = System.cmd("mktemp", ["-d", "/tmp/release-test.XXXXXXXX"])
+      tmp = String.trim(path)
+      on_exit(fn -> File.rm_rf!(tmp) end)
+      %{tmp_dir: tmp}
+    end
+
     test "a folder outside the home and without the login name passes", %{tmp_dir: tmp} do
       home = dir!(Path.join(tmp, "home"))
       assert {"", 0} = check("folder", dir!(Path.join(tmp, "release-build")), home)
@@ -53,6 +61,22 @@ defmodule Hub.CheckPathsTest do
   end
 
   describe "release: after a build" do
+    if :os.type() == {:unix, :linux} do
+      test "rejects another user's home in binaries and the build tree in text", %{tmp_dir: tmp} do
+        home = dir!(Path.join(tmp, "home"))
+        rel = dir!(Path.join(tmp, "rel"))
+        file = Path.join(rel, "source")
+
+        for path <- ["/root/src", "/home/another/src", "/home/runner/private"] do
+          File.write!(file, <<0, 255, path::binary>>)
+          assert {_, 1} = check("release", rel, home)
+        end
+
+        File.write!(file, File.cwd!() <> "/deps")
+        assert {_, 1} = check("release", rel, home)
+      end
+    end
+
     test "no file holds the home: passes", %{tmp_dir: tmp} do
       home = dir!(Path.join(tmp, "home with space"))
       rel = dir!(Path.join(tmp, "rel/lib/app/ebin"))

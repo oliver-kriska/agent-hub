@@ -44,6 +44,7 @@ case "$mode" in
     real=$(cd "$dir" && pwd -P)
     held=""
     for path in "$(cd "$dir" && pwd -L)" "$real"; do
+      case "$path/" in /home/*|/root/*) held="a home folder" ;; esac
       while IFS= read -r home; do
         case "$path/" in "$home"/*) held="your home folder" ;; esac
       done < "$hf"
@@ -61,6 +62,14 @@ case "$mode" in
     while IFS= read -r home; do
       grep -rlF -- "$home" "$dir" >> "$list" || true
     done < "$hf"
+    if [ "$(uname -s)" = Linux ]; then
+      # The upstream Hex Elixir build has two public source prefixes in BEAM
+      # line tables. No other home, including root's, belongs in a release.
+      export LC_ALL=C
+      grep -ralP '/root/|/home/(?!runner/work/(elixir/elixir/lib/|_temp/\.setup-beam/otp/))' "$dir" >> "$list" || [ "$?" = 1 ]
+      # BEAMs carry neutral line tables, but no text file should need the checkout.
+      grep -rIlF -- "$(pwd -P)/" "$dir" >> "$list" || [ "$?" = 1 ]
+    fi
     count=$(sort -u "$list" | wc -l | tr -d ' ')
     if [ "$count" -gt 0 ]; then
       echo "check-paths: $count file(s) of the release hold your home folder's path, for example:" >&2

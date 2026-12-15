@@ -2,14 +2,12 @@ defmodule Hub.InstallNoticesTest do
   # rel/install-notices.sh: whether a release may ship, by its list of apps, its native files
   # and the notices rel/notices names. The script reads rel/notices beside itself, so it runs
   # as a copy in a made-up checkout against a made-up release; no build needed. The native
-  # files are a time-zone dataset (priv/release_ets/*.ets) and one Mach-O file copied from
+  # files are a time-zone dataset (priv/release_ets/*.ets) and one Mach-O or ELF file copied from
   # /usr/bin/true.
   use ExUnit.Case, async: true
 
   @moduletag :tmp_dir
   @script Path.expand("../../rel/install-notices.sh", __DIR__)
-  @mach_o :os.type() != {:unix, :darwin} &&
-            "needs Mach-O /usr/bin/true; restore with ELF inventory for the Linux archive"
 
   setup %{tmp_dir: tmp} do
     checkout = Path.join(tmp, "checkout")
@@ -24,7 +22,15 @@ defmodule Hub.InstallNoticesTest do
     lib/tz-3.0\ttz/LICENSE deps/tz/LICENSE.md\ttz\tthe time zones
     """)
 
-    write!(Path.join(notices, "README.md"), "notices\n")
+    inventory =
+      if :os.type() == {:unix, :linux} do
+        write!(Path.join(notices, "linux-arm64/runtime.tsv"), "")
+        Path.join(notices, "linux-arm64")
+      else
+        notices
+      end
+
+    write!(Path.join(inventory, "README.md"), "notices\n")
     write!(Path.join(notices, "otp/LICENSE.txt"), "otp text\n")
     write!(Path.join(notices, "tz/LICENSE"), "tz text\n")
     write!(Path.join(checkout, "deps/tz/LICENSE.md"), "tz from hex\n")
@@ -43,8 +49,8 @@ defmodule Hub.InstallNoticesTest do
         "#{hex}  #{path}\n"
       end
 
-    write!(Path.join(notices, "native.sha256"), Enum.join(sums))
-    %{checkout: checkout, notices: notices, rel: rel, tmp: tmp}
+    write!(Path.join(inventory, "native.sha256"), Enum.join(sums))
+    %{checkout: checkout, notices: notices, inventory: inventory, rel: rel, tmp: tmp}
   end
 
   defp write!(path, text) do
@@ -73,7 +79,6 @@ defmodule Hub.InstallNoticesTest do
     out
   end
 
-  @tag skip: @mach_o
   test "the good case: the texts, the README and the lists installed; one line", ctx do
     assert {0, "notices: installed THIRD-PARTY-NOTICES/README.md and 3 upstream texts\n", ""} =
              install(ctx)
@@ -84,15 +89,17 @@ defmodule Hub.InstallNoticesTest do
     # a deps/ text comes from the checkout's Hex package
     assert File.read!(Path.join(dest, "deps/tz/LICENSE.md")) == "tz from hex\n"
 
-    for f <- ["README.md", "components.tsv", "native.sha256"],
-        do: assert(File.read!(Path.join(dest, f)) == File.read!(Path.join(ctx.notices, f)))
+    for f <- ["README.md", "native.sha256"],
+        do: assert(File.read!(Path.join(dest, f)) == File.read!(Path.join(ctx.inventory, f)))
+
+    assert File.read!(Path.join(dest, "components.tsv")) ==
+             File.read!(Path.join(ctx.notices, "components.tsv"))
 
     # a second run refuses: the release is no longer fresh
     assert {1, "", "notices: THIRD-PARTY-NOTICES already exists; use a fresh release\n"} =
              install(ctx)
   end
 
-  @tag skip: @mach_o
   test "a notice named by components.tsv that is missing, or empty", ctx do
     File.rm!(Path.join(ctx.notices, "tz/LICENSE"))
     assert refused(ctx, "missing or empty notice: tz/LICENSE") == ""
@@ -105,7 +112,6 @@ defmodule Hub.InstallNoticesTest do
     assert refused(ctx, "missing or empty notice: deps/tz/LICENSE.md") == ""
   end
 
-  @tag skip: @mach_o
   test "a native file that differs from native.sha256, or a new one", ctx do
     write!(Path.join(ctx.rel, "lib/tz-3.0/priv/release_ets/2026a.ets"), "other zones\n")
     out = refused(ctx, "native code or data changed; review rel/notices")
