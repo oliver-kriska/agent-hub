@@ -360,14 +360,26 @@ defmodule Hub.StartWrapperTest do
     File.chmod!(file, 0o700)
     assert run.(file, []) == {"start dump=/dev/null seconds=", why.(file)}
 
-    # mode 700 with an extended attribute and an ACL for others: `ls -l` shows only `@`
     acl = Path.join(dir, "acl")
     File.mkdir_p!(acl)
     File.chmod!(acl, 0o700)
-    {_, 0} = System.cmd("/usr/bin/xattr", ["-w", "com.example.hub-test", "1", acl])
-    {_, 0} = System.cmd("/bin/chmod", ["+a", "group:staff allow list,search", acl])
-    assert {"drwx------@" <> _, 0} = System.cmd("/bin/ls", ["-ldL", acl])
-    assert run.(acl, []) == {"start dump=/dev/null seconds=", why.(acl)}
+
+    case :os.type() do
+      {:unix, :darwin} ->
+        # mode 700 with an extended attribute and an ACL for others: `ls -l` shows only `@`
+        {_, 0} = System.cmd("/usr/bin/xattr", ["-w", "com.example.hub-test", "1", acl])
+        {_, 0} = System.cmd("/bin/chmod", ["+a", "group:staff allow list,search", acl])
+        assert {"drwx------@" <> _, 0} = System.cmd("/bin/ls", ["-ldL", acl])
+        assert run.(acl, []) == {"start dump=/dev/null seconds=", why.(acl)}
+
+      {:unix, :linux} ->
+        # chmod changes the mask, not the named entry. Only the first grants access.
+        {_, 0} = System.cmd("setfacl", ["-m", "u:65534:rx", acl])
+        assert mode.(acl) == 0o750
+        assert run.(acl, []) == {"start dump=/dev/null seconds=", why.(acl)}
+        File.chmod!(acl, 0o700)
+        assert run.(acl, []) == {"start dump=#{acl}/erl_crash.dump seconds=", ""}
+    end
 
     # a link to a directory of the user's alone counts as that directory
     File.chmod!(open, 0o700)

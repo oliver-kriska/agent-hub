@@ -427,7 +427,7 @@ defmodule Hub.HubClientBuildTest do
     end
   end
 
-  test "wait-hook --rearm looks where the client finds its socket: HUB_SOCKET, HUB_HOME, else the data folder",
+  test "wait-hook --rearm follows HUB_SOCKET and HUB_HOME like the client",
        %{tmp_dir: tmp} do
     root = release_tree(Path.join(tmp, "rel"))
     hub = Path.join(root, "bin/hub")
@@ -440,8 +440,6 @@ defmodule Hub.HubClientBuildTest do
     cases = [
       {[{"HUB_SOCKET", "#{tmp}/a/x.sock"}, {"HUB_HOME", "#{tmp}/b"}], "#{tmp}/a/hub/rearm"},
       {[{"HUB_SOCKET", ""}, {"HUB_HOME", "#{tmp}/b"}], "#{tmp}/b/hub/rearm"},
-      {[{"HUB_SOCKET", nil}, {"HUB_HOME", nil}, {"HOME", home}],
-       "#{home}/Library/Application Support/agent-hub/hub/rearm"},
       # as the client's Path.expand takes them
       {[{"HUB_SOCKET", nil}, {"HUB_HOME", "~/ch"}, {"HOME", home}], "#{home}/ch/hub/rearm"},
       {[{"HUB_SOCKET", nil}, {"HUB_HOME", "~"}, {"HOME", home}], "#{home}/hub/rearm"},
@@ -459,11 +457,60 @@ defmodule Hub.HubClientBuildTest do
 
       File.rm_rf!(marks)
     end
+  end
 
-    # the release's own default (config/runtime.exs: the user data folder), on macOS
-    if match?({:unix, :darwin}, :os.type()) do
-      assert Path.relative_to(:filename.basedir(:user_data, "agent-hub"), System.user_home!()) ==
-               "Library/Application Support/agent-hub"
+  test "hubd, the hook, runtime config, setup, doctor and the release client agree on one folder",
+       %{tmp_dir: tmp} do
+    root = release_tree(Path.join(tmp, "rel"))
+    hub = Path.join(root, "bin/hub")
+    home = Path.join(tmp, "home")
+    xdg = Path.join(tmp, "other data")
+    File.ln_s!(Path.join(root, "lib"), Path.join(tmp, "link"))
+    mac? = :os.type() == {:unix, :darwin}
+    default = Path.join(home, if(mac?, do: "Library/Application Support", else: ".local/share"))
+
+    # A fresh VM sees this HOME from boot. Run bin/hub's socket selection before
+    # HubCli.socket/1, without contacting a hub or changing the test VM's socket.
+    [select_socket, _] = String.split(launcher_code(), "  dir = Application.app_dir", parts: 2)
+
+    probe = """
+    System.put_env("RELEASE_ROOT", to_string(:code.root_dir()))
+    config = Config.Reader.read!("config/runtime.exs", env: :prod)[:hub]
+    Application.put_env(:hub, :hub_socket, config[:hub_socket])
+    doctor = Hub.Doctor.context(System.user_home!(), File.cwd!())
+    #{select_socket}
+    for path <- [config[Hub.Repo][:database], config[:log_dir], Hub.Setup.data_dir(),
+                 doctor.data_dir, doctor.socket, HubCli.socket(nil)], do: IO.puts(path)
+    """
+
+    client = Path.join(Path.dirname(Hub.Test.Helpers.client()), "ebin")
+    args = ["-pa", Application.app_dir(:hub, "ebin"), "-pa", client, "-e", probe]
+
+    for {override, data, expected} <- [
+          {nil, nil, "#{default}/agent-hub"},
+          {"", "", "#{default}/agent-hub"},
+          {nil, "relative", "#{default}/agent-hub"},
+          {nil, xdg, "#{if(mac?, do: default, else: xdg)}/agent-hub"},
+          {nil, "#{tmp}/link/../other data/", "#{if(mac?, do: default, else: xdg)}/agent-hub"},
+          {"#{tmp}/link/../override", xdg, "#{tmp}/override"},
+          {"~/chosen", xdg, "#{home}/chosen"}
+        ] do
+      env = [{"HOME", home}, {"HUB_HOME", override}, {"XDG_DATA_HOME", data}, {"HUB_SOCKET", nil}]
+      socket = Path.join(expected, "hub.sock")
+      {out, 0} = System.cmd("elixir", args, env: env, cd: @root, stderr_to_stdout: true)
+
+      assert String.split(out, "\n", trim: true) ==
+               ["#{expected}/hub.db", "#{expected}/logs", expected, expected, socket, socket]
+
+      start = ~S(. "$1"; echo "$ERL_CRASH_DUMP")
+      vars = [{"RELEASE_COMMAND", "daemon"}, {"RELEASE_COOKIE", "test"}, {"ERL_CRASH_DUMP", nil}]
+      command = ["-ec", start, "sh", Path.join(@root, "rel/env.sh.eex")]
+
+      assert System.cmd("/bin/sh", command, env: env ++ vars) ==
+               {"#{expected}/erl_crash.dump\n", 0}
+
+      {out, 0} = run_rearm(hub, ["wait-hook", "--rearm"], env, "#{expected}/hub/rearm")
+      assert out =~ "arg:--rearm\0", inspect(env)
     end
   end
 

@@ -35,22 +35,36 @@ defmodule Hub.Setup.CodexConfigTest do
 
   defp table, do: CodexConfig.table(@client)
 
-  test "the table is the one the quickstart has, with the client and the variables the client reads" do
+  test "the table forwards the variables the client and its runtime read" do
     assert table() == """
            [mcp_servers.hub]
            command = "/opt/homebrew/bin/hub"
            args = ["mcp", "--harness", "codex"]
-           env_vars = ["HUB_NAME", "HUB_SOCKET", "HUB_HOME", "REX_BLOCK", "CODEX_HOME"]
+           env_vars = ["HUB_NAME", "HUB_SOCKET", "HUB_HOME", "XDG_DATA_HOME", "REX_BLOCK", "CODEX_HOME"]
            tool_timeout_sec = 630
            """
 
-    hub = Hub.Test.Helpers.client_source()
+    hub = Hub.Test.Helpers.client_source() <> File.read!("config/runtime.exs")
 
-    # four the client reads; CODEX_HOME reaches `codex queue` through the client's environment
+    # CODEX_HOME reaches `codex queue` through the client's environment
     for var <- CodexConfig.env_vars() -- ["CODEX_HOME"],
         do: assert(hub =~ ~s|System.get_env("#{var}")|, "hub.exs no longer reads #{var}")
 
     assert hub =~ "CODEX_HOME when the MCP entry forwards it with `env_vars`"
+  end
+
+  test "setup only needs to upgrade the previous table off macOS" do
+    previous = String.replace(table(), ~s|"XDG_DATA_HOME", |, "")
+
+    if :os.type() == {:unix, :darwin} do
+      assert CodexConfig.status(previous, @client) == {:ok, :same}
+      assert CodexConfig.add(previous, @client) == {:ok, previous, false}
+    else
+      assert {:ok, new, {:updated, "env_vars gains XDG_DATA_HOME"}} =
+               CodexConfig.add(previous, @client)
+
+      assert new == table()
+    end
   end
 
   describe "the tool timeout" do
@@ -121,7 +135,7 @@ defmodule Hub.Setup.CodexConfigTest do
              [mcp_servers.hub]
              command = "/x/hub"
              args = ["mcp", "--harness", "codex"]
-             env_vars = ["HUB_NAME", "HUB_SOCKET", "HUB_HOME", "REX_BLOCK", "CODEX_HOME"]
+             env_vars = ["HUB_NAME", "HUB_SOCKET", "HUB_HOME", "XDG_DATA_HOME", "REX_BLOCK", "CODEX_HOME"]
              tool_timeout_sec = 630
              """,
            "the table changed: add the one it was before (its keys but command and " <>
@@ -133,7 +147,7 @@ defmodule Hub.Setup.CodexConfigTest do
   end
 
   describe "an older table of the hub's is updated to this build's" do
-    # a made-up earlier build: one variable fewer, the args of an older client, no timeout
+    # a made-up earlier build: two fewer variables, the args of an older client, no timeout
     @older_env ~w(HUB_NAME HUB_SOCKET REX_BLOCK CODEX_HOME)
     @earlier [%{"args" => ["mcp"], "env_vars" => @older_env}]
 
@@ -151,7 +165,7 @@ defmodule Hub.Setup.CodexConfigTest do
       assert {:ok, {:older, what}} = CodexConfig.status(text, @client, @earlier)
 
       assert what ==
-               ~s|args ["mcp"] becomes ["mcp", "--harness", "codex"]; env_vars gains HUB_HOME; | <>
+               ~s|args ["mcp"] becomes ["mcp", "--harness", "codex"]; env_vars gains HUB_HOME, XDG_DATA_HOME; | <>
                  "tool_timeout_sec = 630 is added"
 
       assert {:ok, new, {:updated, ^what}} = CodexConfig.add(text, @client, @earlier)

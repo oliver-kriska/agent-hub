@@ -1033,9 +1033,12 @@ defmodule HubCli do
 
   defp unsafe_dir(dir, me) do
     case File.lstat(dir) do
-      {:ok, %File.Stat{mode: mode, uid: uid}} ->
+      {:ok, %File.Stat{mode: mode, uid: uid, type: type}} ->
         cond do
           uid not in [me, 0] -> "#{dir} is owned by another user"
+          # Linux reports 0777 for links regardless of umask. path_error checks each
+          # parent and link owner; unsafe_target checks the directory it points to.
+          type == :symlink and :os.type() == {:unix, :linux} -> nil
           Bitwise.band(mode, 0o022) != 0 and Bitwise.band(mode, 0o1000) == 0 -> "#{dir} is writable by group or others"
           true -> nil
         end

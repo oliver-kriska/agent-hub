@@ -863,7 +863,7 @@ defmodule Hub.LedgerImportTest do
                "            replace #{config} (Codex MCP server): [mcp_servers.hub] lists " <>
                  "CHIEF_HOME in env_vars, which this build does not: the old install's table, " <>
                  "for this install's client #{command}; replaced in place by this build's " <>
-                 "(env_vars gains HUB_HOME and loses CHIEF_HOME), Codex's tool approvals for " <>
+                 "(env_vars gains HUB_HOME, XDG_DATA_HOME and loses CHIEF_HOME), Codex's tool approvals for " <>
                  "it kept\n"
 
       refute text =~ "--codex` adds this install's table"

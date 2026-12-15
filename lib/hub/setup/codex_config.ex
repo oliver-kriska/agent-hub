@@ -5,14 +5,14 @@ defmodule Hub.Setup.CodexConfig do
       [mcp_servers.hub]
       command = "<client>"
       args = ["mcp", "--harness", "codex"]
-      env_vars = ["HUB_NAME", "HUB_SOCKET", "HUB_HOME", "REX_BLOCK", "CODEX_HOME"]
+      env_vars = ["HUB_NAME", "HUB_SOCKET", "HUB_HOME", "XDG_DATA_HOME", "REX_BLOCK", "CODEX_HOME"]
       tool_timeout_sec = 630
 
   It is the table `codex mcp add hub -- <client> mcp --harness codex` writes, plus two keys
   that command cannot write:
 
   - `env_vars`: Codex hands an MCP server only a few variables, and these are the ones the
-    client reads (its name, the hub's socket, the Rex pane, and the CODEX_HOME that
+    client reads (its name, the hub's socket and data folder, the Rex pane, and the CODEX_HOME that
     `codex queue` must use);
   - `tool_timeout_sec`: Codex ends a tool call after 60 s by default (its configuration
     reference: `mcp_servers.<id>.tool_timeout_sec`, a number of seconds, "Override the
@@ -27,7 +27,8 @@ defmodule Hub.Setup.CodexConfig do
 
   - No `mcp_servers.hub` anywhere: the table is appended after one blank line, and every
     other byte stays.
-  - That table, holding exactly these keys with these values: nothing to do.
+  - That table, holding exactly these keys with these values: nothing to do. On macOS
+    the same table without `XDG_DATA_HOME` also counts: the client ignores it there.
   - Codex's own records about the server count with it: answering "Always allow" for one of
     the hub's tools makes Codex write
 
@@ -71,7 +72,7 @@ defmodule Hub.Setup.CodexConfig do
   An MCP table can hold tokens, in `args` and `command` too.
   """
 
-  @env_vars ~w(HUB_NAME HUB_SOCKET HUB_HOME REX_BLOCK CODEX_HOME)
+  @env_vars ~w(HUB_NAME HUB_SOCKET HUB_HOME XDG_DATA_HOME REX_BLOCK CODEX_HOME)
   @args ["mcp", "--harness", "codex"]
   # Each earlier build's table but its command and timeout, oldest first, as key => value
   # (%{"args" => [...], "env_vars" => [...]}: exactly the keys that build wrote): a table that
@@ -79,7 +80,12 @@ defmodule Hub.Setup.CodexConfig do
   # what `table/2` writes (a value, a key added or dropped), add the old one here; a test pins
   # the table. Its command must still be a client named hub run as `mcp` (`ours?/1`).
   # (The old install's table is the ledger import's to remove, not this module's to know.)
-  @earlier []
+  @earlier [
+    %{
+      "args" => ["mcp", "--harness", "codex"],
+      "env_vars" => ~w(HUB_NAME HUB_SOCKET HUB_HOME REX_BLOCK CODEX_HOME)
+    }
+  ]
   @path ["mcp_servers", "hub"]
   # the keys of the table this command writes; another key's value is never printed
   @keys ~w(command args env_vars tool_timeout_sec)
@@ -296,9 +302,15 @@ defmodule Hub.Setup.CodexConfig do
   defp compare(values, client) do
     timeout = Map.fetch(values, "tool_timeout_sec")
     base = Map.delete(expected(client), "tool_timeout_sec")
+    found = Map.delete(values, "tool_timeout_sec")
+
+    # No setup change or doctor warning for a macOS installation on upgrade.
+    mac_default? =
+      :os.type() == {:unix, :darwin} and
+        found == Map.put(base, "env_vars", {:arr, @env_vars -- ["XDG_DATA_HOME"]})
 
     cond do
-      Map.delete(values, "tool_timeout_sec") != base -> :other
+      found != base and not mac_default? -> :other
       match?({:ok, {:int, _}}, timeout) -> :same
       timeout == :error -> :no_timeout
       true -> :other

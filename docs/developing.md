@@ -75,10 +75,13 @@ without network access or host mounts. It copies the working versions of tracked
 stage new files first. The host's `deps/` and `_build/` stay out. The script prints failures
 before removing the container, so redirect output to a file if you need the logs later.
 
-The Linux suite still fails on the crash dump folder check, a symlinked data folder and
-stopping the hub. Some runs also fail while waiting for a pushed request, reading another
-process's folder or recording a delivery. The archive tests use `bsdtar` to exercise the
-macOS packaging scripts.
+In a checkout the hub still uses `var/`. A release uses `HUB_HOME` when set, otherwise
+`~/Library/Application Support/agent-hub` on macOS. On Linux the default is
+`$XDG_DATA_HOME/agent-hub` for an absolute `XDG_DATA_HOME`, else `~/.local/share/agent-hub`.
+
+The Linux suite still fails on stopping the hub. Some runs also fail while waiting for a
+pushed request, reading another process's folder or recording a delivery. The archive tests
+use `bsdtar` to exercise the macOS packaging scripts.
 Three notice tests need a Mach-O executable and wait for the Linux archive's ELF inventory.
 This runner tests source changes; it does not build a Linux release.
 

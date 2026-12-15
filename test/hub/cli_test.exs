@@ -1516,6 +1516,14 @@ defmodule Hub.CliTest do
       refute out =~ "hub:"
       assert perm(Path.join([real, "hub", "names", "home-a"])) == 0o600
 
+      # The link's target must still be private, even where link modes mean nothing.
+      File.chmod!(real, 0o775)
+      relay = Path.join(real, "other.sock")
+      relay_hub(relay)
+
+      assert refused_attach(Path.join(link, "other.sock"), "home-shared", relay) =~
+               "#{link} is writable by group or others"
+
       File.rm_rf!(shared)
       home = Path.join(shared, "home")
       File.mkdir_p!(home)

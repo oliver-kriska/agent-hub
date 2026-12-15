@@ -76,21 +76,6 @@ defmodule Hub.Setup.Hooks do
   defp dotted(version), do: version |> Tuple.to_list() |> Enum.join(".")
 
   @doc """
-  Why the launcher's test for a re-arm mark (rel/overlays/bin/hub) looks in another folder than
-  the client's socket, for these `HUB_HOME` and `HUB_SOCKET` values (nil or "": unset), or
-  nil. It reads them as the client does (a leading `~/` in HUB_HOME, a HUB_SOCKET with no
-  folder part); only its default is macOS's data folder. Such a session listens again only at
-  its turn's end.
-  """
-  def rearm_folder_problem(env, darwin? \\ match?({:unix, :darwin}, :os.type())) do
-    if darwin? or Enum.any?(["HUB_SOCKET", "HUB_HOME"], &(env[&1] not in [nil, ""])),
-      do: nil,
-      else:
-        "neither HUB_SOCKET nor HUB_HOME is set, and off macOS the launcher's default " <>
-          "(~/Library/Application Support/agent-hub) is not the client's data folder"
-  end
-
-  @doc """
   The line of `claude --version` from `claude` (an absolute path; nil: none found) that
   starts with a version (else its first), or nil when it cannot be run, fails, takes more
   than `timeout` ms or writes more than 64 KiB; such a program is killed. Never raises.

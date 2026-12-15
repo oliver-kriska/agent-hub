@@ -14,21 +14,33 @@
 # with shell builtins only: no mark, nothing started (about 5 ms instead of a runtime's 150).
 # The socket's folder as the client finds it: HUB_SOCKET (a bare name: the current folder),
 # else HUB_HOME's (a leading ~ is the home, as the client's Path.expand takes it; a relative
-# one is the current folder's on both sides), else the release's default on macOS (elsewhere
-# that default's mark is not found here: the session arms again at its next Stop, as without
-# the hook; `hub doctor` says so).
+# one is the current folder's on both sides), else config/runtime.exs's release default.
+# Test for macOS's system tool rather than fork uname on every tool call.
 if [ "${1:-}" = wait-hook ] && [ "${2:-}" = --rearm ]; then
   if [ -n "${HUB_SOCKET:-}" ]; then
     rearm_socket=$HUB_SOCKET
   else
-    rearm_home=${HUB_HOME:-${HOME:-}/Library/Application Support/agent-hub}
+    if [ -n "${HUB_HOME:-}" ]; then
+      rearm_home=$HUB_HOME
+    elif [ -x /usr/bin/sw_vers ]; then
+      rearm_home="${HOME:-}/Library/Application Support/agent-hub"
+    else
+      case ${XDG_DATA_HOME:-} in
+        /*) rearm_home=$XDG_DATA_HOME/agent-hub ;;
+        *) rearm_home=${HOME:-}/.local/share/agent-hub ;;
+      esac
+    fi
     # shellcheck disable=SC2088 # the quoted ~ is the pattern: a literal ~ that HUB_HOME
     # held (unexpanded) is what gets expanded here
     case $rearm_home in "~") rearm_home=${HOME:-} ;; "~/"*) rearm_home=${HOME:-}/${rearm_home#"~/"} ;; esac
-    rearm_socket=$rearm_home/hub.sock
+    # For .. let the client check the mark itself: Path.expand collapses link/..
+    # before following links, unlike the shell. HUB_SOCKET is taken literally.
+    case /$rearm_home/ in */../*) rearm_socket='' ;; *) rearm_socket=$rearm_home/hub.sock ;; esac
   fi
-  case $rearm_socket in */*) rearm_dir=${rearm_socket%/*} ;; *) rearm_dir=. ;; esac
-  [ -e "$rearm_dir/hub/rearm/$PPID" ] || exit 0
+  if [ -n "$rearm_socket" ]; then
+    case $rearm_socket in */*) rearm_dir=${rearm_socket%/*} ;; *) rearm_dir=. ;; esac
+    [ -e "$rearm_dir/hub/rearm/$PPID" ] || exit 0
+  fi
 fi
 set -e
 case "$0" in

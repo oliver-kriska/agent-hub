@@ -8,7 +8,7 @@ defmodule Hub.RuntimeConfigTest do
   setup do
     saved =
       Enum.filter(System.get_env(), fn {k, _} ->
-        k in ["HUB_HOME", "RELEASE_ROOT"] or k =~ ~r/^SLACK_/ or
+        k in ["HUB_HOME", "XDG_DATA_HOME", "RELEASE_ROOT"] or k =~ ~r/^SLACK_/ or
           k in ["HUB_AMP_BIN", "HUB_CODEX_BIN"]
       end)
 
@@ -16,6 +16,7 @@ defmodule Hub.RuntimeConfigTest do
 
     on_exit(fn ->
       System.delete_env("HUB_HOME")
+      System.delete_env("XDG_DATA_HOME")
       System.delete_env("RELEASE_ROOT")
       Enum.each(~w(HUB_AMP_BIN HUB_CODEX_BIN), &System.delete_env/1)
       Enum.each(saved, fn {k, v} -> System.put_env(k, v) end)
@@ -42,6 +43,8 @@ defmodule Hub.RuntimeConfigTest do
   end
 
   test "an unset or empty HUB_HOME sets no paths, so config.exs defaults stay" do
+    System.put_env("XDG_DATA_HOME", "/tmp/xdg")
+
     for value <- [nil, ""] do
       if value, do: System.put_env("HUB_HOME", value), else: System.delete_env("HUB_HOME")
       app_env = dev("runtime.exs")[:hub] || []

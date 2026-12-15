@@ -2061,17 +2061,6 @@ defmodule Hub.SetupTest do
       assert Hub.Setup.Hooks.wake_support("Claude Code") == :unknown
       assert Hub.Setup.Hooks.wake_support(nil) == :unknown
 
-      # the launcher reads HUB_HOME and HUB_SOCKET as the client does: only its default is
-      # macOS's own
-      problem = &Hub.Setup.Hooks.rearm_folder_problem/2
-      assert problem.(%{}, true) == nil
-      assert problem.(%{"HUB_HOME" => "~/hub-data"}, true) == nil
-      assert problem.(%{"HUB_SOCKET" => "h.sock"}, true) == nil
-      assert problem.(%{}, false) =~ "off macOS"
-      assert problem.(%{"HUB_HOME" => "", "HUB_SOCKET" => ""}, false) =~ "off macOS"
-      assert problem.(%{"HUB_HOME" => "~/a"}, false) == nil
-      assert problem.(%{"HUB_SOCKET" => "/a/h.sock"}, false) == nil
-
       # a stand-in claude: never the real one
       stand_in = fn name, body ->
         path = Path.join(ctx.tmp_dir, name)

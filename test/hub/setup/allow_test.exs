@@ -131,7 +131,7 @@ defmodule Hub.Setup.AllowTest do
   [mcp_servers.hub]
   command = "/prefix/bin/hub"
   args = ["mcp", "--harness", "codex"]
-  env_vars = ["HUB_NAME", "HUB_SOCKET", "HUB_HOME", "REX_BLOCK", "CODEX_HOME"]
+  env_vars = ["HUB_NAME", "HUB_SOCKET", "HUB_HOME", "XDG_DATA_HOME", "REX_BLOCK", "CODEX_HOME"]
   tool_timeout_sec = 630
 
   [mcp_servers.hub.tools.whoami]

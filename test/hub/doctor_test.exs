@@ -62,7 +62,6 @@ defmodule Hub.DoctorTest do
       claude: nil,
       # never read from a claude here
       claude_version: "2.1.400 (Claude Code)",
-      rearm_env: %{},
       claude_json: Path.join(ctx.home, ".claude.json"),
       socket: Path.join(ctx.data, "hub.sock"),
       dir: ctx.work,
@@ -506,8 +505,7 @@ defmodule Hub.DoctorTest do
                "asyncRewake"
     end
 
-    test "the re-arm entries and Claude Code's version, the recorded no, the launcher's folder",
-         ctx do
+    test "the re-arm entries, Claude Code's version and the recorded no", ctx do
       file = Path.join(ctx.home, ".claude/settings.json")
       {:ok, two, _} = Hub.Setup.Hooks.add(nil, @client, :claude, ["SessionStart", "Stop"])
       write!(file, two)
@@ -567,30 +565,7 @@ defmodule Hub.DoctorTest do
 
       assert found =~ "Claude Code 2.1.100 runs the client there without them"
       assert %{status: :ok} = by_id(Hub.Doctor.checks(opts(ctx)), "claude.hooks")
-      assert rearm_check(opts(ctx, %{darwin?: true})) == nil
-
-      # off macOS with neither HUB_HOME nor HUB_SOCKET, the launcher looks in macOS's folder
-      assert %{status: :warn, found: found} = rearm_check(opts(ctx, %{darwin?: false}))
-      assert found =~ "neither HUB_SOCKET nor HUB_HOME is set, and off macOS"
-      assert found =~ "listens again only at the end of its turn"
-
-      assert rearm_check(opts(ctx, %{darwin?: false, rearm_env: %{"HUB_HOME" => "~/c"}})) ==
-               nil
-
-      # the settings' own env counts, as Claude Code gives it to its hooks
-      write!(
-        file,
-        four
-        |> Jason.decode!()
-        |> Map.put("env", %{"HUB_SOCKET" => "/abs/hub.sock"})
-        |> Jason.encode!()
-      )
-
-      assert rearm_check(opts(ctx, %{darwin?: false})) == nil
-
-      # none of it without the re-arm entries
-      write!(file, two)
-      assert rearm_check(opts(ctx, %{darwin?: false})) == nil
+      assert rearm_check(opts(ctx)) == nil
     end
 
     test "all in place: every check ok", ctx do

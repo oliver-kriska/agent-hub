@@ -27,13 +27,26 @@ if config_env() != :test do
 
   prod? = config_env() == :prod
 
+  # Match the release's two pre-VM lookups (env.sh and bin/hub). OTP's basedir also
+  # accepts a relative XDG_DATA_HOME, which would put a different hub in each cwd.
   home =
     case System.get_env("HUB_HOME") do
-      home when home not in [nil, ""] -> home
-      _ when release? -> :filename.basedir(:user_data, "agent-hub")
+      home when home not in [nil, ""] ->
+        home
+
+      _ when release? ->
+        case {:os.type(), System.get_env("XDG_DATA_HOME")} do
+          {{:unix, :darwin}, _} -> "~/Library/Application Support/agent-hub"
+          {_, "/" <> _ = data} -> Path.join(data, "agent-hub")
+          _ -> "~/.local/share/agent-hub"
+        end
+
       # config/prod.exs leaves the paths unset: they belong to the machine, not the build
-      _ when prod? -> raise "MIX_ENV=prod outside a release needs HUB_HOME"
-      _ -> nil
+      _ when prod? ->
+        raise "MIX_ENV=prod outside a release needs HUB_HOME"
+
+      _ ->
+        nil
     end
 
   if home do

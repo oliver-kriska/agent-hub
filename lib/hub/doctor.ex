@@ -55,9 +55,6 @@ defmodule Hub.Doctor do
       socket_env?: from_env?(System.get_env("HUB_SOCKET"), Hub.Socket.socket_path()),
       dir: dir,
       hub_listen: System.get_env("HUB_LISTEN"),
-      # where the launcher looks for a re-arm mark goes by these (`Hub.Setup.Hooks.rearm_folder_problem/2`);
-      # Claude Code's settings `env` wins over them for its hooks
-      rearm_env: Map.new(["HUB_HOME", "HUB_SOCKET"], &{&1, System.get_env(&1)}),
       # the name a `hub` command from the caller's place would get, as `hub doctor` found it
       # (`HubDoctor.caller_name/5` in priv/hub/client/doctor.exs); nil when run otherwise
       caller_name: System.get_env("HUB_DOCTOR_CALLER"),
@@ -743,7 +740,7 @@ defmodule Hub.Doctor do
       [check("claude", :ok, "found: #{sign}", nil)] ++
         links(opts, "claude", Path.join(opts.home, ".claude/skills")) ++
         [claude_mcp(opts), claude_hooks(opts), allow_check("claude.allow", :claude, opts)] ++
-        rearm_folder(opts) ++ rearm_record(opts)
+        rearm_record(opts)
     else
       [check("claude", :skipped, "not found: no `claude` on PATH, no #{dir}", nil)]
     end
@@ -904,42 +901,6 @@ defmodule Hub.Doctor do
             "#{opts.command} writes it again (with --no-rearm, if that was your choice)"
           )
         ]
-    end
-  end
-
-  # The re-arm entries there, and the launcher would look for its mark in another folder
-  # than the client's socket: such a session listens again only at its turn's end.
-  defp rearm_folder(opts) do
-    with {:status, text, events} <- Hub.Setup.hooks_state(opts),
-         true <- Hub.Setup.Hooks.rearm_events() -- events == [],
-         env = Map.merge(opts[:rearm_env] || %{}, settings_env(text)),
-         why when is_binary(why) <-
-           Hub.Setup.Hooks.rearm_folder_problem(env, Map.get_lazy(opts, :darwin?, &darwin?/0)) do
-      [
-        check(
-          "claude.rearm",
-          :warn,
-          "#{opts.settings}: the hook after each tool call looks for its mark in another " <>
-            "folder than the client's: #{why}; a session there listens again only at the end of its turn",
-          "set HUB_HOME (or HUB_SOCKET) for the hub and its sessions"
-        )
-      ]
-    else
-      _ -> []
-    end
-  end
-
-  defp darwin?, do: match?({:unix, :darwin}, :os.type())
-
-  # HUB_HOME and HUB_SOCKET from the settings' own `env`, which Claude Code gives its hooks
-  defp settings_env(text) do
-    with true <- is_binary(text),
-         {:ok, %{"env" => %{} = env}} <- Jason.decode(text) do
-      env
-      |> Map.take(["HUB_HOME", "HUB_SOCKET"])
-      |> Map.filter(fn {_, v} -> is_binary(v) end)
-    else
-      _ -> %{}
     end
   end
 

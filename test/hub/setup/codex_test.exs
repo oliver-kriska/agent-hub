@@ -366,7 +366,7 @@ defmodule Hub.Setup.CodexTest do
         "env_vars = [\"HUB_NAME\", \"HUB_SOCKET\", \"REX_BLOCK\", \"CODEX_HOME\"]\n" <> approval
 
     what =
-      ~s|args ["mcp"] becomes ["mcp", "--harness", "codex"]; env_vars gains HUB_HOME; | <>
+      ~s|args ["mcp"] becomes ["mcp", "--harness", "codex"]; env_vars gains HUB_HOME, XDG_DATA_HOME; | <>
         "tool_timeout_sec = 630 is added"
 
     put(config(ctx), older)
