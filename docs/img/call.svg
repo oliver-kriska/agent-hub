@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 250" width="860" height="250" role="img" aria-labelledby="title desc">
+  <title id="title">One call on one Mac</title>
+  <desc id="desc">Codex asks Claude Code a question through the hub's Unix socket. The hub saves both messages in SQLite and returns the answer to Codex under call ID 42. Amp and a shell use the same socket.</desc>
+  <defs>
+    <marker id="request" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7Z" fill="#09687c"/>
+    </marker>
+    <marker id="reply" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+      <path d="M0 0 7 3.5 0 7Z" fill="#216c48"/>
+    </marker>
+  </defs>
+  <rect width="860" height="250" rx="8" fill="#f5f7f9"/>
+  <g font-family="system-ui, sans-serif" text-anchor="middle" fill="#18232e">
+    <text x="430" y="29" font-size="16" fill="#4c6070">One Mac</text>
+    <g fill="#fff" stroke="#c9d3dc" stroke-width="1.5">
+      <rect x="22" y="46" width="164" height="100" rx="6"/>
+      <rect x="674" y="46" width="164" height="100" rx="6"/>
+      <rect x="22" y="176" width="164" height="52" rx="6"/>
+      <rect x="674" y="176" width="164" height="52" rx="6"/>
+      <rect x="316" y="46" width="228" height="182" rx="6" fill="#eaf5f7" stroke="#09687c"/>
+      <rect x="332" y="151" width="196" height="61" rx="4"/>
+    </g>
+    <g font-size="21" font-weight="600">
+      <text x="104" y="91">Codex</text>
+      <text x="756" y="91">Claude Code</text>
+      <text x="430" y="81">agent-hub</text>
+    </g>
+    <g font-size="17" fill="#4c6070">
+      <text x="104" y="117">Frontend</text>
+      <text x="756" y="117">API</text>
+      <text x="104" y="208">Amp</text>
+      <text x="756" y="208">Shell</text>
+      <text x="430" y="109" font-family="monospace">hub.sock</text>
+      <text x="430" y="131">Unix socket</text>
+      <text x="430" y="176" fill="#18232e">SQLite ledger</text>
+      <text x="430" y="198">Call 42</text>
+    </g>
+    <g fill="none" stroke-width="2">
+      <path d="M186 202H316 M544 202H674" stroke="#9cabb7"/>
+      <path d="M186 77H312" stroke="#09687c" marker-end="url(#request)"/>
+      <path d="M544 77H670" stroke="#09687c" marker-end="url(#request)"/>
+      <path d="M316 112H190" stroke="#216c48" marker-end="url(#reply)"/>
+      <path d="M674 112H548" stroke="#216c48" marker-end="url(#reply)"/>
+    </g>
+    <g font-size="17" font-weight="600">
+      <text x="251" y="66" fill="#09687c">ask</text>
+      <text x="609" y="66" fill="#09687c">Request 42</text>
+      <text x="609" y="137" fill="#216c48">answer 42</text>
+      <text x="251" y="137" fill="#216c48">Reply 42</text>
+    </g>
+  </g>
+</svg>

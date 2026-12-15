@@ -19,13 +19,12 @@ instead: it installs agent-hub and brings your calls and names over.
 
 **1. Install.** You need an Apple Silicon Mac with macOS 15 or newer. The release brings its
 own Erlang and Elixir; no GitHub account is needed. With Homebrew instead, follow
-[the hub through Homebrew](hub-brew-install.md) and go on at step 2. The first line sets `V`
-to the newest release that is not a pre-release, and stops when there is none (the
-[releases page](https://github.com/oliver-kriska/agent-hub/releases) lists them all; for a
-pre-release, set `V` by hand, without the `v`).
+[the hub through Homebrew](hub-brew-install.md) and go on at step 2. For the archive, choose
+a version from the [releases page](https://github.com/oliver-kriska/agent-hub/releases).
+Set `V` on the first line to that version without the leading `v`. For example:
 
 ```sh
-V=$(curl -fsSI -o /dev/null -w '%{redirect_url}' https://github.com/oliver-kriska/agent-hub/releases/latest | sed -n 's#.*/tag/v##p') &&
+V=0.1.0-pre.40 &&
   [ -n "$V" ] &&
   mkdir -p ~/.local/agent-hub && cd ~/.local/agent-hub &&
   curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz" &&
@@ -140,7 +139,7 @@ task, and in the terminals that start `claude` or `codex`. Keep that path short:
 socket path is limited to 104 bytes on macOS.
 
 **From the release archive** (Apple Silicon, macOS 15 or newer; it brings its own Erlang and
-Elixir, nothing else to install). Step 1 above installs the newest release. Each
+Elixir, nothing else to install). Step 1 above installs the version you choose. Each
 version unpacks into its own directory, `agent-hub-$V/`. `current` is
 a symlink to the one in use, so every path you store (an MCP configuration, a start line)
 stays the same when you upgrade.
@@ -191,6 +190,33 @@ Both find the hub by its socket and send it SIGTERM, a clean shutdown. The relea
 without Erlang distribution, so `bin/hubd pid`, `rpc` and `remote` do not work;
 `lsof -t "$HOME/Library/Application Support/agent-hub/hub.sock"` prints the hub's PID (from
 source: `lsof -t var/hub.sock`).
+
+## What setup changes and how to undo it
+
+`hub setup` runs the install's `hubctl hub.setup` with the same options. `hub setup --help`
+lists them. Add `--dry-run` to any setup or removal command to preview it first.
+Plain setup links the skill and plugin for the clients it finds. The other integrations
+are opt-in. The hub records your choices in `hub-setup.json` and refreshes them at startup.
+
+| Client | What setup writes | How to remove it |
+| --- | --- | --- |
+| Claude Code | Plain setup links `~/.claude/skills/hub`. | `hub setup --remove` removes the skill and Amp plugin links. |
+| Claude Code | `--hooks` adds SessionStart and Stop hooks (`hub wait-hook`) in `~/.claude/settings.json`. With Claude Code 2.1.139 or later, it also adds PostToolUse and PostToolUseFailure hooks (`--no-rearm` leaves them out). It runs `claude mcp add --scope user hub -- <hub> mcp --harness claude` when `claude` is on PATH, or prints the command for you. | `hub setup --remove-hooks` removes the hooks. Remove the MCP server separately with `claude mcp remove --scope user hub`. |
+| Claude Code | `--hooks --allow-tools[=read\|all]` adds one `mcp__hub__<tool>` rule per allowed tool in `permissions.allow`. | `hub setup --hooks --no-allow-tools` or `hub setup --remove-hooks` |
+| Codex | `--codex` adds `[mcp_servers.hub]` in `config.toml` (in `$CODEX_HOME`, else `~/.codex`), plus SessionStart and UserPromptSubmit hooks (`hub codex-hook`) in `hooks.json`. Review and trust them in `/hooks` before use. | `hub setup --remove-codex` |
+| Codex | `--codex --allow-tools` sets `approval_mode = "approve"` in `[mcp_servers.hub.tools.<tool>]` for the allowed tools. | `hub setup --codex --no-allow-tools` or `hub setup --remove-codex` |
+| Amp | Plain setup links `~/.config/amp/plugins/hub-inbox.ts` and prints `amp mcp add hub -- <hub> mcp --harness amp` for you to run. | `hub setup --remove` removes the plugin and skill links. Use `amp mcp remove hub` for the server. |
+| Antigravity CLI | `--antigravity` adds the server `hub` in `~/.gemini/config/mcp_config.json`, a hook `hub` on PreInvocation and Stop in `hooks.json`, and the skill link `~/.gemini/config/skills/hub`. | `hub setup --remove-antigravity` |
+| Antigravity CLI | `--antigravity --allow-tools` adds `mcp(hub/TOOL)` rules in `~/.gemini/antigravity-cli/settings.json`. | `hub setup --remove-antigravity` removes all hub tool rules, including ones you added by hand. |
+
+Without `--allow-tools`, setup adds no tool permissions. See [which tools each level
+allows](#allowing-the-hubs-own-tools-in-claude-code-and-codex-opt-in) before choosing one.
+`<hub>` stands for the path to the client in the command setup prints.
+
+If setup finds a conflict while planning, it stops before writing. `--force` applies only
+to the skill and plugin, never to settings files. If a settings file changes after that
+check, setup stops and names any files it already wrote. Claude Code's and Codex's files
+keep every other byte. Setup rewrites Antigravity's JSON in a plain layout.
 
 ## Two Claude Code sessions
 
@@ -2385,6 +2411,24 @@ Calls, answers and notes are in the database, so nothing open is lost.
   again. Its call fails with that reason.
 
 ## The hub's log file and its data folder
+
+An installed hub uses `~/Library/Application Support/agent-hub` unless you set
+`HUB_HOME` (see [Install](#install)). Upgrades and uninstalls leave the folder in place.
+
+| In the data folder | What it is |
+| --- | --- |
+| `hub.db` (with `-wal` and `-shm`) | the SQLite ledger, including every call and answer (0600) |
+| `hub.sock` | the Unix socket clients connect to (0600) |
+| `hub/names/` | the name secrets |
+| `hub/held/` | items Claude Code hooks kept |
+| `hub/listen-off/` | the folders where you turned listening off (`hub listen off`) |
+| other folders under `hub/` | per-session state of running sessions |
+| `hub-setup.json` | setup's record, which the hub reads at startup |
+| `logs/` | the hub's log file |
+| `hub.db.<build>.bak` | a copy of the ledger, made before an upgrade migrates it |
+
+A hub started with `brew services` also writes its output to
+`$(brew --prefix)/var/log/agent-hub/hub.log`. Nothing rotates that file.
 
 The hub prints its log to the terminal it was started in, and also writes it to a file in its
 data directory:
