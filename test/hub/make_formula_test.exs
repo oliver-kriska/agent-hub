@@ -103,7 +103,9 @@ defmodule Hub.MakeFormulaTest do
     {env, sha} = with_origin(ctx, "https://github.com/#{String.upcase(repo)}.git")
     {out, 0} = render_release(ctx, env)
     assert out =~ "wrote Formula/agent-hub.rb (v#{@v}"
-    assert File.read!(Path.join(ctx.tmp, "gh.args")) =~ "--repo #{repo} "
+    args = File.read!(Path.join(ctx.tmp, "gh.args"))
+    assert args =~ "--repo #{repo} "
+    assert args =~ "--pattern #{@asset}.sha256 "
     rb = File.read!(Path.join(ctx.checkout, "Formula/agent-hub.rb"))
     assert rb =~ ~s(sha256 "#{sha}")
     # the public form: the asset by its plain URL, no gh login for an install

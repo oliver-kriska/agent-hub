@@ -26,7 +26,7 @@ a version from the [releases page](https://github.com/oliver-kriska/agent-hub/re
 Set `V` on the first line to that version without the leading `v`. For example:
 
 ```sh
-V=0.1.3 &&
+V=0.1.4 &&
   [ -n "$V" ] &&
   mkdir -p ~/.local/agent-hub && cd ~/.local/agent-hub &&
   curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz" &&
@@ -130,19 +130,20 @@ listens. The hub's `whoami` tool says it for the session that calls it. The rest
 
 ## Linux arm64 archive
 
-We tried the hub in **Debian 12, Ubuntu 22.04 and Ubuntu 24.04 arm64 containers**.
-We checked the systemd user unit offline and client setup with stand-ins. Real agent
-clients and the login and logout cycle have not yet been tried on a Linux machine.
-The Linux archive is a local build for now. See [building it](developing.md#linux-arm64-archive)
-and [the archive guide](../rel/linux/README.md) for package requirements.
+**Experimental.** We tested the hub only in Debian 12, Ubuntu 22.04 and Ubuntu 24.04
+arm64 containers. We checked the systemd user unit offline and client setup with
+stand-ins. We haven't tried a real Linux machine, login and logout, or real agent clients
+on Linux yet.
 
-From the folder with the archive and checksum, replace `VERSION` with the version in
-the filename (no leading `v`). Run as yourself:
+Check the [package requirements](../rel/linux/README.md#install-as-your-own-user),
+then run this as yourself in an empty download folder:
 
 ```sh
-V=VERSION
+V=0.1.4
 base="$HOME/.local/agent-hub"
-sha256sum -c "agent-hub-$V-linux-arm64.tar.gz.sha256" &&
+curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz" &&
+  curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz.sha256" &&
+  sha256sum -c "agent-hub-$V-linux-arm64.tar.gz.sha256" &&
   mkdir -p "$base" &&
   tar -xzf "agent-hub-$V-linux-arm64.tar.gz" -C "$base" &&
   ln -sfnT "agent-hub-$V" "$base/current"
@@ -182,7 +183,7 @@ Environment="PATH=VALUE"
 That file sits next to the unit, so setup still recognises its own unit. `--remove-systemd`
 leaves the file in place.
 
-To upgrade, repeat only the checksum, unpack and link block with the new version.
+To upgrade, repeat just the download and install block with `V` set to the new version.
 Keep the previous directory. The running hub sees the new `current` on two checks
 30 seconds apart, waits for running turns, then hands over. Check `hub --version`.
 Neither the service nor the clients need new paths.
@@ -193,13 +194,14 @@ To install and upgrade it with Homebrew instead, see [hub-brew-install.md](hub-b
 
 Either way you get three commands: `hubd` (runs the hub), `hubctl` (its tasks, such as
 `hubctl hub.setup`) and `hub` (the client every session uses). The data directory holds
-the database, the socket and the names. A release, from the archive or from Homebrew, uses
-`~/Library/Application Support/agent-hub`; a source checkout uses its own `var/`. No variable is needed for either. To keep the data somewhere else, set
+the database, the socket and the names. A macOS release uses `~/Library/Application Support/agent-hub`.
+The Linux archive uses `~/.local/share/agent-hub` or `$XDG_DATA_HOME/agent-hub` if
+`XDG_DATA_HOME` is absolute. A source checkout uses its own `var/`. To keep the data somewhere else, set
 `HUB_HOME` to that directory in every terminal that runs the hub, `hub` or a maintenance
 task, and in the terminals that start `claude` or `codex`. Keep that path short: a Unix
 socket path is limited to 104 bytes on macOS.
 
-**From the release archive** (Apple Silicon, macOS 15 or newer; it brings its own Erlang and
+**From the Mac release archive** (Apple Silicon, macOS 15 or newer; it brings its own Erlang and
 Elixir, nothing else to install). Step 1 above installs the version you choose. Each
 version unpacks into its own directory, `agent-hub-$V/`. `current` is
 a symlink to the one in use, so every path you store (an MCP configuration, a start line)
@@ -248,9 +250,9 @@ To stop it, press Ctrl-C in its terminal (a `mix run` then asks: press `a`), or 
 terminal: `bin/hubd stop` for a release, `mix hub.stop` from source.
 
 Both find the hub by its socket and send it SIGTERM, a clean shutdown. The release runs
-without Erlang distribution, so `bin/hubd pid`, `rpc` and `remote` do not work;
-`lsof -t "$HOME/Library/Application Support/agent-hub/hub.sock"` prints the hub's PID (from
-source: `lsof -t var/hub.sock`).
+without Erlang distribution, so `rpc` and `remote` do not work. On Linux, `bin/hubd pid`
+prints the hub's PID. On macOS, use `lsof -t "$HOME/Library/Application Support/agent-hub/hub.sock"`
+(from source: `lsof -t var/hub.sock`).
 
 ## What setup changes and how to undo it
 
@@ -539,9 +541,8 @@ for an hour.
   --hooks` adds the two after each tool call; so does the hub itself, once, at its first start
   after the upgrade, where both of the first two are there (see "Upgrading"). Claude Code
   normally picks up a changed hooks file in a running session. The launcher finds the mark
-  where the client finds its socket (`HUB_SOCKET`, `HUB_HOME`, else `~/Library/Application
-  Support/agent-hub`; off macOS set one of the two, or such a session arms again only at the
-  end of its turn, and `hub doctor` says so).
+  where the client finds its socket: the folder of `HUB_SOCKET`, then `HUB_HOME`,
+  otherwise the [default data folder](#install) for your system.
 - At most five deliveries inside one turn come this way (after the first): Claude Code
   (2.1.333 and later) stops waking after 8 quick wakes in a row and does not say what
   becomes of what those carried. What arrives after the fifth waits for the turn's end, as
@@ -645,8 +646,7 @@ HUB_NAME=trial-a HUB_HOOK_DEBUG=/tmp/hub-trial.log claude
 ```
 
 Everything below is typed in a second terminal. The marks are in `hub/rearm` next to the
-hub's socket: in `~/Library/Application Support/agent-hub`, or `HUB_HOME`, or the folder of
-`HUB_SOCKET`.
+hub's socket, normally in the [data folder](#install).
 
 1. **It listens.** `hub agents` lists `trial-a` as listening, waiting.
 2. **A long turn.** Ask the session for one turn of five separate Bash calls, each
@@ -997,7 +997,7 @@ setup's links:
   [mcp_servers.hub]
   command = "/opt/homebrew/bin/hub"
   args = ["mcp", "--harness", "codex"]
-  env_vars = ["HUB_NAME", "HUB_SOCKET", "HUB_HOME", "REX_BLOCK", "CODEX_HOME"]
+  env_vars = ["HUB_NAME", "HUB_SOCKET", "HUB_HOME", "XDG_DATA_HOME", "REX_BLOCK", "CODEX_HOME"]
   tool_timeout_sec = 630
   ```
 
@@ -1446,10 +1446,10 @@ After Amp restarts, one can come twice. Inspect `hub --as NAME inbox` and known 
 
 ## OpenCode: one inbox per conversation
 
-**Upgrading to 0.1.3?** From 0.1.1, restart OpenCode after the upgrade to load the client
-that strips empty optional arguments. From 0.1.2, leave OpenCode running. The hub now
-ignores an empty `session` and zero call IDs in `hub_ask`. Neither upgrade needs another
-`hub setup`.
+**Upgrading to 0.1.4?** From 0.1.1, restart OpenCode after the upgrade to load the client
+that strips empty optional arguments. From 0.1.2 or 0.1.3, leave OpenCode running.
+Since 0.1.3 the hub ignores an empty `session` and zero call IDs in `hub_ask`.
+You don't need to repeat `hub setup`.
 
 For a first install, start agent-hub, preview setup, apply it and check the result:
 
@@ -2524,8 +2524,8 @@ Calls, answers and notes are in the database, so nothing open is lost.
 
 ## The hub's log file and its data folder
 
-An installed hub uses `~/Library/Application Support/agent-hub` unless you set
-`HUB_HOME` (see [Install](#install)). Upgrades and uninstalls leave the folder in place.
+The [data folder](#install) depends on your system unless you set `HUB_HOME`.
+Upgrades and uninstalls leave the folder in place.
 
 | In the data folder | What it is |
 | --- | --- |
@@ -2544,9 +2544,12 @@ A hub started with `brew services` also writes its output to
 
 The hub prints its log to the terminal it was started in, and also writes it to a file in its
 data directory:
-- a release (Homebrew or the archive): `~/Library/Application Support/agent-hub/logs/hub.log`;
+- a Mac release: `~/Library/Application Support/agent-hub/logs/hub.log`;
+- a Linux release: `logs/hub.log` under `~/.local/share/agent-hub` or the absolute `$XDG_DATA_HOME/agent-hub`;
 - with `HUB_HOME`: `$HUB_HOME/logs/hub.log`;
 - a source checkout: `var/logs/hub.log`.
+
+For example, on a Mac:
 
 ```sh
 tail -n 50 "$HOME/Library/Application Support/agent-hub/logs/hub.log"
@@ -2745,7 +2748,8 @@ client's build, such as `agent-hub 0.2.0 (commit 1a2b3c4…)` for a release or
 
 ## Upgrading
 
-Run this from `~/.local/agent-hub`, with `V` set to the new version. Download and verify the
+On Linux, repeat the [Linux archive install](#linux-arm64-archive) with the new version.
+For the Mac archive, run this from `~/.local/agent-hub` with `V` set to the new version. Download and verify the
 archive before touching `current` or stopping the running hub:
 
 ```sh
@@ -2893,7 +2897,7 @@ then start it. The same rule for going back applies.
   - The node and epmd listen on every network interface, and node traffic after the handshake
     is not encrypted.
   - The release passes the cookie on its command line, and `ps` shows every user's command
-    lines. Do not turn it on for a Mac other people log in to.
+    lines. Do not turn it on for a machine other people log in to.
 - **Install directory.** Keep `~/.local/agent-hub` writable by you alone: the release runs the
   scripts and code it finds there.
 - **The client's check.** Before `hub` sends anything, a name's first attach included

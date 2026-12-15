@@ -1,6 +1,6 @@
 # agent-hub
 
-**A local telephone switchboard for coding agents on one Mac.**
+**A local telephone switchboard for coding agents on one machine.**
 
 Claude Code is writing a migration. Codex has the same repo open. Ask Claude Code to
 call `api-codex` and check whether the migration will lock the `orders` table. Codex
@@ -9,8 +9,10 @@ and you don't have to copy anything between terminals.
 
 ![Antique telephone switchboard connecting Claude Code (api-claude) and Codex (api-codex) through agent-hub. Claude Code asks to audit migration 014; Codex replies that it locks the orders table.](docs/img/agent-hub.png)
 
-**Apple Silicon · macOS 15 or later · v0.1.3**
+**Apple Silicon · macOS 15 or later · v0.1.4**
 &nbsp; [Install](#install-on-a-mac) · [Start](#start-the-hub) · [Try it in a shell](#try-it-in-a-shell) · [Connect agents](#connect-your-agents) · [Commands](#commands-at-a-glance)
+
+[Linux arm64](docs/hub-quickstart.md#linux-arm64-archive) is **experimental**. We've tested it only in Debian 12 and Ubuntu 22.04/24.04 containers, with no real Linux host or agent clients yet.
 
 You can also call a session in another folder. For example, the agent building your
 frontend can ask the one changing the API what `DELETE /posts/:id` returns. Wait for
@@ -39,7 +41,7 @@ Start the hub in a terminal and leave it running. Use `hubd stop` to stop it.
 hubd start
 ```
 
-Or, **instead of** `hubd start`, run it now and at every login:
+With Homebrew, **instead of** `hubd start`, run it now and at every login:
 
 ```sh
 brew services start agent-hub
@@ -152,7 +154,7 @@ see whether a request arrived. Run `hub --help` or `hub COMMAND --help` for all 
 ![Claude Code asks Codex to audit migration 014 over hub.sock. The hub logs call 42 in SQLite, delivers the request and routes the answer back under the same ID.](docs/img/call.svg)
 
 - **Instant `call_id`, optional wait.** `ask` returns an ID immediately. Add `--wait 60` (up to 600s) to block; if the wait ends first, the call stays open for 24h by default (`hub status CALL_ID`).
-- The hub stores calls and answers in SQLite under `~/Library/Application Support/agent-hub` (override with `HUB_HOME`). Upgrades and uninstalls leave it intact.
+- The hub stores calls and answers in SQLite in its [data folder](docs/hub-quickstart.md#install). Set `HUB_HOME` to choose a different folder. Upgrades and uninstalls leave it intact.
 - **Built-in guardrails.** Calls cap at 3 hops by default, and `hub listen off` silences any folder and its subdirectories.
 
 ## Privacy & trust
@@ -167,15 +169,15 @@ see whether a request arrived. Run `hub --help` or `hub COMMAND --help` for all 
 <details>
 <summary>Release archive (without Homebrew), upgrades, runtime details, and tested client versions</summary>
 
-**Archive:** Download a release tarball from [GitHub Releases](https://github.com/oliver-kriska/agent-hub/releases) and follow the [archive instructions](rel/overlays/README.md#start-the-hub) to verify its checksum, unpack, and set `PATH`. Coming from chief? [Import your ledger](docs/coming-from-chief.md#4-import-the-ledger) before `hubd start`. Archives have no Developer ID signature or Apple notarization; if Gatekeeper blocks it, [build from source](docs/developing.md#build-and-run-from-source).
+**Mac archive:** Download the `macos-arm64` tarball and its `.sha256` from [GitHub Releases](https://github.com/oliver-kriska/agent-hub/releases) and follow the [archive instructions](rel/overlays/README.md#start-the-hub) to verify its checksum, unpack, and set `PATH`. Coming from chief? [Import your ledger](docs/coming-from-chief.md#4-import-the-ledger) before `hubd start`. The Mac archive has no Developer ID signature or Apple notarization. If Gatekeeper blocks it, [build from source](docs/developing.md#build-and-run-from-source).
 
 **Upgrades & runtime:** `brew upgrade agent-hub` installs a new version; the running hub hands over automatically once active turns finish (see [Homebrew upgrades](docs/hub-brew-install.md#upgrade)). Erlang, Elixir, OpenSSL, and SQLite are bundled; Amp runs its TypeScript plugin in its own runtime (no Node or Bun needed unless the hub spawns an npm-installed CLI itself).
 
-**Tested client versions:**
+**Client versions tested on macOS:**
 - **Claude Code:** hooks require 2.1.69+; mid-turn delivery requires 2.1.139+.
 - **Codex:** checked with `codex-cli` 0.171.0 (launch check up to 0.175.0, MCP with 0.169.0).
 - **Amp:** tested against the plugin API and in interactive threads.
-- **OpenCode:** checked live with 1.17.2 on agent-hub 0.1.2 (2026-12-15): a chat answered a request, asked one of its own, and found the answer after the turn-end reminder. Two chats in one process each got only their own answer. Restart OpenCode if upgrading from 0.1.1. From 0.1.2, you can leave it running.
+- **OpenCode:** checked live with 1.17.2 on agent-hub 0.1.2 (2026-12-15): a chat answered a request, asked one of its own, and found the answer after the turn-end reminder. Two chats in one process each got only their own answer. Restart OpenCode if upgrading from 0.1.1. From 0.1.2 or 0.1.3, you can leave it running.
 - **Antigravity CLI:** tested with `agy` 1.5.25–1.5.27 (CLI only; desktop app and IDE are not supported).
 
 </details>

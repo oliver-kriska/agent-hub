@@ -1,8 +1,8 @@
-# agent-hub on Linux arm64
+# agent-hub on Linux arm64 (experimental)
 
 One hub connects coding agents on your machine by name. It keeps calls and answers in
-SQLite and listens on a private Unix socket. We tried this archive in Debian 12 and
-Ubuntu 22.04 and 24.04 containers on arm64. We checked the systemd unit offline and
+SQLite and listens on a private Unix socket. We've tested it only in Debian 12 and
+Ubuntu 22.04 and 24.04 arm64 containers. We checked the systemd unit offline and
 used stand-ins for clients. Login, logout and real clients still need a Linux machine.
 
 ## Install as your own user
@@ -13,13 +13,15 @@ and `libtinfo6`. If the loader names `libtinfo.so.6`, install `libtinfo6`; for
 `libstdc++.so.6`, install `libstdc++6`. For `hubd stop` you need `perl` and Linux
 5.3 or later with pidfd support. Session detection uses `ps` from `procps`.
 
-In the folder containing the archive and its `.sha256`, set `V` to the version in
-the filename, without a leading `v`. Use a fresh version directory each time.
+Run this in an empty download folder. Use a fresh version directory each time.
+If you already have the archive and its `.sha256`, skip both `curl` lines.
 
 ```sh
-V=VERSION
+V=0.1.4
 base="$HOME/.local/agent-hub"
-sha256sum -c "agent-hub-$V-linux-arm64.tar.gz.sha256" &&
+curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz" &&
+  curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz.sha256" &&
+  sha256sum -c "agent-hub-$V-linux-arm64.tar.gz.sha256" &&
   mkdir -p "$base" &&
   tar -xzf "agent-hub-$V-linux-arm64.tar.gz" -C "$base" &&
   ln -sfnT "agent-hub-$V" "$base/current"
