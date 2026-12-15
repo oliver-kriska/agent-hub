@@ -137,6 +137,19 @@ defmodule Hub.Release do
     )
   end
 
+  @doc "`hubd pid` on Linux: ask the kernel which process listens on the configured socket."
+  def hub_pid(socket \\ Hub.Socket.socket_path()) do
+    case Hub.Stop.hub_pid(socket) do
+      {:ok, pid} ->
+        IO.puts(pid)
+        0
+
+      {:error, reason} ->
+        IO.puts(:stderr, "hubd: " <> Hub.Stop.describe(reason, socket))
+        1
+    end
+  end
+
   @doc "`hubd status`: exit 0 only if the local hub answers and can read its ledger."
   @spec hub_status(Path.t()) :: 0 | 1
   def hub_status(socket \\ Hub.Socket.socket_path()) do

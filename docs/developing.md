@@ -62,6 +62,12 @@ The suite is ExUnit (`test/`) plus Bun tests for the Amp and OpenCode plugins
 `/tmp/hub-test-PID`, removed at the end (`config/test.exs`), so a test run never meets a
 running hub.
 
+Keep `Hub.DataCase` tests synchronous. Each partition shares one SQLite sandbox connection
+so the next test starts only after the previous rollback finishes. With two connections, the
+next sandbox can read before the rollback ends, then fail immediately with `SQLITE_BUSY` when
+it tries to write. SQLite doesn't wait for the busy timeout on that upgrade. The running hub
+uses five connections and starts write transactions with `BEGIN IMMEDIATE`.
+
 **Partitions.** The whole suite takes too long in one BEAM, so it runs as N partitions side
 by side: `script/test-partitions.sh -n 5`. Each partition is `mix test --partitions N` with
 its own `MIX_TEST_PARTITION`. With `script/test-partitions.times`, the slowest files are dealt
@@ -79,11 +85,23 @@ In a checkout the hub still uses `var/`. A release uses `HUB_HOME` when set, oth
 `~/Library/Application Support/agent-hub` on macOS. On Linux the default is
 `$XDG_DATA_HOME/agent-hub` for an absolute `XDG_DATA_HOME`, else `~/.local/share/agent-hub`.
 
-The Linux suite still fails on stopping the hub. Some runs also fail while waiting for a
-pushed request, reading another process's folder or recording a delivery. The archive tests
-use `bsdtar` to exercise the macOS packaging scripts.
-Three notice tests need a Mach-O executable and wait for the Linux archive's ELF inventory.
-This runner tests source changes; it does not build a Linux release.
+On Linux, `mix hub.stop` and the local release commands `hubd pid` and `hubd stop` identify
+the listener by connecting to `hub.sock` and reading `SO_PEERCRED`. They don't need `lsof`.
+Stop opens a process descriptor (pidfd), checks the peer and socket again, then signals and
+waits on that descriptor. If the kernel reuses the PID, the new process won't get the signal.
+This needs Linux 5.3 or newer, permission to use `pidfd_open` and `pidfd_send_signal`, and
+system Perl with `Socket` and `syscall.ph`. If unavailable, stop fails rather than signalling
+by PID. On macOS, stop uses `/usr/sbin/lsof` and `hubd pid` prints the lookup command.
+
+For a small Linux image, install `procps` and `perl` (Debian package names). The clients read
+arguments and working folders from `/proc` where possible. Without `lsof` there is no fallback
+for an unreadable working folder. Automatic agent identification and session liveness checks
+need `ps` for ancestry and start times. Use `--as NAME` for manual commands without it. To
+run agent turns the hub needs Perl to set up the process group and `kill` to stop it.
+
+The archive tests use `bsdtar` to exercise the macOS packaging scripts. Three notice tests
+need a Mach-O executable and wait for the Linux archive's ELF inventory. This runner tests
+source changes; it does not build a Linux release.
 
 **One test run at a time, through `script/test-lock.sh`.** Many tests measure time: how long a
 wait lasts, when a timer fires. On a loaded machine they fail even though nothing is broken.

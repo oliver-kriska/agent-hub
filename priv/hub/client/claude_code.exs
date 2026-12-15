@@ -467,13 +467,12 @@ defmodule HubListen do
   # A hook listener whose session is gone still waits on the hub until its next look (up to
   # a wait): a request arriving then would go to it and be lost with the session. Its stale
   # lock is ours now, so it is ended at once; only that process (pid and start time as the
-  # lock names them), only a hook's. /bin/kill as /bin/ps (HubProcs.ps/1). An idle listener
+  # lock names them), only a hook's. An idle listener
   # halts on the signal; this waits (2 s at most) until it is gone, so that the two never
   # wait side by side, where the hub would offer one item to both.
   defp end_orphan(%{"kind" => "hook", "pid" => pid, "started" => started}, why) when is_integer(pid) and pid > 1 do
     if started(pid) == started do
-      kill = if File.regular?("/bin/kill"), do: "/bin/kill", else: HubCli.on_absolute_path("kill") || "/bin/kill"
-      System.cmd(kill, ["-TERM", Integer.to_string(pid)], stderr_to_stdout: true)
+      System.cmd(HubProcs.kill(), ["-TERM", Integer.to_string(pid)], stderr_to_stdout: true)
       gone = Enum.find_value(1..40, fn _ -> started(pid) != started || (Process.sleep(50) && false) end)
       WaitHook.trace("ended the listener (pid #{pid}) #{why}" <> if(gone, do: "", else: " (still there after 2 s)"))
     end

@@ -17,11 +17,24 @@ defmodule Hub.StopTest do
     # {:several, pids}). The client then ends by itself when its peer goes away.
     assert {:ok, ^listener} = Hub.Stop.hub_pid(sock)
     refute client == listener
+    assert {0, "#{listener}\n"} == ExUnit.CaptureIO.with_io(fn -> Hub.Release.hub_pid(sock) end)
     assert {:ok, ^listener} = Hub.Stop.stop(sock, 5_000)
-    refute alive?(listener)
-    # the file it left (nc, like a hub's SIGTERM shutdown, does not unlink it) is gone too
+    # The port's child can be a zombie briefly after the pidfd reports exit.
+    wait_until(fn -> not alive?(listener) end)
+    # the file it left is gone too
     refute File.exists?(sock)
     assert {:error, :no_socket} = Hub.Stop.stop(sock, 5_000)
+  end
+
+  test "the accepted socket identifies the client process", %{sock: sock} do
+    {:ok, listener} =
+      :gen_tcp.listen(0, ifaddr: {:local, String.to_charlist(sock)}, active: false)
+
+    client = start_client(sock)
+    {:ok, conn} = :gen_tcp.accept(listener, 2_000)
+    assert Hub.AgentProc.peer_pid(conn) == client
+    :gen_tcp.close(conn)
+    :gen_tcp.close(listener)
   end
 
   test "remove_left: the file the stopped hub held, only when nothing answers on it", %{
@@ -58,8 +71,7 @@ defmodule Hub.StopTest do
   end
 
   test "a process that ignores SIGTERM: reported, not killed harder", %{sock: sock} do
-    # An ignored signal stays ignored across exec.
-    listener = start_listener(sock, ~s(trap "" TERM; exec nc -lU "$0"))
+    listener = start_listener(sock, "IGNORE")
     assert {:error, {:still_running, ^listener, 400}} = Hub.Stop.stop(sock, 400)
     assert alive?(listener)
   end
@@ -91,9 +103,16 @@ defmodule Hub.StopTest do
   test "never this BEAM itself", %{sock: sock} do
     {:ok, l} = :gen_tcp.listen(0, ifaddr: {:local, String.to_charlist(sock)})
     on_exit(fn -> :gen_tcp.close(l) end)
-    # lsof does list this BEAM as the holder; hub_pid leaves it out.
-    {out, 0} = System.cmd("/usr/sbin/lsof", ["-t", "--", sock])
-    assert System.pid() in String.split(out)
+
+    if :os.type() == {:unix, :linux} do
+      {:ok, peer} = :gen_tcp.connect({:local, sock}, 0, [:binary, active: false])
+      assert Hub.AgentProc.peer_pid(peer) == String.to_integer(System.pid())
+      :gen_tcp.close(peer)
+    else
+      {out, 0} = System.cmd("/usr/sbin/lsof", ["-t", "--", sock])
+      assert System.pid() in String.split(out)
+    end
+
     assert {:error, :not_running} = Hub.Stop.hub_pid(sock)
   end
 
@@ -108,31 +127,43 @@ defmodule Hub.StopTest do
     assert Hub.Stop.describe({:lsof_failed, "exit 2 bad\n"}, sock) =~ "exit 2 bad"
   end
 
-  # `nc -lU PATH` binds and listens on a unix socket, as the hub does. Its OS pid is the port's.
-  defp start_listener(sock, script \\ ~s(exec nc -lU "$0")) do
-    port = Port.open({:spawn_executable, "/bin/sh"}, [:binary, args: ["-c", script, sock]])
-
-    pid = own(port)
-    wait_until(fn -> match?({:ok, %File.Stat{type: :other}}, File.lstat(sock)) end)
-    pid
+  # Like the hub, stay listening through multiple probes, keeping clients connected.
+  defp start_listener(sock, term \\ "DEFAULT") do
+    child(
+      sock,
+      ~S"""
+      $SIG{TERM} = $ARGV[1];
+      my $l = IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 10) or die $!;
+      $| = 1; print "ready\n";
+      while (my $c = $l->accept) { push @clients, $c; }
+      """,
+      term
+    )
   end
 
   # A session's `bin/hub` holds a connection to the socket; it must not count as the hub.
   defp start_client(sock) do
-    pid = own(Port.open({:spawn_executable, System.find_executable("nc")}, args: ["-U", sock]))
-    wait_until(fn -> established?(pid) end)
-    pid
+    child(
+      sock,
+      ~S"""
+      my $c = IO::Socket::UNIX->new(Peer => $ARGV[0]) or die $!;
+      $| = 1; print "ready\n";
+      sysread($c, my $data, 1);
+      """,
+      ""
+    )
   end
 
-  defp established?(pid) do
-    {out, _} = System.cmd("/usr/sbin/lsof", ["-a", "-p", "#{pid}", "-U"], stderr_to_stdout: true)
-    out =~ "unix"
-  end
+  defp child(sock, code, term) do
+    port =
+      Port.open(
+        {:spawn_executable, System.find_executable("perl")},
+        [:binary, args: ["-MIO::Socket::UNIX", "-e", code, "--", sock, term]]
+      )
 
-  # Nothing this test starts may outlive it.
-  defp own(port) do
     {:os_pid, pid} = Port.info(port, :os_pid)
     on_exit(fn -> if alive?(pid), do: System.cmd("kill", ["-KILL", "#{pid}"]) end)
+    assert_receive {^port, {:data, "ready\n"}}, 5_000
     pid
   end
 

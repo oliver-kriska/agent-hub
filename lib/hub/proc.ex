@@ -37,6 +37,9 @@ defmodule Hub.Proc do
     wrapper = Application.app_dir(:hub, "priv/bin/pgrun")
 
     with :ok <- wrapper_present(wrapper),
+         true <-
+           File.regular?(Hub.AgentProc.system_tool("kill")) ||
+             {:error, "agent turns need kill in /bin or /usr/bin"},
          :ok <- reject_nul([exe, cd, stderr_path, wrapper | args] ++ List.wrap(stdin_path)),
          {:ok, exe_path} <- resolve(exe),
          :ok <- reject_nul([exe_path]),
@@ -427,7 +430,9 @@ defmodule Hub.Proc do
   end
 
   defp signal_group(os_pid, sig) do
-    System.cmd("/bin/kill", ["-#{sig}", "--", "-#{os_pid}"], stderr_to_stdout: true)
+    System.cmd(Hub.AgentProc.system_tool("kill"), ["-#{sig}", "--", "-#{os_pid}"],
+      stderr_to_stdout: true
+    )
   end
 
   defp safe_close(port) do
@@ -440,7 +445,14 @@ defmodule Hub.Proc do
   def alive?(nil), do: false
 
   def alive?(os_pid) when is_integer(os_pid) do
-    {_, code} = System.cmd("/bin/kill", ["-0", Integer.to_string(os_pid)], stderr_to_stdout: true)
+    {_, code} =
+      System.cmd(Hub.AgentProc.system_tool("kill"), ["-0", Integer.to_string(os_pid)],
+        stderr_to_stdout: true
+      )
+
     code == 0
+  rescue
+    # Missing kill is not proof that a turn ended.
+    ErlangError -> true
   end
 end

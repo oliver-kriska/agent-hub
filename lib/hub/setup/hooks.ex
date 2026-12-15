@@ -125,7 +125,10 @@ defmodule Hub.Setup.Hooks do
   defp stop(port) do
     try do
       with {:os_pid, pid} <- Port.info(port, :os_pid),
-           do: System.cmd("/bin/kill", ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
+           do:
+             System.cmd(Hub.AgentProc.system_tool("kill"), ["-KILL", Integer.to_string(pid)],
+               stderr_to_stdout: true
+             )
     rescue
       _ -> :ok
     end

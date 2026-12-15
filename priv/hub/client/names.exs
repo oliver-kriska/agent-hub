@@ -1217,12 +1217,14 @@ defmodule HubProcs do
     end
   end
 
-  # /bin/ps, not whatever PATH finds first (a PATH entry could stand in for it and vouch for
-  # any ancestry); PATH only on a system without /bin/ps.
+  # Prefer the system ps in either location before consulting PATH.
   @doc false
-  def ps(bin \\ "/bin/ps") do
-    if File.regular?(bin), do: bin, else: HubCli.on_absolute_path("ps") || bin
-  end
+  def ps, do: system_tool("ps") || HubCli.on_absolute_path("ps") || "/bin/ps"
+
+  @doc false
+  def kill, do: system_tool("kill") || "/bin/kill"
+
+  defp system_tool(name), do: Enum.find(["/bin/#{name}", "/usr/bin/#{name}"], &File.regular?/1)
 
   defp walk(table, pid, acc, depth) do
     case table[pid] do

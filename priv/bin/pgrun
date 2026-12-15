@@ -30,4 +30,10 @@ elif [ -f "$err" ]; then
 fi
 # Erlang's erl_child_setup already calls setsid() for port programs, which makes us a
 # session and group leader (setpgrp then fails with EPERM); only call it if we aren't one.
-exec /usr/bin/perl -e 'if (getpgrp(0) != $$) { setpgrp(0, 0) or die "setpgrp: $!\n" } exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n"' -- "$@" <"$input" 2>"$err"
+for perl in /usr/bin/perl /bin/perl; do
+  if [ -x "$perl" ]; then
+    exec "$perl" -e 'if (getpgrp(0) != $$) { setpgrp(0, 0) or die "setpgrp: $!\n" } exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n"' -- "$@" <"$input" 2>"$err"
+  fi
+done
+echo 'pgrun: agent turns need perl in /usr/bin or /bin' >"$err"
+exit 127

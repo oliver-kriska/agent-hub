@@ -4,19 +4,15 @@ defmodule Hub.Stop do
   `bin/hubd stop` has no node to call): find the process that holds the hub's socket open
   and send it SIGTERM, which shuts the BEAM down cleanly.
 
-  The socket is the identity. Only the hub binds it (a second hub refuses to start on a live
-  socket), and `lsof PATH` lists the processes that have that path open as a socket: the
-  hub's listener and the connections it accepted. A client's end of a connection is not
-  listed under the path. So no pid file is needed, nothing goes stale after a crash, and a
-  `mix run` hub is found the same way as a release.
+  The socket is the identity. On macOS `lsof PATH` lists the listener and its accepted
+  connections, not clients. On Linux the kernel identifies the listener on connect, and
+  a pidfd keeps the signal bound to that process even if its PID is reused.
   """
 
   @poll_ms 200
 
   # System tools by absolute path, as Hub.Proc calls them: a stop
   # must not depend on the caller's PATH (`env -i PATH=/usr/bin:/bin` has no lsof).
-  @kill "/bin/kill"
-  @test "/bin/test"
   @lsof "/usr/sbin/lsof"
 
   @type error ::
@@ -33,23 +29,76 @@ defmodule Hub.Stop do
   """
   @spec stop(Path.t(), non_neg_integer()) :: {:ok, pos_integer()} | {:error, error()}
   def stop(socket, wait_ms \\ 30_000) do
-    with {:ok, pid} <- hub_pid(socket) do
-      inode = inode(socket)
+    inode = inode(socket)
 
-      case cmd(@kill, ["-TERM", Integer.to_string(pid)]) do
-        {_, 0} ->
-          deadline = System.monotonic_time(:millisecond) + wait_ms
+    with {:ok, pid} <- hub_pid(socket),
+         true <- (inode != nil and inode(socket) == inode) || {:error, :not_running},
+         :ok <- terminate(:os.type(), pid, socket, inode, wait_ms) do
+      remove_left(socket, inode)
+      {:ok, pid}
+    end
+  end
 
-          if gone?(pid, deadline) do
-            remove_left(socket, inode)
-            {:ok, pid}
-          else
-            {:error, {:still_running, pid, wait_ms}}
-          end
+  # Pin the PID before checking it again on a fresh connection. A process that
+  # replaces the listener before the check fails it; one that reuses the PID
+  # afterwards cannot receive the signal. Wait on the same descriptor for exit.
+  # Perl is also used by pgrun. Use the system's syscall numbers, never a guessed
+  # number or a fallback signal by PID when pidfds are unavailable.
+  @linux_stop ~S"""
+  use strict;
+  use Socket qw(AF_UNIX SOCK_STREAM SOL_SOCKET SO_PEERCRED sockaddr_un);
+  require 'syscall.ph';
+  my ($pid, $path, $inode, $ms) = @ARGV;
+  $pid =~ /\A([0-9]+)\z/ or die "invalid pid\n";
+  my $fd = syscall(&SYS_pidfd_open(), int($1), 0);
+  die "pidfd_open: $!\n" if $fd < 0;
+  $path =~ /\A([^\0]{1,107})\z/ or die "invalid Linux socket path\n";
+  $path = $1;
+  alarm 2;
+  socket(my $s, AF_UNIX, SOCK_STREAM, 0) or die "socket: $!\n";
+  connect($s, sockaddr_un($path)) or die "connect: $!\n";
+  alarm 0;
+  my $cred = getsockopt($s, SOL_SOCKET, SO_PEERCRED) or die "SO_PEERCRED: $!\n";
+  my ($peer, $uid) = unpack('iI', $cred);
+  my @st = lstat($path);
+  die "socket changed\n" unless $peer == $pid && $uid == $> && @st && -S _ && -O _ && $st[1] == $inode;
+  syscall(&SYS_pidfd_send_signal(), $fd, 15, 0, 0) == 0 or die "pidfd_send_signal: $!\n";
+  my $read = '';
+  vec($read, $fd, 1) = 1;
+  my $n = select($read, undef, undef, $ms / 1000);
+  die "waiting for exit: $!\n" if $n < 0;
+  exit($n ? 0 : 2);
+  """
 
-        {out, _} ->
-          {:error, {:kill_failed, pid, out}}
-      end
+  defp terminate({:unix, :linux}, pid, socket, inode, wait_ms) do
+    args = ["-T", "-e", @linux_stop, "--", "#{pid}", socket, "#{inode}", "#{wait_ms}"]
+
+    case cmd(Hub.AgentProc.system_tool("perl"), args) do
+      {_, 0} -> :ok
+      {"", 2} -> {:error, {:still_running, pid, wait_ms}}
+      {out, _} -> {:error, {:kill_failed, pid, "perl (Linux pidfd): #{out}"}}
+    end
+  end
+
+  defp terminate(_, pid, socket, inode, wait_ms) do
+    case hub_pid(socket) do
+      {:ok, ^pid} ->
+        if inode(socket) == inode, do: signal(pid, wait_ms), else: {:error, :not_running}
+
+      _ ->
+        {:error, :not_running}
+    end
+  end
+
+  defp signal(pid, wait_ms) do
+    case cmd(Hub.AgentProc.system_tool("kill"), ["-TERM", Integer.to_string(pid)]) do
+      {_, 0} ->
+        if gone?(pid, System.monotonic_time(:millisecond) + wait_ms),
+          do: :ok,
+          else: {:error, {:still_running, pid, wait_ms}}
+
+      {out, _} ->
+        {:error, {:kill_failed, pid, out}}
     end
   end
 
@@ -98,7 +147,7 @@ defmodule Hub.Stop do
   @spec hub_pid(Path.t()) :: {:ok, pos_integer()} | {:error, error()}
   def hub_pid(socket) do
     with :ok <- socket_file(socket),
-         {:ok, pids} <- holders(socket) do
+         {:ok, pids} <- holders(:os.type(), socket) do
       case pids -- [String.to_integer(System.pid())] do
         [] -> {:error, :not_running}
         [pid] -> {:ok, pid}
@@ -134,35 +183,46 @@ defmodule Hub.Stop do
   # owned by the user running the stop: the hub's own socket is 0600 in HUB_HOME.
   defp socket_file(socket) do
     with {:ok, %File.Stat{type: :other}} <- File.lstat(socket),
-         true <- test?("-S", socket) and test?("-O", socket) do
+         {_, 0} <- cmd("/bin/sh", ["-c", ~S(test -S "$1" && test -O "$1"), "sh", socket]) do
       :ok
     else
       _ -> {:error, :no_socket}
     end
   end
 
-  defp test?(flag, path), do: match?({_, 0}, cmd(@test, [flag, path]))
-
   # A tool that cannot be run reads as a failed command, not a crash.
   defp cmd(tool, args) do
     System.cmd(tool, args, stderr_to_stdout: true)
   rescue
-    e in ErlangError -> {"#{tool}: #{Exception.message(e)}", 127}
+    e in ErlangError -> {"cannot run #{tool}: #{:file.format_error(e.original)}", 127}
+  end
+
+  defp holders({:unix, :linux}, socket) do
+    case :gen_tcp.connect({:local, socket}, 0, [:binary, active: false], 1_000) do
+      {:ok, conn} ->
+        pid = Hub.AgentProc.peer_pid(conn)
+        :gen_tcp.close(conn)
+        {:ok, List.wrap(pid)}
+
+      {:error, _} ->
+        {:error, :not_running}
+    end
   end
 
   # `lsof -t PATH` prints one PID per line on stdout; it exits 1, printing none, when no
   # process has the path open. Its stderr is not read: only lines that are a PID count.
-  defp holders(socket) do
+  defp holders(_, socket) do
     case System.cmd(@lsof, ["-t", "--", socket]) do
       {out, status} when status in [0, 1] ->
-        pids = for line <- String.split(out), {pid, ""} <- [Integer.parse(line)], do: pid
+        pids = for line <- String.split(out), {pid, ""} <- [Integer.parse(line)], pid > 1, do: pid
         {:ok, Enum.uniq(pids)}
 
       {out, status} ->
         {:error, {:lsof_failed, "exit #{status} #{out}"}}
     end
   rescue
-    e in ErlangError -> {:error, {:lsof_failed, "#{@lsof}: #{Exception.message(e)}"}}
+    e in ErlangError ->
+      {:error, {:lsof_failed, "cannot run #{@lsof}: #{:file.format_error(e.original)}"}}
   end
 
   defp gone?(pid, deadline) do
@@ -182,7 +242,7 @@ defmodule Hub.Stop do
   # `kill -0` fails with "No such process" once it has gone; any other failure (not
   # permitted) means it still exists.
   defp alive?(pid) do
-    case cmd(@kill, ["-0", Integer.to_string(pid)]) do
+    case cmd(Hub.AgentProc.system_tool("kill"), ["-0", Integer.to_string(pid)]) do
       {_, 0} -> true
       {out, _} -> not (out =~ "No such process")
     end

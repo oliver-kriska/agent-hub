@@ -229,14 +229,21 @@ defmodule Hub.StartWrapperTest do
              start(dir, Path.join(b, "bin/hubd"), [{"HUB_STABLE_ROOT", current}])
   end
 
-  test "local pid tells the operator where to find the PID without starting a VM", %{tmp_dir: dir} do
+  test "local pid uses the Linux peer lookup or gives the macOS lsof hint", %{tmp_dir: dir} do
     hubd = Path.join(release(dir, "a", "0.1.0", 0), "bin/hubd")
 
-    assert {[], out, 1} = start(dir, hubd, [{"RELEASE_DISTRIBUTION", "none"}], ["pid"])
-    assert [line] = String.split(out, "\n", trim: true)
+    if :os.type() == {:unix, :linux} do
+      write_exec(Path.join(dir, "elixir"), "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+      env = [{"RELEASE_DISTRIBUTION", "none"}, {"REL_VSN_DIR", dir}]
+      assert {[], out, 0} = start(dir, hubd, env, ["pid"])
+      assert out =~ "--eval\nSystem.halt(Hub.Release.hub_pid())\n"
+    else
+      assert {[], out, 1} = start(dir, hubd, [{"RELEASE_DISTRIBUTION", "none"}], ["pid"])
+      assert [line] = String.split(out, "\n", trim: true)
 
-    assert line =~
-             ~s(/usr/sbin/lsof -t -- "${HUB_HOME:-$HOME/Library/Application Support/agent-hub}/hub.sock")
+      assert line =~
+               ~s(/usr/sbin/lsof -t -- "${HUB_HOME:-$HOME/Library/Application Support/agent-hub}/hub.sock")
+    end
   end
 
   test "only the hub's commands write a crash dump, into the data directory; one-shot ones none",

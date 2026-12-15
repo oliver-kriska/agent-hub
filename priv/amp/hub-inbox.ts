@@ -20,7 +20,7 @@ type PluginThreadUI = { input: (options: any) => Promise<string | undefined>, no
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { access, lstat, mkdir, open, readdir, readFile, readlink, realpath, unlink, writeFile } from 'node:fs/promises'
-import { constants } from 'node:fs'
+import { constants, existsSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -339,7 +339,8 @@ function alive(pid: number): boolean {
 function processStart(pid: number): Promise<string | undefined> {
   return new Promise((resolve) => {
     let child: ChildProcessWithoutNullStreams
-    try { child = spawn('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], { stdio: ['pipe', 'pipe', 'pipe'] }) } catch { resolve(undefined); return }
+    const ps = existsSync('/bin/ps') ? '/bin/ps' : '/usr/bin/ps'
+    try { child = spawn(ps, ['-o', 'lstart=', '-p', String(pid)], { stdio: ['pipe', 'pipe', 'pipe'] }) } catch { resolve(undefined); return }
     child.stdin.end()
     child.stderr.resume()
     let out = ''

@@ -1575,7 +1575,7 @@ defmodule CodexPush do
             if File.regular?("/usr/bin/pkill"),
               do: System.cmd("/usr/bin/pkill", ["-9", "-P", Integer.to_string(pid)], stderr_to_stdout: true)
 
-            System.cmd("/bin/kill", ["-9", Integer.to_string(pid)], stderr_to_stdout: true)
+            System.cmd(HubProcs.kill(), ["-9", Integer.to_string(pid)], stderr_to_stdout: true)
           end
         rescue
           _ -> :ok

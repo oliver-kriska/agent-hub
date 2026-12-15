@@ -5,7 +5,8 @@ defmodule Mix.Tasks.Hub.Stop do
 
   Stops the hub that listens on this HUB_HOME's socket (`hub.sock`), from a checkout
   (`mix run --no-halt`) or a release. It needs no Erlang distribution: it finds the process
-  by its socket with `lsof` and sends it SIGTERM, then waits up to 30 s for it to end.
+  by its socket (`lsof` on macOS, peer credentials on Linux), sends it SIGTERM and waits
+  up to 30 s for it to end. Linux needs Perl with syscall.ph and kernel pidfd support.
   In a release, `bin/hubd stop` runs this task when distribution is off.
   """
   use Hub.MixTask

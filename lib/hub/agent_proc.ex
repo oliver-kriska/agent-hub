@@ -121,8 +121,9 @@ defmodule Hub.AgentProc do
   The pid of the process at the other end of local socket `sock`, or nil when it cannot be
   read. The client cannot state it. macOS LOCAL_PEERPID gives the last process that used the
   other end (for the hook's question, the process that connected and waits for the reply);
-  Linux SO_PEERCRED gives the process that connected, read at connect. Neither is a handle on
-  the process: the pid is good only while that process lives, so it is checked while the asker
+  Linux SO_PEERCRED gives the process that connected (or, from the client side, the process
+  that called listen). Neither is a handle on the process: the pid is good only while
+  that process lives, so it is checked while the asker
   waits for its reply. Only an answer of exactly the size each gives counts (another option
   number on an unusual Linux architecture answers in another size).
   """
@@ -256,7 +257,7 @@ defmodule Hub.AgentProc do
   defp kill(port) do
     step(fn ->
       {:os_pid, os_pid} = Port.info(port, :os_pid)
-      System.cmd("/bin/kill", ["-9", Integer.to_string(os_pid)], stderr_to_stdout: true)
+      System.cmd(system_tool("kill"), ["-9", Integer.to_string(os_pid)], stderr_to_stdout: true)
     end)
 
     step(fn -> Port.close(port) end)
@@ -278,6 +279,10 @@ defmodule Hub.AgentProc do
   end
 
   defp ps, do: executable("ps", ["/bin/ps", "/usr/bin/ps"], System.get_env("PATH"))
+
+  @doc false
+  # A signal must never run a replacement program from the caller's PATH.
+  def system_tool(name), do: executable(name, ["/bin/#{name}", "/usr/bin/#{name}"], nil)
 
   @doc false
   # `name` from the fixed places first, else from PATH's absolute entries only, as a regular
