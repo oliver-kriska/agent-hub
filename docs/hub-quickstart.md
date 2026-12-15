@@ -9,6 +9,8 @@ sessions reach it through one Unix socket that only your OS user can open.
 The shell blocks on this page have no `#` comments on purpose: macOS's zsh does not treat `#`
 as a comment when you paste into it, so a pasted comment becomes arguments to the command.
 
+On Linux, start with [the Linux arm64 archive](#linux-arm64-archive).
+
 ## Claude Code and Codex: the first steps
 
 This part is for a Mac with Claude Code and Codex, and nothing else. Amp, Rex and the shell
@@ -125,6 +127,52 @@ through the hub, by its folder name (`myproject-codex`; `hub agents` lists it). 
 
 `~/.local/agent-hub/current/bin/hub agents` lists who is on the hub, and whether each one
 listens. The hub's `whoami` tool says it for the session that calls it. The rest of this page explains each step in detail.
+
+## Linux arm64 archive
+
+We tried the hub in **Debian 12, Ubuntu 22.04 and Ubuntu 24.04 arm64 containers**.
+We checked the systemd user unit offline and client setup with stand-ins. Real agent
+clients and the login and logout cycle have not yet been tried on a Linux machine.
+The Linux archive is a local build for now. See [building it](developing.md#linux-arm64-archive)
+and [the archive guide](../rel/linux/README.md) for package requirements.
+
+From the folder with the archive and checksum, replace `VERSION` with the version in
+the filename (no leading `v`). Run as yourself:
+
+```sh
+V=VERSION
+base="$HOME/.local/agent-hub"
+sha256sum -c "agent-hub-$V-linux-arm64.tar.gz.sha256" &&
+  mkdir -p "$base" &&
+  tar -xzf "agent-hub-$V-linux-arm64.tar.gz" -C "$base" &&
+  ln -sfnT "agent-hub-$V" "$base/current"
+```
+
+After `OK` and a successful unpack, put `current/bin` on your PATH in each terminal.
+To start now and at login, use the systemd user service:
+
+```sh
+export PATH="$HOME/.local/agent-hub/current/bin:$PATH"
+hub setup --systemd --dry-run
+hub setup --systemd
+```
+
+Without a systemd user manager, keep `hubd start` running in a terminal instead.
+Try `hubd status` and `hub doctor` once it starts. The default data folder is
+`~/.local/share/agent-hub` or `$XDG_DATA_HOME/agent-hub` if absolute. The service
+uses the user manager's environment. Make sure it and your clients use the same folder.
+For the examples below, set `HUB="$HOME/.local/agent-hub/current/bin/hub"`.
+
+The service normally stops after your last logout. `loginctl enable-linger "$USER"`
+keeps **all** your user services available across logouts. Setup never runs it.
+Stop with `systemctl --user stop agent-hub.service` or, for a terminal start, `hubd stop`.
+`hub setup --remove-systemd` stops and removes the service (`--dry-run` previews it).
+Wait for hub-run turns first: [an interrupted request fails on restart](#when-the-hub-restarts).
+
+To upgrade, repeat only the checksum, unpack and link block with the new version.
+Keep the previous directory. The running hub sees the new `current` on two checks
+30 seconds apart, waits for running turns, then hands over. Check `hub --version`.
+Neither the service nor the clients need new paths.
 
 ## Install
 

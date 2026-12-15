@@ -106,10 +106,72 @@ answer() {
 no_listeners
 unpack "$new"
 data=$HOME/.local/share/agent-hub
+if [ "$target" != upgrade ]; then
+  /sbin/ldconfig -p >libraries
+  if grep -q libsctp libraries; then fail 'unexpected libsctp'; fi
+fi
 case $target in
+  no-tinfo|no-cxx)
+    case $target in no-tinfo) lib=libtinfo.so.6 ;; no-cxx) lib=libstdc++.so.6 ;; esac
+    if "$root/bin/hub" --version >out 2>err; then fail "hub ran without $lib"; fi
+    [ ! -s out ] && grep -qF "$lib" err || fail "hub did not name $lib on stderr"
+    if "$root/bin/hubd" start >out 2>err; then fail "hubd ran without $lib"; fi
+    [ ! -s out ] && grep -qF "$lib" err || fail "hubd did not name $lib on stderr"
+    echo "ok: loader names $lib on stderr"
+    exit 0
+    ;;
+  unit)
+    ln -s "agent-hub-$new" "$current"
+    unit=$HOME/.config/systemd/user/agent-hub.service
+    cat >systemctl <<'EOF'
+#!/bin/sh
+case "$*" in
+  '--user show --property=Version') echo Version=test ;;
+  '--user is-enabled agent-hub.service') echo enabled ;;
+  '--user is-active agent-hub.service') echo active ;;
+  '--user daemon-reload'|'--user enable --now agent-hub.service'|'--user disable --now agent-hub.service')
+    echo "$*" >>"$HOME/actions" ;;
+  *) exit 2 ;;
+esac
+EOF
+    chmod +x systemctl
+    "$hub" setup --systemd --dry-run >plan
+    [ ! -e actions ] && [ ! -e "$unit" ] && grep -qF 'ExecStart=%h/.local/agent-hub/current/bin/hubd start' plan || fail 'service preview'
+    "$hub" setup --systemd >install.log
+    grep -qF 'loginctl enable-linger' install.log || fail 'missing linger guidance'
+    mkdir -m 700 .run
+    XDG_RUNTIME_DIR=$HOME/.run systemd-analyze --user verify "$unit"
+    start "$new"
+    "$hub" doctor >report
+    grep -q 'ok .*linux.systemd .*enabled, active' report || fail "$(cat report)"
+    kill -TERM "$wrapper"
+    wait "$wrapper"
+    [ ! -d "/proc/$pid" ] || fail 'VM survived wrapper stop'
+    "$hub" setup --remove-systemd --dry-run
+    [ -f "$unit" ] && [ "$(wc -l <actions)" = 2 ] || fail 'removal preview changed service'
+    cp "$unit" original
+    echo '# local edits' >>"$unit"
+    for flag in --systemd --remove-systemd; do
+      if "$hub" setup "$flag"; then fail 'changed a custom unit'; fi
+    done
+    grep -qF 'local edits' "$unit" || fail 'lost local edits'
+    mv original "$unit"
+    "$hub" setup --remove-systemd
+    [ ! -e "$unit" ] || fail 'service left behind'
+    diff - actions <<'EOF'
+--user daemon-reload
+--user enable --now agent-hub.service
+--user disable --now agent-hub.service
+--user daemon-reload
+EOF
+    echo 'ok: offline systemd user unit verification, preview, setup and undo with stand-in'
+    exit 0
+    ;;
   no-perl)
     if command -v perl; then fail 'perl still installed'; fi
     start "$new"
+    "$hub" doctor >report
+    grep -q 'warn .*linux.perl' report && grep -q 'fix: install perl' report || fail 'missing Perl diagnosis'
     if out=$("$hubd" stop 2>&1); then fail 'stop succeeded without perl'; fi
     echo "$out" | grep -qi perl || fail "stop without perl: $out"
     "$hubd" status
@@ -126,6 +188,7 @@ case $target in
     start "$new"
     doctor=$("$hub" doctor) || fail "$doctor"
     echo "$doctor" | grep -qF 'process list could not be read (ps)' || fail "$doctor"
+    echo "$doctor" | grep -qF 'fix: install procps' || fail "$doctor"
     ask 'without ps'
     answer 'without ps'
     stop
@@ -133,20 +196,63 @@ case $target in
     ;;
 esac
 
-export XDG_DATA_HOME="$HOME/xdg"
-data=$XDG_DATA_HOME/agent-hub
-start "$new"
-ask restart
-stop
-start "$new"
-answer restart
-stop
+if [ "$target" = runtime ]; then
+  export XDG_DATA_HOME="$HOME/xdg"
+  data=$XDG_DATA_HOME/agent-hub
+  start "$new"
+  ask restart
+  stop
+  start "$new"
+  answer restart
+  "$hub" doctor --json >report
+  perl -MJSON::PP -0777 -ne 'die unless decode_json($_)->{ok}' report
+  grep -qF linux.systemd report || fail 'missing service check'
+  if grep -Ei 'homebrew|macOS|launchctl|launchd' report; then fail 'Mac diagnosis'; fi
+  [ "$(echo '{}' | "$hub" antigravity-hook)" = '{}' ] || fail 'hook stdout'
+  echo '{}' | "$hub" codex-hook >out
+  [ ! -s out ] || fail 'codex-hook stdout'
+  if "$hub" setup --systemd >out 2>err; then fail 'no user manager'; fi
+  grep -q 'no systemd user manager.*hubd start' err || fail "$(cat err)"
+  stop
 
-# HUB_HOME wins even with an absolute XDG_DATA_HOME. As for an archive install,
-# repoint current while the old release runs and wait for its own handover.
+  export HUB_HOME="$HOME/override"
+  data=$HUB_HOME
+  start "$new"
+  stop
+
+  # Only Claude Code setup runs a client. Record its arguments and check the
+  # command printed for Amp (registration there is a separate user step).
+  mkdir -p bin .claude .codex .config/amp .config/opencode .gemini/config
+  cat >bin/claude <<'EOF'
+#!/bin/sh
+case $1 in
+  --version) echo '2.1.400 (Claude Code)' ;;
+  mcp) echo "$*" >>"$HOME/claude.log" ;;
+  *) exit 2 ;;
+esac
+EOF
+  chmod +x bin/claude
+  PATH=$HOME/bin:$PATH "$hub" setup --hooks --codex --opencode --antigravity >setup.log || fail "$(cat setup.log)"
+  grep -qF "mcp add --scope user hub -- $hub mcp --harness claude" claude.log || fail 'Claude MCP'
+  grep -qF "amp mcp add hub -- $hub mcp --harness amp" setup.log || fail "$(cat setup.log)"
+  for f in .claude/settings.json .codex/config.toml .codex/hooks.json .config/opencode/opencode.json \
+           .gemini/config/mcp_config.json .gemini/config/hooks.json; do
+    grep -qF "$hub" "$f" && ! grep -qF "$root/" "$f" || fail "unstable client in $f"
+  done
+  for link in .claude/skills/hub .config/amp/plugins/hub-inbox.ts .config/opencode/plugins/hub-inbox.ts \
+              .config/opencode/skills/hub .gemini/config/skills/hub; do
+    [ -e "$link" ] || fail "missing $link"
+    case $(readlink "$link") in "$current"/*) ;; *) fail "unstable $link" ;; esac
+  done
+  echo 'ok: clean JSON and hooks, terminal fallback and stable setup for all five clients'
+  exit 0
+fi
+
+# Repoint current while the old release runs and wait for its own handover.
+export XDG_DATA_HOME="$HOME/xdg"
 export HUB_HOME="$HOME/override"
 data=$HUB_HOME
-if [ -n "$old" ]; then
+if [ "$target" = upgrade ]; then
   unpack "$old"
   start "$old"
   ask before
@@ -155,7 +261,7 @@ if [ -n "$old" ]; then
   ask upgrade
   sha256sum "$data/hub/names/t-a" "$data/hub/names/t-b" >names.sha256
   echo "waiting for automatic handover: $old -> $new"
-  ln -sfn "agent-hub-$new" "$current"
+  ln -sfnT "agent-hub-$new" "$current"
   deadline=$(($(date +%s) + 180))
   while [ -d "/proc/$pid" ]; do
     [ "$(date +%s)" -lt "$deadline" ] || fail 'timed out waiting for handover'
@@ -169,7 +275,5 @@ if [ -n "$old" ]; then
   done
   answer upgrade
   echo 'ok: upgrade kept the names, answered call and open call'
-else
-  start "$new"
 fi
 stop

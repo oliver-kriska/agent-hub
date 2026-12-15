@@ -320,12 +320,16 @@ prove compatibility. The oldest Ubuntu tested is 22.04 (glibc 2.35).
 Debian 12 and Ubuntu 22.04 and 24.04 use the same package names:
 
 - `libc6` provides the loader, libc and libm. The VM links `libstdc++6` and `libgcc-s1`
-  for C++ and `libtinfo6` for the terminal. It opens `libsctp1` at runtime, even for a
-  Unix socket. Without it, a warning on stdout breaks machine-readable replies.
+  for C++ and `libtinfo6` for the terminal. The builder recompiles the matching OTP
+  emulator from checksum-pinned source with `--disable-sctp`. Otherwise OTP's socket
+  NIF tries to open `libsctp.so.1` at startup and a warning on stdout breaks JSON.
+  Only the separate upgrade trial installs `libsctp1` for older archives.
 - `perl` provides the pidfd stop helper's modules. `procps` provides `ps` for session checks.
   The trials also run without each tool, as an unprivileged user under Docker's default
   seccomp profile. They check the running VM's libraries, socket, calls across a restart,
   data paths, and, with `--from`, handover with an open and an answered call.
+  Client setup uses a throwaway home. `systemd-analyze --user verify` checks the unit
+  offline; a stand-in records `systemctl` calls. No user manager runs in the trial.
 
 OTP embeds zlib. Both OTP crypto modules load the bundled `libhubcrypto.so.3` by `$ORIGIN`.
 The VM uses built-in providers only: Ubuntu's optional `legacy.so` loads a second libcrypto.

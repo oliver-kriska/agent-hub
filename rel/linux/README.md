@@ -1,23 +1,74 @@
 # agent-hub on Linux arm64
 
-Unpack the archive as your own user. On Debian 12 and Ubuntu 22.04 or 24.04, install
-`perl`, `procps` and `libsctp1` if missing. Without `libsctp1`, Erlang prints a
-warning into command output. Use a UTF-8 locale, for example `export LANG=C.UTF-8`.
-The runtime uses `libc6`, `libstdc++6`, `libgcc-s1` and `libtinfo6`. Erlang, Elixir,
-SQLite and OpenSSL's libcrypto are included.
+One hub connects coding agents on your machine by name. It keeps calls and answers in
+SQLite and listens on a private Unix socket. We tried this archive in Debian 12 and
+Ubuntu 22.04 and 24.04 containers on arm64. We checked the systemd unit offline and
+used stand-ins for clients. Login, logout and real clients still need a Linux machine.
 
-Run `bin/hubd start` in this directory. In another terminal in the same directory:
+## Install as your own user
+
+Use a UTF-8 locale (for example `export LANG=C.UTF-8`). The archive includes Erlang,
+Elixir, SQLite and OpenSSL's libcrypto. It needs `libc6`, `libgcc-s1`, `libstdc++6`
+and `libtinfo6`. If the loader names `libtinfo.so.6`, install `libtinfo6`; for
+`libstdc++.so.6`, install `libstdc++6`. For `hubd stop` you need `perl` and Linux
+5.3 or later with pidfd support. Session detection uses `ps` from `procps`.
+
+In the folder containing the archive and its `.sha256`, set `V` to the version in
+the filename, without a leading `v`. Use a fresh version directory each time.
 
 ```sh
-bin/hubd status
-bin/hub --as reviewer inbox
-bin/hub --as writer ask reviewer 'Can we ship?'
-bin/hub --as reviewer inbox
+V=VERSION
+base="$HOME/.local/agent-hub"
+sha256sum -c "agent-hub-$V-linux-arm64.tar.gz.sha256" &&
+  mkdir -p "$base" &&
+  tar -xzf "agent-hub-$V-linux-arm64.tar.gz" -C "$base" &&
+  ln -sfnT "agent-hub-$V" "$base/current"
 ```
 
-Use the call number in `bin/hub --as reviewer answer NUMBER 'Yes'`, then read
-`bin/hub --as writer inbox`. Stop with `bin/hubd stop` (Linux 5.3+ with pidfd support).
+Continue only if the checksum says `OK` and the block succeeds. In each terminal,
+run `export PATH="$HOME/.local/agent-hub/current/bin:$PATH"` or use that full path.
+
+## Choose one way to start
+
+For this user at login, preview the unit, then enable it and start now:
+
+```sh
+hub setup --systemd --dry-run
+hub setup --systemd
+```
+
+This writes `~/.config/systemd/user/agent-hub.service` (under `$XDG_CONFIG_HOME`
+if absolute). It uses the user manager's environment, not your shell profile. After
+your last logout it normally stops. If you want your user services to run even when
+logged out, run `loginctl enable-linger "$USER"` yourself. Setup never does this.
+
+Without a systemd user manager, run `hubd start` and leave that terminal open.
+In a second terminal, or after the service starts, try a call without any agent:
+
+```sh
+hubd status
+hub doctor
+hub --as reviewer inbox
+hub --as writer ask reviewer 'Can we ship?'
+hub --as reviewer inbox
+```
+
+Use the call number in `hub --as reviewer answer NUMBER 'Yes'`, then read
+`hub --as writer inbox`. See `hub setup --help` for client choices.
+
+## Stop or upgrade
+
+`systemctl --user stop agent-hub.service` stops the service until the next login or
+manual start. `hub setup --remove-systemd` stops it and removes login startup; add
+`--dry-run` to preview. For a terminal start, use `hubd stop`. Wait for hub-run turns
+first: a stop can interrupt an Amp or Codex turn. On restart an interrupted request
+fails rather than running again. Queued calls and recorded answers stay in the database.
+
+To upgrade, repeat just the install block with the new `V`. Leave the old directory
+in place. The running hub checks `current` twice, 30 seconds apart, waits for running
+turns to finish, then starts the new build and takes queued work. No unit change or
+manual restart is needed. `hub --version` shows both client and hub builds.
 
 Data stays under `$XDG_DATA_HOME/agent-hub` when `XDG_DATA_HOME` is absolute,
 otherwise `~/.local/share/agent-hub`. To choose a different directory, set `HUB_HOME`
-to the same absolute path in both terminals. Keep this directory private.
+to the same absolute path for the hub and every client. Keep this directory private.

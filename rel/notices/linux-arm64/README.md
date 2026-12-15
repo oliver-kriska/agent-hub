@@ -15,6 +15,11 @@ In the index, OTP means [Erlang/OTP 29.0.5](https://github.com/erlang/otp/tree/5
 and Elixir means [Elixir 1.20.4](https://github.com/elixir-lang/elixir/tree/759443e724f55bf58e71c0603644e99058918d52).
 A suffix after `:` names a source path.
 
+We replace the image's `beam.smp` with the same OTP release's emulator compiled
+with `--disable-sctp --disable-pgo` from [otp_src_29.0.5.tar.gz](https://github.com/erlang/otp/releases/download/OTP-29.0.5/otp_src_29.0.5.tar.gz)
+(SHA-256 `86f6f40d4638852b0383235b02a70d8450184e441e83a06a108bf8e5bf1b2e04`).
+The source is unchanged. No SCTP library ships or is loaded by the emulator.
+
 We changed the SONAME of Debian's `libssl3` 3.0.20-1~deb12u2 libcrypto
 (original SHA-256 `6ca49d148cc9fff2ee82e46019f508d736cef6b3f15f2f5cbbc86457df9b05ce`)
 to `libhubcrypto.so.3` and changed OTP's `crypto.so` and `otp_test_engine.so` to

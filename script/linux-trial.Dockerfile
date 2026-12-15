@@ -6,7 +6,7 @@ FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d150
 
 FROM ${DISTRO} AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    perl procps libstdc++6 libtinfo6 libgcc-s1 libc6 libsctp1 \
+    perl procps libstdc++6 libtinfo6 libgcc-s1 libc6 \
     && rm -rf /var/lib/apt/lists/* && useradd -m tester
 USER tester
 WORKDIR /home/tester
@@ -21,4 +21,27 @@ USER tester
 FROM runtime AS no-ps
 USER root
 RUN rm -f /bin/ps /usr/bin/ps
+USER tester
+
+FROM runtime AS no-tinfo
+USER root
+RUN rm /usr/lib/aarch64-linux-gnu/libtinfo.so.6
+USER tester
+
+FROM runtime AS no-cxx
+USER root
+RUN rm /usr/lib/aarch64-linux-gnu/libstdc++.so.6
+USER tester
+
+# Check the unit offline. Only the user-manager calls go to a recording stand-in.
+FROM runtime AS unit
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends systemd && \
+    mv /bin/systemctl /bin/systemctl.real && ln -s /home/tester/systemctl /bin/systemctl
+USER tester
+
+# Pre-SCTP-fix archives need this for their own status and pid commands.
+FROM runtime AS upgrade
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends libsctp1
 USER tester

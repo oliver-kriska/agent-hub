@@ -2438,6 +2438,20 @@ defmodule Hub.SetupTest do
     assert choice.(hooks: true, rearm: false) == :add
   end
 
+  test "service setup and removal each run alone, never alongside client setup" do
+    for flag <- ["--systemd", "--remove-systemd"] do
+      assert Mix.Tasks.Hub.Setup.flags!([flag, "--dry-run"])[:dry_run]
+
+      for other <- ["--hooks", "--remove", "--force", "--no-rearm", "extra"] do
+        assert_raise Mix.Error, fn -> Mix.Tasks.Hub.Setup.flags!([flag, other]) end
+      end
+    end
+
+    for args <- [~w(--systemd --remove-systemd), ~w(--no-systemd), ~w(--no-remove-systemd)] do
+      assert_raise Mix.Error, fn -> Mix.Tasks.Hub.Setup.flags!(args) end
+    end
+  end
+
   # A person taking the hub out types every harness at once: one run each, named
   test "more than one --remove option: refused by name, with the runs to make" do
     command = Hub.CLI.command("hub.setup")

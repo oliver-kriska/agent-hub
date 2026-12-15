@@ -7,6 +7,10 @@ defmodule Mix.Tasks.Hub.Setup do
       mix hub.setup --remove-opencode [--dry-run]
       mix hub.setup --remove-antigravity [--dry-run]
 
+  From a Linux release, `hub setup --systemd` starts the hub at login for this user.
+  `hub setup --remove-systemd` stops it and removes that unit. Both accept `--dry-run`
+  and neither changes client settings.
+
   Links `~/.claude/skills/hub` to the hub skill and `~/.config/amp/plugins/hub-inbox.ts` to
   the Amp plugin, making the two parent directories when they are missing. The skill only
   when Claude Code is there (`~/.claude` or `CLAUDE_CONFIG_DIR`, or `claude` on PATH), the
@@ -199,6 +203,8 @@ defmodule Mix.Tasks.Hub.Setup do
   # Every option the parser takes. `help/0` names each one (a test holds it to this list).
   @switches [
     dry_run: :boolean,
+    systemd: :boolean,
+    remove_systemd: :boolean,
     force: :boolean,
     copy: :boolean,
     remove: :boolean,
@@ -233,6 +239,15 @@ defmodule Mix.Tasks.Hub.Setup do
 
   defp setup(argv) do
     opts = flags!(argv)
+
+    if opts[:systemd] || opts[:remove_systemd] do
+      Hub.Setup.Systemd.run(System.user_home!(), opts)
+    else
+      clients(opts)
+    end
+  end
+
+  defp clients(opts) do
     mode = (opts[:remove] && :remove) || (opts[:copy] && :copy) || :link
 
     context =
@@ -286,6 +301,17 @@ defmodule Mix.Tasks.Hub.Setup do
     command = Hub.CLI.command("hub.setup")
     allow = opts[:allow_tools]
 
+    case Keyword.take(opts, [:systemd, :remove_systemd]) do
+      [] ->
+        :ok
+
+      [{flag, true}] when args == [] ->
+        if Keyword.drop(opts, [flag, :dry_run]) != [], do: Hub.CLI.fail!(usage(command))
+
+      _ ->
+        Hub.CLI.fail!(usage(command))
+    end
+
     other_than_dry_run? = fn keep ->
       Enum.any?(opts, fn {k, v} -> k not in [:dry_run, keep] and v == true end)
     end
@@ -334,6 +360,8 @@ defmodule Mix.Tasks.Hub.Setup do
     "usage: #{command} [--dry-run] [--force] [--copy | --remove] [--hooks] [--rearm | --no-rearm] [--codex] " <>
       "[--opencode] [--allow-tools[=read|all] | --no-allow-tools] " <>
       "[--antigravity [--allow-tools] [--listen | --no-listen]]\n" <>
+      "       #{command} --systemd [--dry-run]\n" <>
+      "       #{command} --remove-systemd [--dry-run]\n" <>
       "       #{command} --remove-hooks [--dry-run]\n" <>
       "       #{command} --remove-codex [--dry-run]\n" <>
       "       #{command} --remove-opencode [--dry-run]\n" <>
@@ -363,6 +391,7 @@ defmodule Mix.Tasks.Hub.Setup do
 
     Setting up:
       --dry-run                 print what it would do and change nothing; goes with every option
+      --systemd                 Linux archive only, on its own: start now and at login for this user
       --hooks                   Claude Code: hooks that keep an idle session listening to the hub
                                 (a delivery wakes it), and the hub's MCP server for every session
                                 (claude mcp add when there is no hub server yet; without claude
@@ -387,6 +416,7 @@ defmodule Mix.Tasks.Hub.Setup do
       --force                   replace something else at the skill's or the plugin's place
 
     Taking out (each alone, or with --dry-run):
+      --remove-systemd          stop the hub and remove its systemd user unit (Linux archive)
       --remove                  the links and copies of the skill and plugin that setup made
       --remove-hooks            Claude Code's hub hooks, and the rules setup recorded writing there
                                 (the MCP server stays; it names the line that takes it out)

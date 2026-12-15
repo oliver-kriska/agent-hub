@@ -119,6 +119,7 @@ defmodule Hub.Doctor do
   def checks(opts) do
     groups = [
       {"hub", &hub/1},
+      {"linux", &linux/1},
       {"data", &data/1},
       {"caller", &caller/1},
       {"claude", &claude/1},
@@ -214,6 +215,26 @@ defmodule Hub.Doctor do
   end
 
   defp check(id, status, found, fix), do: %{id: id, status: status, found: found, fix: fix}
+
+  defp linux(opts) do
+    if :os.type() == {:unix, :linux} do
+      {status, found, fix} = Hub.Setup.Systemd.status(opts.home)
+
+      [
+        check("linux.systemd", status, found, fix),
+        tool("perl", Hub.AgentProc.system_tool("perl"), "hubd stop", "perl"),
+        tool("ps", Hub.AgentProc.ps(), "session detection", "procps")
+      ]
+    else
+      []
+    end
+  end
+
+  defp tool(name, path, purpose, package) do
+    if System.find_executable(path),
+      do: check("linux.#{name}", :ok, path, nil),
+      else: check("linux.#{name}", :warn, "#{name} missing for #{purpose}", "install #{package}")
+  end
 
   # the home as `~`, in every line
   defp tilde(check, home) when home in ["", "/"], do: check

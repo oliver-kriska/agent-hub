@@ -54,8 +54,10 @@ fi
 cp "$here/linux-trial.sh" "$tmp/"
 (cd "$tmp" && tar --format=ustar -cf trial.tar linux-trial.sh agent-hub-*.tar.gz)
 
+targets='runtime no-perl no-ps no-tinfo no-cxx unit'
+if [ -n "$old" ]; then targets="$targets upgrade"; fi
 for distro in debian12 ubuntu2204 ubuntu2404; do
-  for target in runtime no-perl no-ps; do
+  for target in $targets; do
     echo "==== $distro linux/arm64: $target"
     image=$(docker build -q --platform linux/arm64 --build-arg DISTRO="$distro" \
       --target "$target" - <"$here/linux-trial.Dockerfile")

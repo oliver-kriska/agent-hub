@@ -278,7 +278,8 @@ defmodule Hub.AgentProc do
     end
   end
 
-  defp ps, do: executable("ps", ["/bin/ps", "/usr/bin/ps"], System.get_env("PATH"))
+  @doc false
+  def ps, do: executable("ps", ["/bin/ps", "/usr/bin/ps"], System.get_env("PATH"))
 
   @doc false
   # A signal must never run a replacement program from the caller's PATH.
