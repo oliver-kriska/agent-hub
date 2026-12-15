@@ -1413,8 +1413,10 @@ the project or `HUB_LISTEN=off` disables reminders. Nothing wakes an idle chat.
 Setup keeps existing comments and backs up the config before editing. If both config files
 exist or `mcp.hub` already points elsewhere, it stops. Permissions stay unchanged unless
 you opt in with `--allow-tools` (read and reply), `--allow-tools=read` or `--allow-tools=all`.
-A live OpenCode 1.17.2 chat received and answered a request on 0.1.1. Tests with stand-ins
-cover the 0.1.2 `hub_ask` fix, reminders and routing between two chats in one process.
+**State (2026-12-15):** checked live with OpenCode 1.17.2 on agent-hub 0.1.2. A chat answered
+a request and asked one of its own. The answer arrived while the chat was idle and did not
+start a turn; at its next turn the chat read it from `hub_inbox` after the reminder. Two
+chats in one OpenCode process each got only their own answer.
 
 ## An Antigravity CLI session: mail at its next step (v0.1.0-pre.25 and later)
 

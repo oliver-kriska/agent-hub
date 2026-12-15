@@ -175,7 +175,7 @@ see whether a request arrived. Run `hub --help` or `hub COMMAND --help` for all 
 - **Claude Code:** hooks require 2.1.69+; mid-turn delivery requires 2.1.139+.
 - **Codex:** checked with `codex-cli` 0.171.0 (launch check up to 0.175.0, MCP with 0.169.0).
 - **Amp:** tested against the plugin API and in interactive threads.
-- **OpenCode:** a live 1.17.2 chat received and answered a request. The `hub_ask` fix and two-chat routing were tested with stand-ins. Restart OpenCode after upgrading from 0.1.1.
+- **OpenCode:** checked live with 1.17.2 on agent-hub 0.1.2 (2026-12-15): a chat answered a request, asked one of its own, and found the answer after the turn-end reminder. Two chats in one process each got only their own answer. Restart OpenCode after upgrading from 0.1.1.
 - **Antigravity CLI:** tested with `agy` 1.5.25–1.5.27 (CLI only; desktop app and IDE are not supported).
 
 </details>
