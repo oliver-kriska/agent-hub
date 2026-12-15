@@ -599,14 +599,7 @@ defmodule Hub.AntigravityClientTest do
   test "OpenCode's shared server requires the plugin stamp and isolates replies and idle reminders",
        ctx do
     demo = attach("demo")
-
-    argv = [
-      Path.join(ctx.tmp_dir, "bin/opencode"),
-      Path.join(ctx.tmp_dir, "run.pl") | hub(["mcp", "--harness", "opencode"])
-    ]
-
-    {_, port} = detached(ctx, argv, [{"XDG_CONFIG_HOME", ctx.tmp_dir}])
-    initialize(port)
+    port = opencode(ctx)
     ask = %{"name" => "ask", "arguments" => %{"to" => "demo", "request" => "ping"}}
     assert %{"isError" => true} = rpc(port, 2, "tools/call", ask)
     assert Hub.repo().aggregate(Hub.Call, :count) == 0
@@ -636,6 +629,85 @@ defmodule Hub.AntigravityClientTest do
     assert reminder.("ses_A", nil) =~ ~r/\A[0-9a-f]{16}\n\z/
     assert tool_text(rpc(port, 5, "tools/call", stamped.(inbox, "ses_A"))) =~ "pong"
     assert reminder.("ses_A", nil) == ""
+    Port.close(port)
+  end
+
+  test "OpenCode's filled-in optional arguments open one plain call and keep real follow-ups",
+       ctx do
+    attach("demo")
+    port = opencode(ctx)
+
+    args = %{
+      "to" => "demo",
+      "request" => "ping",
+      "session" => "",
+      "parent_call_id" => 0,
+      "re" => 0,
+      "replaces" => 0,
+      "deadline_s" => 86_400,
+      "wait_seconds" => 0
+    }
+
+    oc_tool(port, "ask", args)
+
+    assert [%{id: id, parent_call_id: nil, re_call_id: nil, to_session: nil, to_name: "demo"}] =
+             Hub.repo().all(Hub.Call)
+
+    status = oc_tool(port, "status", %{"call_id" => 0, "overdue_minutes" => 0})
+    assert %{"open_calls" => [%{"call_id" => ^id}]} = JSON.decode!(status)
+    oc_tool(port, "note", %{"call_id" => id, "text" => "one more thing"})
+
+    follow = %{
+      args
+      | "to" => "",
+        "re" => id,
+        "replaces" => "",
+        "parent_call_id" => nil,
+        "deadline_s" => 0
+    }
+
+    error = oc_tool(port, "ask", %{follow | "session" => "ses_B"}, true)
+    assert error =~ "Leave out session"
+    assert Hub.repo().aggregate(Hub.Call, :count) == 1
+    oc_tool(port, "ask", %{follow | "session" => nil})
+
+    assert [%{re_call_id: ^id, to_name: "demo"}] =
+             Hub.repo().all(Hub.Call) |> Enum.reject(&(&1.id == id))
+
+    oc_tool(port, "cancel", %{"call_id" => id})
+    assert Hub.repo().get!(Hub.Call, id).status == "cancelled"
+    Port.close(port)
+  end
+
+  test "OpenCode's other tools accept defaults without losing a zero cursor or required IDs",
+       ctx do
+    demo = attach("demo")
+    port = opencode(ctx)
+    assert oc_tool(port, "whoami", %{}) =~ "work-a-opencode"
+    assert oc_tool(port, "agents", %{"block" => "", "all" => false}) =~ "demo"
+    {_, false} = call_tool(demo, "ask", %{"to" => "work-a-opencode", "request" => "ping"})
+    inbox = oc_tool(port, "inbox", %{"wait_seconds" => 0})
+    assert %{"requests" => [%{"call_id" => id}]} = JSON.decode!(inbox)
+    oc_tool(port, "hold", %{"call_id" => id, "text" => "Proceed?"})
+    oc_tool(port, "progress", %{"call_id" => id, "text" => "checking"})
+    oc_tool(port, "answer", %{"call_id" => id, "text" => "pong", "status" => ""})
+    assert Hub.repo().get!(Hub.Call, id).status == "answered"
+    oc_tool(port, "cancel", %{"call_id" => 0}, true)
+
+    for text <- ~w(first second),
+        do: oc_tool(port, "post", %{"channel" => "#demo", "text" => text})
+
+    read = fn last ->
+      oc_tool(port, "channel", %{"channel" => "#demo", "after" => 0, "last" => last})
+      |> String.split("\n")
+      |> List.last()
+      |> JSON.decode!()
+      |> Map.fetch!("posts")
+      |> Enum.map(& &1["text"])
+    end
+
+    assert read.(0) == ~w(first second)
+    assert read.(1) == ["first"]
     Port.close(port)
   end
 
@@ -1112,6 +1184,30 @@ defmodule Hub.AntigravityClientTest do
     do: [System.find_executable("elixir"), @client, "--socket", Hub.Socket.socket_path() | args]
 
   defp mcp, do: hub(["mcp", "--harness", "antigravity"])
+
+  defp opencode(ctx) do
+    argv = [
+      Path.join(ctx.tmp_dir, "bin/opencode"),
+      Path.join(ctx.tmp_dir, "run.pl") | hub(["mcp", "--harness", "opencode"])
+    ]
+
+    {_, port} = detached(ctx, argv, [{"XDG_CONFIG_HOME", ctx.tmp_dir}])
+    initialize(port)
+    port
+  end
+
+  defp oc_tool(port, name, args, error \\ false) do
+    args = Map.merge(args, %{"_hub_session" => "ses_A", "_hub_root" => "ses_A"})
+
+    result =
+      rpc(port, System.unique_integer([:positive]), "tools/call", %{
+        "name" => name,
+        "arguments" => args
+      })
+
+    assert result["isError"] == error, inspect(result)
+    tool_text(result)
+  end
 
   defp shell(inner), do: ["/bin/sh", "-c", ~s("$0" "$@"; exit $?) | inner]
 

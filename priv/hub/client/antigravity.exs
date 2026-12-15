@@ -369,9 +369,29 @@ defmodule HubMcpRouted do
         keys = %{session: "opencode:" <> session, session_from: "plugin",
                  session_agent: %{"pid" => state.agy.pid, "started" => state.agy.started, "thread" => session}}
         keys = if root == session, do: keys, else: Map.put(keys, :session_root, "opencode:" <> root)
-        line = JSON.encode!(put_in(m, ["params", "arguments"], Map.drop(args, ["_hub_session", "_hub_root"])))
+        line = JSON.encode!(put_in(m, ["params", "arguments"], opencode_args(p["name"], args)))
         state |> poke() |> send_to(keys, line)
     end
+  end
+
+  # Some OpenCode models fill every optional field. Strip their placeholders before
+  # client-side block lookups and feature checks. Zero is a real channel cursor.
+  defp opencode_args(tool, args) do
+    optional = case tool do
+      "ask" -> ~w(session re replaces parent_call_id deadline_s wait_seconds)
+      "inbox" -> ~w(wait_seconds)
+      "status" -> ~w(call_id overdue_minutes)
+      "channel" -> ~w(last)
+      _ -> []
+    end
+
+    Map.reject(args, fn
+      {key, _} when key in ["_hub_session", "_hub_root"] -> true
+      {"to", ""} when tool == "ask" -> true
+      {"block", ""} when tool == "agents" -> true
+      {"after", ""} when tool == "channel" -> true
+      {key, value} -> value in [nil, "", 0] and key in optional
+    end)
   end
 
   # An opaque mark only: the plugin adds a fixed reminder, never the mail or a new turn.

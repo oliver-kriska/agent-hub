@@ -1082,8 +1082,8 @@ defmodule Hub do
     if attrs[:session] != nil and (attrs[:re_call_id] != nil or attrs[:replaces_call_id] != nil),
       do:
         {:error,
-         "--session is not for a follow-up: --re and --replaces go to the session that had " <>
-           "the call already; nothing was sent"},
+         "--session is not for a follow-up; nothing was sent. Leave out session to follow up " <>
+           "in the original session, or leave out re and replaces to start a new call."},
       else: :ok
   end
 
