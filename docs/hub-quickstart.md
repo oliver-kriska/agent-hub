@@ -169,6 +169,19 @@ Stop with `systemctl --user stop agent-hub.service` or, for a terminal start, `h
 `hub setup --remove-systemd` stops and removes the service (`--dry-run` previews it).
 Wait for hub-run turns first: [an interrupted request fails on restart](#when-the-hub-restarts).
 
+A hub that only connects sessions needs nothing more. One that runs Amp or Codex thread
+endpoints itself must find `amp` or `codex`, and the user manager's PATH is often shorter
+than your shell's. Only then, run `systemctl --user edit agent-hub.service`, add these two
+lines with the value `echo "$PATH"` prints, and restart the service when no turn is running:
+
+```ini
+[Service]
+Environment="PATH=VALUE"
+```
+
+That file sits next to the unit, so setup still recognises its own unit. `--remove-systemd`
+leaves the file in place.
+
 To upgrade, repeat only the checksum, unpack and link block with the new version.
 Keep the previous directory. The running hub sees the new `current` on two checks
 30 seconds apart, waits for running turns, then hands over. Check `hub --version`.

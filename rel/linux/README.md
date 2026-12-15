@@ -42,6 +42,11 @@ if absolute). It uses the user manager's environment, not your shell profile. Af
 your last logout it normally stops. If you want your user services to run even when
 logged out, run `loginctl enable-linger "$USER"` yourself. Setup never does this.
 
+The user manager's PATH is often shorter than your shell's. That matters only if the hub
+itself runs Amp or Codex threads. If a call then fails with "was not found on the hub's
+PATH", run `systemctl --user edit agent-hub.service`, add `[Service]` and, on the next
+line, `Environment="PATH=VALUE"` with what `echo "$PATH"` prints, and restart the service.
+
 Without a systemd user manager, run `hubd start` and leave that terminal open.
 In a second terminal, or after the service starts, try a call without any agent:
 
