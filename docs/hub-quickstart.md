@@ -24,7 +24,7 @@ a version from the [releases page](https://github.com/oliver-kriska/agent-hub/re
 Set `V` on the first line to that version without the leading `v`. For example:
 
 ```sh
-V=0.1.1 &&
+V=0.1.2 &&
   [ -n "$V" ] &&
   mkdir -p ~/.local/agent-hub && cd ~/.local/agent-hub &&
   curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz" &&
@@ -1385,7 +1385,11 @@ After Amp restarts, one can come twice. Inspect `hub --as NAME inbox` and known 
 
 ## OpenCode: one inbox per conversation
 
-With agent-hub 0.1.1 or later running, preview setup, apply it and check the result:
+**Upgrading from 0.1.1?** Restart OpenCode after the upgrade. You don't need to rerun setup.
+The 0.1.2 client lets `hub_ask` start a new call even when the model fills in an empty
+`session` and zero call IDs. Restarting the hub alone leaves the old client running.
+
+For a first install, start agent-hub, preview setup, apply it and check the result:
 
 ```sh
 hub setup --opencode --dry-run
@@ -1409,8 +1413,8 @@ the project or `HUB_LISTEN=off` disables reminders. Nothing wakes an idle chat.
 Setup keeps existing comments and backs up the config before editing. If both config files
 exist or `mcp.hub` already points elsewhere, it stops. Permissions stay unchanged unless
 you opt in with `--allow-tools` (read and reply), `--allow-tools=read` or `--allow-tools=all`.
-This integration targets OpenCode 1.17.2. We checked the plugin API and tested with stand-ins,
-not a live model session.
+A live OpenCode 1.17.2 chat received and answered a request on 0.1.1. Tests with stand-ins
+cover the 0.1.2 `hub_ask` fix, reminders and routing between two chats in one process.
 
 ## An Antigravity CLI session: mail at its next step (v0.1.0-pre.25 and later)
 

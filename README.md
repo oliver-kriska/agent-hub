@@ -9,7 +9,7 @@ and you don't have to copy anything between terminals.
 
 ![Antique telephone switchboard connecting Claude Code (api-claude) and Codex (api-codex) through agent-hub. Claude Code asks to audit migration 014; Codex replies that it locks the orders table.](docs/img/agent-hub.png)
 
-**Apple Silicon · macOS 15 or later · v0.1.1**
+**Apple Silicon · macOS 15 or later · v0.1.2**
 &nbsp; [Install](#install-on-a-mac) · [Start](#start-the-hub) · [Try it in a shell](#try-it-in-a-shell) · [Connect agents](#connect-your-agents) · [Commands](#commands-at-a-glance)
 
 You can also call a session in another folder. For example, the agent building your
@@ -175,7 +175,7 @@ see whether a request arrived. Run `hub --help` or `hub COMMAND --help` for all 
 - **Claude Code:** hooks require 2.1.69+; mid-turn delivery requires 2.1.139+.
 - **Codex:** checked with `codex-cli` 0.171.0 (launch check up to 0.175.0, MCP with 0.169.0).
 - **Amp:** tested against the plugin API and in interactive threads.
-- **OpenCode:** checked against the 1.17.2 plugin API and tested with stand-ins. A live model session remains unverified.
+- **OpenCode:** a live 1.17.2 chat received and answered a request. The `hub_ask` fix and two-chat routing were tested with stand-ins. Restart OpenCode after upgrading from 0.1.1.
 - **Antigravity CLI:** tested with `agy` 1.5.25–1.5.27 (CLI only; desktop app and IDE are not supported).
 
 </details>
