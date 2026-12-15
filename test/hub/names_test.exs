@@ -422,6 +422,19 @@ defmodule Hub.NamesTest do
     refute Hub.repo().get_by(Endpoint, name: "nobody-yet")
   end
 
+  test "registration counts a letter and its combining accent as one character" do
+    description = String.duplicate("e\u0301", 500)
+    harness = String.duplicate("e\u0301", 40)
+    attrs = %{name: "alice", kind: "session", description: description, harness: harness}
+
+    assert {:ok, _} = Hub.register(attrs)
+
+    assert {:error, "description " <> _} =
+             Hub.register(%{attrs | description: description <> "x"})
+
+    assert {:error, "harness " <> _} = Hub.register(%{attrs | harness: harness <> "x"})
+  end
+
   describe "a session name registered ahead (mix hub.register_session)" do
     test "keeps requests until the first attach, which claims the name as usual" do
       assert {:ok, %{kind: "session"}} = Hub.register_session("later", "second worker")

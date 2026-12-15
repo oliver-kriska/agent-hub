@@ -108,7 +108,7 @@ defmodule Hub.MixProject do
   defp deps do
     [
       {:ecto_sql, "~> 3.13"},
-      {:ecto_sqlite3, "~> 0.26.0"},
+      {:ecto_sqlite3, "~> 0.27.0"},
       {:oban, "~> 2.24"},
       {:jason, "~> 1.4"},
       {:req, "~> 0.7.5"},

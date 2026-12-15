@@ -11,9 +11,9 @@ lib/crypto-5.9.2	otp/LICENSE.txt	OTP:lib/crypto	Erlang/OTP crypto.
 lib/crypto-5.9.2	openssl/LICENSE.txt openssl/AUTHORS.md openssl/component-notices.txt CC0-1.0.txt	https://github.com/openssl/openssl/tree/8cf17aaeb4599f8af87fefd810b5b5fee90fe69e	OpenSSL 3.5.7 (libcrypto in crypto.so and otp_test_engine.so). Copyright (c) 1998-2026 The OpenSSL Project Authors; Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson.
 lib/db_connection-2.10.3	Apache-2.0.txt hex/db_connection-README-license.txt	https://github.com/elixir-ecto/db_connection/tree/ee295a74cada40dd458120f946e04c7a28aec2f0	Copyright 2015 James Fish.
 lib/decimal-3.2.1	deps/decimal/LICENSE.txt	https://github.com/ericmj/decimal/tree/86e05e26827e3c7b6f5d4a1c795df08c7f527cbd	Copyright 2013 Eric Meadows-Jönsson.
-lib/ecto-3.14.3	elixir/LICENSE	https://github.com/elixir-ecto/ecto/tree/5f3fce2be23705d821617d590a0e9864a3f79fc2	LICENSE.md is byte-identical to elixir/LICENSE. Copyright (c) 2013 Plataformatec; Copyright (c) 2020 Dashbit.
-lib/ecto_sql-3.14.0	elixir/LICENSE	https://github.com/elixir-ecto/ecto_sql/tree/670f6895a0798ca24030b8be743813108efb8f52	LICENSE.md is byte-identical to elixir/LICENSE. Copyright (c) 2012 Plataformatec; Copyright (c) 2020 Dashbit.
-lib/ecto_sqlite3-0.26.0	deps/ecto_sqlite3/LICENSE	https://github.com/elixir-sqlite/ecto_sqlite3/tree/d25d4aa85d541fc66ef4d6fa45612bd0c62c3a52	Copyright (c) 2021 Matthew A. Johnston.
+lib/ecto-3.15.0	elixir/LICENSE	https://github.com/elixir-ecto/ecto/tree/3476e19df6bef78c47f9919a3d26ccae65513767	LICENSE.md is byte-identical to elixir/LICENSE. Copyright (c) 2013 Plataformatec; Copyright (c) 2020 Dashbit.
+lib/ecto_sql-3.15.0	elixir/LICENSE	https://github.com/elixir-ecto/ecto_sql/tree/e131b2c3de02a0438fca54b249304e4b175e5fa8	LICENSE.md is byte-identical to elixir/LICENSE. Copyright (c) 2012 Plataformatec; Copyright (c) 2020 Dashbit.
+lib/ecto_sqlite3-0.27.0	deps/ecto_sqlite3/LICENSE	https://github.com/elixir-sqlite/ecto_sqlite3/tree/e8a6e92cacda59df147638f9d96ef68082ff547a	Copyright (c) 2021 Matthew A. Johnston.
 lib/eex-1.20.4	elixir/LICENSE	Elixir:lib/eex	Elixir EEx.
 lib/elixir-1.20.4	elixir/LICENSE elixir/LicenseRef-elixir-trademark-policy.txt elixir/LicenseRef-scancode-unicode.txt unicode/LICENSE.txt	Elixir:lib/elixir	Copyright (c) 2012 Plataformatec; Copyright (c) 2021 The Elixir Team. Unicode character and security data: © 2025 Unicode®, Inc.
 lib/exqlite-0.43.0	deps/exqlite/LICENSE	https://github.com/elixir-sqlite/exqlite/tree/b8691f3cdf1cb3ce1b326f82c34ff32c2ec326a5	Exqlite, including the sqlite3_nif wrapper. Copyright (c) 2021 Matthew A. Johnston.
@@ -32,7 +32,7 @@ lib/mint-1.12.1	deps/mint/LICENSE.txt hex/mint-shims.txt	https://github.com/elix
 lib/mint_web_socket-1.0.6	hex/mint_web_socket-LICENSE	https://github.com/elixir-mint/mint_web_socket/tree/30e92b1b95a74d908e8140938c482ce8f76d3c37	MintWebSocket contributors (upstream LICENSE).
 lib/nimble_options-1.2.0	deps/nimble_options/LICENSE.md	https://github.com/dashbitco/nimble_options/tree/7e3f8737e80cc7c76c36c3e9932c63dbce2e8229	Copyright 2020 Dashbit.
 lib/nimble_pool-1.1.0	Apache-2.0.txt hex/nimble_pool-README-license.txt	https://github.com/dashbitco/nimble_pool/tree/9829f2753851694dd1b34682e0abede895966ca5	Copyright 2019 Plataformatec; Copyright 2020 Dashbit.
-lib/oban-2.24.2	deps/oban/LICENSE.txt	https://github.com/oban-bg/oban/tree/0704bf0018bfc915560998fbdfb899dd508f5aff	Copyright 2019 Parker Selbert. This is the Hex oban package, not Oban Pro.
+lib/oban-2.24.3	deps/oban/LICENSE.txt	https://github.com/oban-bg/oban/tree/a996d1c85e023c90be87da289aafe89d99f0ad6e	Copyright 2019 Parker Selbert. This is the Hex oban package, not Oban Pro.
 lib/public_key-1.21.4	otp/LICENSE.txt otp/BSD-2-Clause.txt otp/BSD-3-Clause.txt otp/LicenseRef-RSA-PKCS3.txt otp/LicenseRef-RSA-PKCS5v2-0.txt	OTP:lib/public_key	Erlang/OTP public_key; see README.md for DH moduli, IETF ASN.1 and RSA Security Inc. Public-Key Cryptography Standards (PKCS) attribution.
 lib/req-0.7.5	deps/req/LICENSE.md	https://github.com/wojtekmach/req/tree/2ce74f1d80810220b7a5a208423a06f0dca6f55a	Copyright (c) 2021 Wojtek Mach.
 lib/req-0.7.5	Apache-2.0.txt hex/nimble_ownership-README-license.txt	https://github.com/dashbitco/nimble_ownership/tree/c33385f4f4619ff0718707dc990d12ff127bc345	NimbleOwnership 1.0.1, Copyright 2023 Dashbit; vendored/renamed by Req in Req.Test.Ownership and Req.Test.OwnershipError (not a separate Hex app).
@@ -44,4 +44,4 @@ lib/telemetry-1.4.2	deps/telemetry/LICENSE deps/telemetry/NOTICE	https://github.
 lib/tzdata-1.2.2	deps/tzdata/LICENSE	https://github.com/lau/tzdata/tree/2cb19455eca479a95cdaa580ef75cb47a1253915	Elixir tzdata library, Copyright (c) 2014 Lau Taarnskov (MIT).
 lib/tzdata-1.2.2	tzdb/LICENSE	https://github.com/eggert/tz/tree/d633fe7ed3de8e00ce7cac991376a064a1373bb1	IANA time-zone database 2026d, compiled data in priv/release_ets/2026d.v2.ets (not the tzcode utilities).
 lib/yamerl-0.10.0	deps/yamerl/LICENSE	https://github.com/yakaz/yamerl/tree/39981b9cb9d9edc227cf43a3e19dd16869493553	Copyright (c) 2012-2014 Yakaz; Copyright (c) 2016-2022 Jean-Sébastien Pédron.
-lib/yaml_elixir-2.13.0	deps/yaml_elixir/LICENSE	https://github.com/KamilLelonek/yaml-elixir/tree/e0462a2660645ab30987f0f730d0b25eaf810669	Copyright (c) 2017 Kamil Lelonek (LICENSE); Copyright (c) 2025 Kamil Lelonek (README.md).
+lib/yaml_elixir-2.13.1	deps/yaml_elixir/LICENSE	https://github.com/KamilLelonek/yaml-elixir/tree/99eb288372727cf7ad34e95c64daccbe7c5dcad3	Copyright (c) 2017 Kamil Lelonek (LICENSE); Copyright (c) 2025 Kamil Lelonek (README.md).

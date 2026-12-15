@@ -67,8 +67,8 @@ defmodule Hub.Endpoint do
       message: "use letters, digits, dot, dash or underscore (max 64)"
     )
     |> validate_inclusion(:kind, @kinds)
-    |> validate_length(:description, max: 500)
-    |> validate_length(:harness, max: 40)
+    |> validate_length(:description, max: 500, count: :graphemes)
+    |> validate_length(:harness, max: 40, count: :graphemes)
     |> validate_amp_thread()
     |> validate_codex_thread()
     |> unique_constraint(:name)
