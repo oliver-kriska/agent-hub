@@ -291,7 +291,7 @@ defmodule HubMcpRouted do
     case JSON.decode(line) do
       {:ok, %{"method" => "initialize", "id" => id} = m} ->
         respond(id, %{"protocolVersion" => get_in(m, ["params", "protocolVersion"]) || "2025-06-18",
-                      "capabilities" => %{"tools" => %{}}, "serverInfo" => %{"name" => "hub", "version" => "0.1.0"},
+                      "capabilities" => %{"tools" => %{}}, "serverInfo" => %{"name" => "hub", "version" => "0.1.1"},
                       "instructions" => instructions(state)})
         state
 

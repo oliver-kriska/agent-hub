@@ -9,7 +9,7 @@ You don't have to copy messages between terminals.
 Sessions call each other by name. Each keeps its own conversation. You can wait for a
 reply or keep working and check back later.
 
-**Apple Silicon · macOS 15 or later · v0.1.0**
+**Apple Silicon · macOS 15 or later · v0.1.1**
 &nbsp; [Install](#install-on-a-mac) · [Try it without an agent](#a-first-call-from-a-shell) · [Connect your agents](#connecting-your-agents)
 
 | Client | How a request reaches it after setup |
