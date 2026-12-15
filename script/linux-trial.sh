@@ -18,14 +18,39 @@ install=$HOME/.local/agent-hub
 current=$install/current
 hubd=$current/bin/hubd
 hub=$current/bin/hub
-mkdir -p "$install"
+
+# Run the install block shipped from rel/linux/README.md. Both downloads are
+# already here. A rehearsal's version comes from git describe, not a release tag.
+install_from_guide() {
+  umask 002
+  mkdir -p .local/share
+  chmod 775 .local .local/share
+  tar -xOzf "$file" "$top/README.md" >guide
+  awk -v version="$new" '
+    /^```sh$/ {block=1; next}
+    block && /^```$/ {exit !(downloads == 2 && versions == 1)}
+    block && /^V=/ {print "V=" version; versions++; next}
+    block && /^[[:space:]]*curl / {downloads++; next}
+    block {print}
+  ' guide >install.sh || fail 'expected the install block in the Linux guide'
+  sh -eu install.sh
+  [ "$(readlink "$current")" = "$top" ] || fail 'guide did not link the new version'
+  for dir in .local .local/share "$install"; do
+    [ "$(stat -c %a "$dir")" = 755 ] || fail "guide left $dir writable"
+  done
+}
 
 unpack() {
   top=agent-hub-$1
   file=$top-linux-arm64.tar.gz
   tar -tzf "$file" >entries
   awk -v top="$top/" 'index($0, top) != 1 {exit 1}' entries || fail "entry outside $top in $file"
-  tar -xzf "$file" -C "$install"
+  if [ "$target" = runtime ]; then
+    install_from_guide
+  else
+    mkdir -p "$install"
+    tar -xzf "$file" -C "$install"
+  fi
   root=$install/$top
   [ -x "$root/bin/hubd" ] && [ -x "$root/bin/hub" ] || fail "missing launchers in $file"
   [ -s "$root/LICENSE" ] || fail "missing license in $file"
@@ -73,7 +98,7 @@ ready() {
 }
 
 start() {
-  ln -sfn "agent-hub-$1" "$current"
+  if [ "$target" != runtime ]; then ln -sfn "agent-hub-$1" "$current"; fi
   "$hubd" start >start.log 2>&1 &
   wrapper=$!
   ready
@@ -197,6 +222,12 @@ EOF
 esac
 
 if [ "$target" = runtime ]; then
+  start "$new"
+  ask 'guide install with umask 002'
+  answer 'guide install with umask 002'
+  stop
+  umask 022
+
   export XDG_DATA_HOME="$HOME/xdg"
   data=$XDG_DATA_HOME/agent-hub
   start "$new"
