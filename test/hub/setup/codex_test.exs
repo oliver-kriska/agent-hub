@@ -258,7 +258,7 @@ defmodule Hub.Setup.CodexTest do
                "it a name of its own (its folder name, or HUB_NAME) and, once the hooks are " <>
                "trusted, push; `hub listen off FOLDER` turns push off there.\n"
 
-    refute out =~ "alias"
+    refute without_tmp_dir(out, ctx) =~ "alias"
     # the usual setup ran too
     assert File.read_link(skill(ctx)) == {:ok, Path.join(ctx.rel, "skills/hub")}
 

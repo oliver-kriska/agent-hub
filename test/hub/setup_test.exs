@@ -270,12 +270,13 @@ defmodule Hub.SetupTest do
     test "ambiguous or invalid files, different server and foreign plugin refuse before any write",
          ctx do
       File.mkdir_p!(ctx.config)
+      url = "https://foreign.invalid/mcp"
 
       for original <- [
             "{",
             ~s({"mcp":false}),
             ~s({"mcp":{},"mcp":{}}),
-            ~s({"mcp":{"hub":{"type":"remote","url":"private"}}})
+            ~s({"mcp":{"hub":{"type":"remote","url":"#{url}"}}})
           ] do
         File.write!(ctx.json, original)
 
@@ -285,7 +286,7 @@ defmodule Hub.SetupTest do
               %{ctx.install | dry_run: true},
               %{ctx.install | force: true}
             ] do
-          refute refused(o) =~ "private"
+          refute refused(o) =~ url
         end
 
         assert File.read!(ctx.json) == original

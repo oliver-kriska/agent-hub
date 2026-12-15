@@ -437,7 +437,7 @@ defmodule Hub.Setup.AntigravityTest do
 
     out = run(opts(ctx, %{antigravity: :remove}))
     assert out =~ ~s|removed the hook "hub" (it is empty now: a link, so kept)|
-    refute out =~ "deleted"
+    refute out =~ "(it is empty now: deleted)"
     assert {:ok, ^own} = File.read_link(hooks(ctx))
     assert File.read!(own) == "{}\n"
   end
