@@ -10,7 +10,7 @@ lib/compiler-10.0.3	otp/LICENSE.txt	OTP:lib/compiler	Erlang/OTP compiler.
 lib/crypto-5.9.2	otp/LICENSE.txt	OTP:lib/crypto	Erlang/OTP crypto.
 lib/crypto-5.9.2	openssl/LICENSE.txt openssl/AUTHORS.md openssl/component-notices.txt CC0-1.0.txt	https://github.com/openssl/openssl/tree/8cf17aaeb4599f8af87fefd810b5b5fee90fe69e	OpenSSL 3.5.7 (libcrypto in crypto.so and otp_test_engine.so). Copyright (c) 1998-2026 The OpenSSL Project Authors; Copyright (c) 1995-1998 Eric A. Young, Tim J. Hudson.
 lib/db_connection-2.10.3	Apache-2.0.txt hex/db_connection-README-license.txt	https://github.com/elixir-ecto/db_connection/tree/ee295a74cada40dd458120f946e04c7a28aec2f0	Copyright 2015 James Fish.
-lib/decimal-3.2.0	deps/decimal/LICENSE.txt	https://github.com/ericmj/decimal/tree/401f262b1e294c759188b92360879840c3f0a5f6	Copyright 2013 Eric Meadows-Jönsson.
+lib/decimal-3.2.1	deps/decimal/LICENSE.txt	https://github.com/ericmj/decimal/tree/86e05e26827e3c7b6f5d4a1c795df08c7f527cbd	Copyright 2013 Eric Meadows-Jönsson.
 lib/ecto-3.14.3	elixir/LICENSE	https://github.com/elixir-ecto/ecto/tree/5f3fce2be23705d821617d590a0e9864a3f79fc2	LICENSE.md is byte-identical to elixir/LICENSE. Copyright (c) 2013 Plataformatec; Copyright (c) 2020 Dashbit.
 lib/ecto_sql-3.14.0	elixir/LICENSE	https://github.com/elixir-ecto/ecto_sql/tree/670f6895a0798ca24030b8be743813108efb8f52	LICENSE.md is byte-identical to elixir/LICENSE. Copyright (c) 2012 Plataformatec; Copyright (c) 2020 Dashbit.
 lib/ecto_sqlite3-0.26.0	deps/ecto_sqlite3/LICENSE	https://github.com/elixir-sqlite/ecto_sqlite3/tree/d25d4aa85d541fc66ef4d6fa45612bd0c62c3a52	Copyright (c) 2021 Matthew A. Johnston.
@@ -20,15 +20,15 @@ lib/exqlite-0.43.0	deps/exqlite/LICENSE	https://github.com/elixir-sqlite/exqlite
 lib/exqlite-0.43.0	sqlite/LICENSE.md	https://sqlite.org/src/info/555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76	SQLite 3.54.1 amalgamation compiled into sqlite3_nif.so, dedicated to the public domain by its authors.
 lib/exqlite-0.43.0	elixir/LicenseRef-scancode-unicode.txt	https://github.com/sqlite/sqlite/tree/57520227c95396ce39ba6ecaac8d475b78dd3964/ext/fts3/unicode	SQLite FTS unicode61 tokenizer tables generated from Unicode 6.1.0 data. CaseFolding.txt: Copyright (c) 1991-2011 Unicode, Inc.
 lib/finch-0.24.0	deps/finch/LICENSE.md	https://github.com/sneako/finch/tree/3387d4be15d2d56ad18e878e62bea0e354385f15	Copyright (c) 2020 Christopher Jon Keathley & Nico Daniel Piderman.
-lib/hpax-1.1.0	deps/hpax/LICENSE.txt	https://github.com/elixir-mint/hpax/tree/6ef606534fd5c68bc7f3c19c97e11bc3e91d610c	Copyright 2021 Eric Meadows-Jönsson and Andrea Leopardi.
-lib/hpax-1.1.0	hex/RFC7541.txt	https://www.rfc-editor.org/rfc/rfc7541#appendix-B	HPACK static and Huffman tables (RFC 7541, Appendices A and B), R. Peon and H. Ruellan, IETF Trust, 2015.
+lib/hpax-1.1.1	deps/hpax/LICENSE.txt	https://github.com/elixir-mint/hpax/tree/e08307be9dfd6ab51c8a5085e8322ec9f94b0052	Copyright 2021 Eric Meadows-Jönsson and Andrea Leopardi.
+lib/hpax-1.1.1	hex/RFC7541.txt	https://www.rfc-editor.org/rfc/rfc7541#appendix-B	HPACK static and Huffman tables (RFC 7541, Appendices A and B), R. Peon and H. Ruellan, IETF Trust, 2015.
 lib/iex-1.20.4	elixir/LICENSE	Elixir:lib/iex	Elixir IEx.
 lib/inets-9.7.1	otp/LICENSE.txt	OTP:lib/inets	Erlang/OTP inets.
 lib/jason-1.4.5	deps/jason/LICENSE Apache-2.0.txt	https://github.com/michalmuskala/jason/tree/4ede42858eb19f80ec9e863aab52df466eab8608	Copyright (c) 2017-present Michał Muskała.
 lib/kernel-11.0.3	otp/LICENSE.txt	OTP:lib/kernel	Erlang/OTP kernel.
 lib/logger-1.20.4	elixir/LICENSE	Elixir:lib/logger	Elixir Logger.
 lib/mime-2.0.7	deps/mime/LICENSE Apache-2.0.txt	https://github.com/elixir-plug/mime/tree/4bb1ba13040a13b2f5d71bede10a7e3e45fc8e93	Copyright (c) 2016 Plataformatec.
-lib/mint-1.11.0	deps/mint/LICENSE.txt hex/mint-shims.txt	https://github.com/elixir-mint/mint/tree/fb850d3714e4d79b9112d8056fe87cfd96b84f21	Copyright 2018 Eric Meadows-Jönsson and Andrea Leopardi. Includes Ericsson OTP code; see src/mint_shims.erl and lib/mint/core/transport/ssl.ex.
+lib/mint-1.12.1	deps/mint/LICENSE.txt hex/mint-shims.txt	https://github.com/elixir-mint/mint/tree/5a65111680ea3098e7e93c34d436d19486490792	Copyright 2018 Eric Meadows-Jönsson and Andrea Leopardi. Includes Ericsson OTP code; see src/mint_shims.erl and lib/mint/core/transport/ssl.ex.
 lib/mint_web_socket-1.0.6	hex/mint_web_socket-LICENSE	https://github.com/elixir-mint/mint_web_socket/tree/30e92b1b95a74d908e8140938c482ce8f76d3c37	MintWebSocket contributors (upstream LICENSE).
 lib/nimble_options-1.2.0	deps/nimble_options/LICENSE.md	https://github.com/dashbitco/nimble_options/tree/7e3f8737e80cc7c76c36c3e9932c63dbce2e8229	Copyright 2020 Dashbit.
 lib/nimble_pool-1.1.0	Apache-2.0.txt hex/nimble_pool-README-license.txt	https://github.com/dashbitco/nimble_pool/tree/9829f2753851694dd1b34682e0abede895966ca5	Copyright 2019 Plataformatec; Copyright 2020 Dashbit.

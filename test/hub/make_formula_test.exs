@@ -163,6 +163,7 @@ defmodule Hub.MakeFormulaTest do
 
     assert rb =~ ~s(  version "#{@v}"\n)
     assert rb =~ ~s(  sha256 "#{hex}"\n)
+    assert rb =~ ~s(  license "MIT"\n)
     refute rb =~ "using:"
     refute rb =~ "GhReleaseDownloadStrategy"
     refute rb =~ "conflicts_with"

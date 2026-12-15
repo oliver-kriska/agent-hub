@@ -141,6 +141,7 @@ class AgentHub < Formula
   url "https://github.com/$repo/releases/download/v$v/$asset"$strategy
   version "$v"
   sha256 "$sha"
+  license "MIT"
 
   depends_on arch: :arm64
   depends_on macos: :sequoia$conflicts

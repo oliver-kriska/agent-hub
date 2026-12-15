@@ -6,6 +6,7 @@ class AgentHub < Formula
   url "https://github.com/oliver-kriska/agent-hub/releases/download/v0.1.0-pre.40/agent-hub-0.1.0-pre.40-macos-arm64.tar.gz"
   version "0.1.0-pre.40"
   sha256 "bf046b4b2171fccea8f23ec250bcdd7c6b50804f472e2aff8f448f4536a5a190"
+  license "MIT"
 
   depends_on arch: :arm64
   depends_on macos: :sequoia

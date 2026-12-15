@@ -1,6 +1,6 @@
-# Chief binary distribution — third-party notices
+# Third-party notices for agent-hub
 
-[components.tsv](components.tsv) maps each third-party release directory to its license/notice files, upstream revision and attribution. A directory can have more than one entry: for example, the Exqlite wrapper and the SQLite code in its binary have different terms. Paths in the second column are relative to this notice bundle. These are the suppliers' notices; they do not grant a license to agent-hub itself. No license for agent-hub has been chosen yet, so none is granted.
+[components.tsv](components.tsv) maps each third-party release directory to its license/notice files, upstream revision and attribution. A directory can have more than one entry: for example, the Exqlite wrapper and the SQLite code in its binary have different terms. Paths in the second column are relative to this notice bundle. These notices cover the third-party components. The [MIT license](https://github.com/oliver-kriska/agent-hub/blob/main/LICENSE) covers agent-hub itself.
 
 ## Where the binaries came from
 
@@ -10,9 +10,9 @@
 | Elixir 1.20.4 for OTP 29 | [Hex build](https://builds.hex.pm/builds/elixir/v1.20.4-otp-29.zip) | `7863c546cda13fecc949e562e326042451dacf8fd8698a36783cb71eeb223b46` |
 | Exqlite 0.43.0, macOS arm64 NIF ABI 2.17 | [Exqlite prebuild](https://github.com/elixir-sqlite/exqlite/releases/download/v0.43.0/exqlite-nif-2.17-aarch64-apple-darwin-0.43.0.tar.gz) | `df5971a53556e7ab2f80ab95df9be63ff7589c5da7034865d3559cfc570d7ab0` |
 
-In the reviewed build (Chief `581387b`), all 18 OTP Mach-O files matched the upstream tarball byte for byte. Mix strips BEAM metadata during assembly; the executable module digests of all four Elixir applications matched the Hex build. `checksum.exs` in the locked Exqlite Hex tarball pins the compressed NIF; the `.so` inside matched the release. [native.sha256](native.sha256) records the shipped Mach-O files and time-zone dataset. These are content comparisons, not signatures or source-build attestations.
+In the reviewed build (before extraction, `581387b`), all 18 OTP Mach-O files matched the upstream tarball byte for byte. Mix strips BEAM metadata during assembly; the executable module digests of all four Elixir applications matched the Hex build. `checksum.exs` in the locked Exqlite Hex tarball pins the compressed NIF; the `.so` inside matched the release. [native.sha256](native.sha256) records the shipped Mach-O files and time-zone dataset. These are content comparisons, not signatures or source-build attestations.
 
-**OTP** in the index means [erlang/otp at OTP-29.0.5](https://github.com/erlang/otp/tree/5cf5f9725452f4e1b6a4890e8ff0305d76924b98); **Elixir** means [elixir-lang/elixir at v1.20.4](https://github.com/elixir-lang/elixir/tree/759443e724f55bf58e71c0603644e99058918d52). A suffix after `:` names a path in that tree. Hex package tarballs are at `https://repo.hex.pm/tarballs/NAME-VERSION.tar`; their SHA-256 digests are in `mix.lock` at the Chief commit recorded in `../BUILD`.
+**OTP** in the index means [erlang/otp at OTP-29.0.5](https://github.com/erlang/otp/tree/5cf5f9725452f4e1b6a4890e8ff0305d76924b98); **Elixir** means [elixir-lang/elixir at v1.20.4](https://github.com/elixir-lang/elixir/tree/759443e724f55bf58e71c0603644e99058918d52). A suffix after `:` names a path in that tree. Hex package tarballs are at `https://repo.hex.pm/tarballs/NAME-VERSION.tar`; their SHA-256 digests are in `mix.lock` at the agent-hub commit recorded in `../BUILD`.
 
 ## Code and data inside other components
 
