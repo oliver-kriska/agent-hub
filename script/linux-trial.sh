@@ -28,6 +28,7 @@ unpack() {
   tar -xzf "$file" -C "$install"
   root=$install/$top
   [ -x "$root/bin/hubd" ] && [ -x "$root/bin/hub" ] || fail "missing launchers in $file"
+  [ -s "$root/LICENSE" ] || fail "missing license in $file"
   case $(cat "$root/BUILD") in
     "agent-hub $1 (commit "*")") ;;
     *) fail "wrong BUILD in $file" ;;
@@ -62,9 +63,9 @@ ready() {
   # Require the private SONAME and reject any system libcrypto.so.3 alongside it.
   set -- "$root"/lib/crypto-*/priv/lib/libhubcrypto.so.3
   [ "$#" = 1 ] && [ -f "$1" ] || fail 'expected one bundled libhubcrypto.so.3'
-  awk -v lib="$1" '/\/lib(hub)?crypto\.so/ {
-    if ($6 != lib || NF != 6) bad=1
-    seen=1
+  awk -v lib="$1" '/\/lib(hub)?crypto\.so|\/ossl-modules\// {
+    if ($6 != lib || NF != 6) {print; bad=1}
+    else seen=1
   } END {exit (!seen || bad)}' "/proc/$pid/maps" || fail "PID $pid did not use only the bundled libhubcrypto.so.3"
   if tr '\000' '\n' <"/proc/$pid/cmdline" | grep -Eq '^-(s?name)$'; then fail 'distributed node'; fi
   no_listeners

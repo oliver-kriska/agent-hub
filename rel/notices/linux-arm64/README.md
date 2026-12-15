@@ -4,7 +4,8 @@
 release directory. Multiple rows cover embedded components. The second column names
 the license and notice files relative to this directory. Hex package hashes are in
 `mix.lock` at the commit in `../BUILD`. [native.sha256](native.sha256) covers the
-shipped ELF files after assembly and the compiled IANA time-zone dataset.
+shipped ELF files after assembly and the compiled IANA time-zone dataset. The
+[MIT license](../LICENSE) covers agent-hub itself.
 
 ## Runtime sources and modifications
 
@@ -18,7 +19,9 @@ We changed the SONAME of Debian's `libssl3` 3.0.20-1~deb12u2 libcrypto
 (original SHA-256 `6ca49d148cc9fff2ee82e46019f508d736cef6b3f15f2f5cbbc86457df9b05ce`)
 to `libhubcrypto.so.3` and changed OTP's `crypto.so` and `otp_test_engine.so` to
 load that sibling via `$ORIGIN`. The Debian copyright file covers the full source
-package. No libssl, Perl templates or build tools ship. The shared CC0 text covers
+package. We use the Apache-2.0 license for OpenSSL, including sources that also
+offer BSD terms. No libssl, legacy provider, Perl templates or build tools ship.
+The shared CC0 text covers
 SipHash and OTP rand's xoroshiro reference code.
 
 `beam.smp` embeds zlib (notice from `zlib.h`, lines 1–29), AsmJit, PCRE2, Ryu and

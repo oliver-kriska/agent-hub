@@ -60,7 +60,7 @@ for distro in debian12 ubuntu2204 ubuntu2404; do
     image=$(docker build -q --platform linux/arm64 --build-arg DISTRO="$distro" \
       --target "$target" - <"$here/linux-trial.Dockerfile")
     docker create --platform linux/arm64 --init --network none --cidfile "$tmp/cid" -i \
-      "$image" env -i HOME=/home/tester PATH=/usr/bin:/bin LANG=C.UTF-8 RELEASE_DISTRIBUTION=none \
+      "$image" env -i HOME=/home/tester PATH=/usr/bin:/bin LANG=C.UTF-8 \
       timeout -k 10 420 sh -ec 'tar -xf -; exec sh linux-trial.sh "$@"' sh \
       "$target" "$new" "$old" >/dev/null
     cid=$(cat "$tmp/cid")

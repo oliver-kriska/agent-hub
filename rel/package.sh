@@ -96,13 +96,22 @@ case $platform in
     # silently resolve to the system's libcrypto.so.3.
     set -- "$rel"/lib/crypto-*/priv/lib
     crypto=$1
+    cmp /opt/libssl3-copyright rel/notices/linux-arm64/libssl3-copyright
     cp /opt/libcrypto.so.3 "$crypto/libhubcrypto.so.3"
     patchelf --set-soname libhubcrypto.so.3 "$crypto/libhubcrypto.so.3"
     for so in crypto.so otp_test_engine.so; do
       # shellcheck disable=SC2016 # expanded by the ELF loader
       patchelf --replace-needed libcrypto.so.3 libhubcrypto.so.3 --force-rpath --set-rpath '$ORIGIN' "$crypto/$so"
     done
-    cp rel/linux/README.md "$rel/README.md"
+    # OTP tries the optional legacy provider. On Jammy that pulls in a second,
+    # system libcrypto. Use only built-in providers in the VM, not the host's
+    # module directory. Clear the VM override for processes started by the hub
+    # and the direct client (which skips runtime.exs).
+    vsn_dir=$rel/releases/$built
+    printf '\n-env OPENSSL_MODULES /dev/null\n' >> "$vsn_dir/vm.args"
+    printf '\nSystem.delete_env("OPENSSL_MODULES")\n' >> "$vsn_dir/runtime.exs"
+    sed -i '/^  Application.load(:hub)$/i\  System.delete_env("OPENSSL_MODULES")' "$rel/bin/hub"
+    cp LICENSE rel/linux/README.md "$rel/"
     rel/check-elf.sh "$rel"
     ;;
 esac
