@@ -758,18 +758,8 @@ defmodule Hub.Tools do
   # (`Hub.call_many/3`); with a wait, every answer goes out as it arrives (an `answer` line
   # of the tool call) and the result follows once all are in or the wait ends.
   def handle("ask", %{"to" => [_, _ | _] = tos} = args, ep) do
-    attrs = %{
-      from: asker(ep),
-      body: args["request"],
-      parent_call_id: int(args["parent_call_id"]),
-      deadline_s: deadline_arg(args),
-      re_call_id: id_arg(args["re"]),
-      replaces_call_id: id_arg(args["replaces"]),
-      session: args["session"]
-    }
-
     with true <- Enum.all?(tos, &is_binary/1) || {:error, "`to` must be names"},
-         {:ok, calls} <- Hub.call_many(attrs, tos, dispatch: :none) do
+         {:ok, calls} <- Hub.call_many(ask_attrs(args, ep), tos, dispatch: :none) do
       ids = Enum.map(calls, & &1.id)
 
       # where each callee stands now (`callee/2`), first: the warning any client prints
@@ -807,16 +797,7 @@ defmodule Hub.Tools do
   def handle("ask", %{"to" => []} = args, ep), do: handle("ask", Map.delete(args, "to"), ep)
 
   def handle("ask", args, ep) do
-    attrs = %{
-      from: asker(ep),
-      to: args["to"] || args["agent"],
-      body: args["request"],
-      parent_call_id: int(args["parent_call_id"]),
-      deadline_s: deadline_arg(args),
-      re_call_id: id_arg(args["re"]),
-      replaces_call_id: id_arg(args["replaces"]),
-      session: args["session"]
-    }
+    attrs = Map.put(ask_attrs(args, ep), :to, args["to"] || args["agent"])
 
     case Hub.call(attrs, dispatch: :none) do
       {:ok, call} ->
@@ -1694,10 +1675,27 @@ defmodule Hub.Tools do
     end
   end
 
-  # The asker, with the session number it counts as (`Hub.Numbers`): the call's
-  # `from_session`, so its answer goes to that session only.
-  defp asker(ep),
-    do: %{name: ep.name, kind: ep.kind, via: ep.harness || "session", session: Hub.Numbers.of(ep)}
+  defp ask_attrs(args, ep) do
+    %{
+      from: %{
+        name: ep.name,
+        kind: ep.kind,
+        via: ep.harness || "session",
+        session: Hub.Numbers.of(ep)
+      },
+      body: args["request"],
+      deadline_s: deadline_arg(args),
+      parent_call_id: int(selector(args["parent_call_id"], ep)),
+      re_call_id: id_arg(selector(args["re"], ep)),
+      replaces_call_id: id_arg(selector(args["replaces"], ep)),
+      session: selector(args["session"], ep)
+    }
+  end
+
+  # Models can fill every optional selector. An explicit CLI --session "" must
+  # still fail rather than send the request to whichever session takes it first.
+  defp selector(value, %{mcp: true}) when value in ["", 0], do: nil
+  defp selector(value, _ep), do: value
 
   defp sent_many_text(calls, ep) do
     "calls sent: " <>

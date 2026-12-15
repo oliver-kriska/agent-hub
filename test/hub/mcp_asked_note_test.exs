@@ -76,6 +76,37 @@ defmodule Hub.McpAskedNoteTest do
     end)
   end
 
+  test "plain MCP accepts empty selectors but rejects a session on a real follow-up" do
+    attach("an-deaf")
+    port = mcp("an-asker")
+
+    args = %{
+      "to" => "an-deaf",
+      "request" => "ping",
+      "session" => "",
+      "re" => 0,
+      "replaces" => 0,
+      "parent_call_id" => 0,
+      "deadline_s" => 86_400,
+      "wait_seconds" => 0
+    }
+
+    mcp_ask(port, 2, args)
+    assert %{"result" => %{"isError" => false}} = await_line(port, &(&1["id"] == 2))
+
+    assert [%{id: id, parent_call_id: nil, re_call_id: nil, to_session: nil}] =
+             Hub.repo().all(Hub.Call)
+
+    mcp_ask(port, 3, %{args | "re" => id, "session" => "1234"})
+    reply = await_line(port, &(&1["id"] == 3))
+    assert reply["result"]["isError"]
+    assert text(reply) =~ "--session is not for a follow-up"
+    assert Hub.repo().aggregate(Hub.Call, :count) == 1
+
+    mcp_ask(port, 4, %{args | "re" => id, "replaces" => ""})
+    assert text(await_line(port, &(&1["id"] == 4))) =~ "follows call #{id}"
+  end
+
   test "answered: the callee's sentence is gone; where the call goes stays" do
     deaf = attach("an-deaf")
     port = mcp("an-asker")

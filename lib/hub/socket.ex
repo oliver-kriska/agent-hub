@@ -2084,7 +2084,14 @@ defmodule Hub.Conn do
     holder? = msg["holder"] == true and is_nil(number.number)
     push? = msg["push"] == true and not read_only? and not holder?
     kinds = if push?, do: Hub.Tools.push_kinds(msg["push_kinds"]), else: []
-    ep = %{ep | number: number.number, number_from: number.from, number_key: number.key}
+
+    ep = %{
+      ep
+      | number: number.number,
+        number_from: number.from,
+        number_key: number.key,
+        mcp: msg["role"] == "mcp"
+    }
 
     # A read-only connection states nothing about its session either. One whose process now
     # serves another session (`/clear`, a new thread) leaves the old number not running.

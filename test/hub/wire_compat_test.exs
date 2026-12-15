@@ -116,6 +116,27 @@ defmodule Hub.WireCompatTest do
              recv_type!(s, "tool_result")
   end
 
+  test "an older MCP client can send empty selectors to several names without a client upgrade" do
+    attach!("compat-one")
+    attach!("compat-two")
+    {s, _} = attach!("compat-old", %{"role" => "mcp", "harness" => "codex"})
+
+    tool!(s, "1", "ask", %{
+      "to" => ["compat-one", "compat-two"],
+      "request" => "ping",
+      "session" => 0,
+      "re" => "",
+      "replaces" => "",
+      "parent_call_id" => ""
+    })
+
+    assert %{"type" => "tool_result", "ref" => "1", "is_error" => false} =
+             recv_type!(s, "tool_result")
+
+    assert Enum.sort(Enum.map(Hub.repo().all(Hub.Call), & &1.to_name)) ==
+             ["compat-one", "compat-two"]
+  end
+
   test "ask with a wait: accepted with call_id, then the answer's tool_result with status; push events" do
     {callee, _} = attach!("compat-c", %{"push" => true, "harness" => "claude"})
     {caller, _} = attach!("compat-d")

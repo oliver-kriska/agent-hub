@@ -38,6 +38,8 @@ defmodule Hub.Endpoint do
 
     # the project this connection's client is in (its attach's), for `here` in `agents`; not stored
     field :caller_project, :string, virtual: true
+    # The same name can have both an MCP server and a CLI connection.
+    field :mcp, :boolean, virtual: true, default: false
     # this connection's session number and where its client took it from, and its agent
     # process's key (`Hub.Numbers`); not stored
     field :number, :string, virtual: true
