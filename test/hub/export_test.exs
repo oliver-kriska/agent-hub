@@ -739,7 +739,9 @@ defmodule Hub.ExportTest do
       link = Path.join(dir, "notes")
       File.ln_s!(Path.join(dir, "real"), link)
       # a link's own mode, as Linux always has it
-      {_, 0} = System.cmd("chmod", ["-h", "777", link])
+      if Bitwise.band(File.lstat!(link).mode, 0o777) != 0o777 do
+        {_, 0} = System.cmd("chmod", ["-h", "777", link])
+      end
 
       {out, 0} = hub(["export", Path.join(link, "hub")])
       assert out =~ "1 written"

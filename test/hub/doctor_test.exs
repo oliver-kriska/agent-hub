@@ -567,7 +567,7 @@ defmodule Hub.DoctorTest do
 
       assert found =~ "Claude Code 2.1.100 runs the client there without them"
       assert %{status: :ok} = by_id(Hub.Doctor.checks(opts(ctx)), "claude.hooks")
-      assert rearm_check(opts(ctx)) == nil
+      assert rearm_check(opts(ctx, %{darwin?: true})) == nil
 
       # off macOS with neither HUB_HOME nor HUB_SOCKET, the launcher looks in macOS's folder
       assert %{status: :warn, found: found} = rearm_check(opts(ctx, %{darwin?: false}))
@@ -1067,7 +1067,8 @@ defmodule Hub.DoctorTest do
   describe "the caller" do
     test "a folder in `hub listen off`'s list covers the current folder", ctx do
       file = Path.join([ctx.data, "hub", "listen-off", "folders"])
-      {real, 0} = System.cmd("pwd", ["-P"], cd: ctx.home)
+      # Use a parent outside the home so the suggested command never abbreviates it to ~.
+      {real, 0} = System.cmd("pwd", ["-P"], cd: ctx.tmp_dir)
       write!(file, real)
       File.chmod!(file, 0o600)
 

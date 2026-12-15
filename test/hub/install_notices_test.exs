@@ -8,6 +8,8 @@ defmodule Hub.InstallNoticesTest do
 
   @moduletag :tmp_dir
   @script Path.expand("../../rel/install-notices.sh", __DIR__)
+  @mach_o :os.type() != {:unix, :darwin} &&
+            "needs Mach-O /usr/bin/true; restore with ELF inventory for the Linux archive"
 
   setup %{tmp_dir: tmp} do
     checkout = Path.join(tmp, "checkout")
@@ -71,6 +73,7 @@ defmodule Hub.InstallNoticesTest do
     out
   end
 
+  @tag skip: @mach_o
   test "the good case: the texts, the README and the lists installed; one line", ctx do
     assert {0, "notices: installed THIRD-PARTY-NOTICES/README.md and 3 upstream texts\n", ""} =
              install(ctx)
@@ -89,6 +92,7 @@ defmodule Hub.InstallNoticesTest do
              install(ctx)
   end
 
+  @tag skip: @mach_o
   test "a notice named by components.tsv that is missing, or empty", ctx do
     File.rm!(Path.join(ctx.notices, "tz/LICENSE"))
     assert refused(ctx, "missing or empty notice: tz/LICENSE") == ""
@@ -101,6 +105,7 @@ defmodule Hub.InstallNoticesTest do
     assert refused(ctx, "missing or empty notice: deps/tz/LICENSE.md") == ""
   end
 
+  @tag skip: @mach_o
   test "a native file that differs from native.sha256, or a new one", ctx do
     write!(Path.join(ctx.rel, "lib/tz-3.0/priv/release_ets/2026a.ets"), "other zones\n")
     out = refused(ctx, "native code or data changed; review rel/notices")

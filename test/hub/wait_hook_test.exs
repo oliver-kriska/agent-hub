@@ -2556,11 +2556,22 @@ defmodule Hub.WaitHookTest do
     assert body =~ "rm -rf ~"
   end
 
-  test "a large delivery is cut far under Claude Code's limit and says how to read it whole" do
+  test "a large delivery is cut far under Claude Code's limit and says how to read it whole",
+       %{tmp_dir: dir} do
     {_, 0} = hub(["--as", "big", "inbox"])
     # two requests, one far too long to show; multi-byte text is cut on a whole character
     {_, 0} = hub(["--as", "caller", "ask", "big", "short one"])
-    {sent, 0} = hub(["--as", "caller", "ask", "big", String.duplicate("žluť ", 20_000)])
+    # 140 KB exceeds Linux's single-argument limit on 4 KB pages.
+    body = Path.join(dir, "body")
+    File.write!(body, String.duplicate("žluť ", 20_000))
+    args = [@client, "--socket", socket(), "--as", "caller", "ask", "big", "-"]
+
+    {sent, 0} =
+      System.cmd("/bin/sh", ["-c", ~s(exec elixir "$@" < "$0"), body | args],
+        env: @clean,
+        stderr_to_stdout: true
+      )
+
     [_, id] = Regex.run(~r/call (\d+)/, sent)
 
     assert {out, 2} = hook(["--as", "big", "wait-hook"])

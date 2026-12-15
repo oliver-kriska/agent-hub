@@ -118,13 +118,7 @@ defmodule Hub.AntigravityClientTest do
     test "the process connection's attach: \"listen\": true with --listen, no key without",
          ctx do
       for {extra, want} <- [{["--listen"], true}, {[], :none}] do
-        path =
-          Path.join(
-            System.tmp_dir!(),
-            "agy-lo-#{System.pid()}-#{System.unique_integer([:positive])}.sock"
-          )
-
-        on_exit(fn -> File.rm(path) end)
+        path = stand_in_path()
 
         {:ok, l} =
           :gen_tcp.listen(0, [:binary, packet: :line, active: false, ifaddr: {:local, path}])

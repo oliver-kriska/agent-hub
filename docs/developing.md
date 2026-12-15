@@ -68,6 +68,20 @@ its own `MIX_TEST_PARTITION`. With `script/test-partitions.times`, the slowest f
 out first. `--failed` reruns only what failed in the last run. Each partition writes its log to
 `tmp/test-partitions/`. (`script/test-partitions.sh`)
 
+**Linux arm64 (work in progress).** With Docker running, run `script/test-linux.sh` from
+the checkout. It takes the test lock itself. It builds a Debian image with the pinned OTP,
+Elixir and Bun versions, then runs the partitions and both plugin suites as a non-root user
+without network access or host mounts. It copies the working versions of tracked files only:
+stage new files first. The host's `deps/` and `_build/` stay out. The script prints failures
+before removing the container, so redirect output to a file if you need the logs later.
+
+The Linux suite still fails on the crash dump folder check, a symlinked data folder and
+stopping the hub. Some runs also fail while waiting for a pushed request, reading another
+process's folder or recording a delivery. The archive tests use `bsdtar` to exercise the
+macOS packaging scripts.
+Three notice tests need a Mach-O executable and wait for the Linux archive's ELF inventory.
+This runner tests source changes; it does not build a Linux release.
+
 **One test run at a time, through `script/test-lock.sh`.** Many tests measure time: how long a
 wait lasts, when a timer fires. On a loaded machine they fail even though nothing is broken.
 Two suites at once load the machine that way, and two partitioned runs with the same N also

@@ -1306,8 +1306,8 @@ log=$data/logs/hub.log
 if [ ! -f "$log" ]; then
   fail log "no $log"
 else
-  mode=$(stat -f %Lp "$log" 2>/dev/null || stat -c %a "$log")
-  [ "$mode" = 600 ] || fail log "hub.log is $mode, not 600"
+  mode=$(modes "$log")
+  [ "$mode" = "600 " ] || fail log "hub.log is ${mode% }, not 600"
   grep -Eq '^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}' "$log" || fail log "no dated line in hub.log"
   ! grep -q "$mark" "$log" || fail log "the request's text is in hub.log"
   grep -q '^log ' "$summary" || ok log "hub.log 0600, dated lines, no request text"

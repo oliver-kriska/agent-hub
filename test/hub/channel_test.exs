@@ -553,13 +553,7 @@ defmodule Hub.ChannelTest do
     end
 
     test "an older hub: post, channel, channels and tail '#name' stop with the reason" do
-      path =
-        Path.join(
-          System.tmp_dir!(),
-          "old-#{System.pid()}-#{System.unique_integer([:positive])}.sock"
-        )
-
-      on_exit(fn -> File.rm(path) end)
+      path = stand_in_path()
 
       # what a hub before channels answers
       old_hub(path, fn
@@ -603,13 +597,7 @@ defmodule Hub.ChannelTest do
     end
 
     test "an older hub through MCP: the agent is told it is its user's step, not to restart" do
-      path =
-        Path.join(
-          System.tmp_dir!(),
-          "old-#{System.pid()}-#{System.unique_integer([:positive])}.sock"
-        )
-
-      on_exit(fn -> File.rm(path) end)
+      path = stand_in_path()
 
       old_hub(path, fn
         %{"type" => "attach"} = a ->

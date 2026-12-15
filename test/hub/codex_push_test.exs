@@ -728,8 +728,9 @@ defmodule Hub.CodexPushTest do
                  {:skip,
                   "#{file} is not run: the file is owned by uid #{uid}, not by you or root"}
 
-        # root's own, in root's folder, is run
-        assert {:ok, %{bin: "/bin/sh"}} = CodexPush.program(%{exe: "/bin/sh"}, abs)
+        # root's own, in root's folder, is run. /bin/sh may link to another shell.
+        assert {:ok, %{via: "/bin/sh", bin: shell}} = CodexPush.program(%{exe: "/bin/sh"}, abs)
+        assert File.stat!(shell) == File.stat!("/bin/sh")
       end)
     end
 

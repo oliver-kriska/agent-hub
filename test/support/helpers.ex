@@ -8,6 +8,14 @@ defmodule Hub.Test.Helpers do
   """
   def client, do: Path.join([Application.fetch_env!(:hub, :test_root), "client", "hub.exs"])
 
+  # The client refuses to attach in a shared directory such as Linux's /tmp.
+  def stand_in_path do
+    root = Application.fetch_env!(:hub, :test_root)
+    path = Path.join(root, "stand-in-#{System.unique_integer([:positive])}.sock")
+    ExUnit.Callbacks.on_exit(fn -> File.rm(path) end)
+    path
+  end
+
   @doc """
   Compiles the client `script` (priv/hub/hub.exs and the part files it lists) into this VM, as
   the release does (rel/hub_client_compile.exs), for a test that calls its functions: once a

@@ -258,13 +258,7 @@ defmodule Hub.AnswerAckTest do
     # a hub that knows nothing of confirming answers: it writes the result and never reads
     # what follows; the client prints the answer and ends as before
     test "ask --wait against a hub that does not hold answers prints and exits 0" do
-      path =
-        Path.join(
-          System.tmp_dir!(),
-          "aa-#{System.pid()}-#{System.unique_integer([:positive])}.sock"
-        )
-
-      on_exit(fn -> File.rm(path) end)
+      path = stand_in_path()
 
       {:ok, l} =
         :gen_tcp.listen(0, [:binary, packet: :line, active: false, ifaddr: {:local, path}])

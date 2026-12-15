@@ -276,17 +276,6 @@ defmodule Hub.McpCancelWaitTest do
     port
   end
 
-  defp stand_in_path do
-    path =
-      Path.join(
-        System.tmp_dir!(),
-        "mcw-#{System.pid()}-#{System.unique_integer([:positive])}.sock"
-      )
-
-    on_exit(fn -> File.rm(path) end)
-    path
-  end
-
   defp mcp_at(name, socket, env \\ []) do
     port =
       Port.open({:spawn_executable, System.find_executable("elixir")}, [
