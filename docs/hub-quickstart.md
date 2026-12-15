@@ -24,7 +24,7 @@ a version from the [releases page](https://github.com/oliver-kriska/agent-hub/re
 Set `V` on the first line to that version without the leading `v`. For example:
 
 ```sh
-V=0.1.2 &&
+V=0.1.3 &&
   [ -n "$V" ] &&
   mkdir -p ~/.local/agent-hub && cd ~/.local/agent-hub &&
   curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz" &&
@@ -1385,9 +1385,10 @@ After Amp restarts, one can come twice. Inspect `hub --as NAME inbox` and known 
 
 ## OpenCode: one inbox per conversation
 
-**Upgrading from 0.1.1?** Restart OpenCode after the upgrade. You don't need to rerun setup.
-The 0.1.2 client lets `hub_ask` start a new call even when the model fills in an empty
-`session` and zero call IDs. Restarting the hub alone leaves the old client running.
+**Upgrading to 0.1.3?** From 0.1.1, restart OpenCode after the upgrade to load the client
+that strips empty optional arguments. From 0.1.2, leave OpenCode running. The hub now
+ignores an empty `session` and zero call IDs in `hub_ask`. Neither upgrade needs another
+`hub setup`.
 
 For a first install, start agent-hub, preview setup, apply it and check the result:
 
