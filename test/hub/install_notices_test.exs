@@ -8,6 +8,7 @@ defmodule Hub.InstallNoticesTest do
 
   @moduletag :tmp_dir
   @script Path.expand("../../rel/install-notices.sh", __DIR__)
+  @linux :os.type() == {:unix, :linux}
 
   setup %{tmp_dir: tmp} do
     checkout = Path.join(tmp, "checkout")
@@ -23,9 +24,23 @@ defmodule Hub.InstallNoticesTest do
     """)
 
     inventory =
-      if :os.type() == {:unix, :linux} do
-        write!(Path.join(notices, "linux-arm64/runtime.tsv"), "")
-        Path.join(notices, "linux-arm64")
+      if @linux do
+        File.write!(
+          Path.join(notices, "components.tsv"),
+          "lib/crypto-1.0\topenssl/LICENSE.txt openssl/AUTHORS.md\tMac\tOpenSSL\n",
+          [:append]
+        )
+
+        linux = Path.join(notices, "linux-arm64")
+
+        write!(Path.join(linux, "runtime.tsv"), """
+        erts-1.0\tlinux-arm64/zlib.txt\tOTP\tzlib
+        lib/crypto-1.0\tlinux-arm64/libssl3-copyright\tDebian\tlibcrypto
+        """)
+
+        write!(Path.join(linux, "zlib.txt"), "zlib\n")
+        write!(Path.join(linux, "libssl3-copyright"), "libcrypto\n")
+        linux
       else
         notices
       end
@@ -36,6 +51,7 @@ defmodule Hub.InstallNoticesTest do
     write!(Path.join(checkout, "deps/tz/LICENSE.md"), "tz from hex\n")
 
     rel = Path.join(tmp, "release")
+    if @linux, do: File.mkdir_p!(Path.join(rel, "lib/crypto-1.0"))
     File.mkdir_p!(Path.join(rel, "erts-1.0/bin"))
     File.cp!("/usr/bin/true", Path.join(rel, "erts-1.0/bin/beam"))
     write!(Path.join(rel, "lib/kernel-2.0/ebin/kernel.app"), "{application, kernel, []}.\n")
@@ -80,8 +96,11 @@ defmodule Hub.InstallNoticesTest do
   end
 
   test "the good case: the texts, the README and the lists installed; one line", ctx do
-    assert {0, "notices: installed THIRD-PARTY-NOTICES/README.md and 3 upstream texts\n", ""} =
-             install(ctx)
+    count = if @linux, do: 5, else: 3
+
+    assert install(ctx) ==
+             {0, "notices: installed THIRD-PARTY-NOTICES/README.md and #{count} upstream texts\n",
+              ""}
 
     dest = Path.join(ctx.rel, "THIRD-PARTY-NOTICES")
     assert File.read!(Path.join(dest, "otp/LICENSE.txt")) == "otp text\n"
@@ -92,12 +111,28 @@ defmodule Hub.InstallNoticesTest do
     for f <- ["README.md", "native.sha256"],
         do: assert(File.read!(Path.join(dest, f)) == File.read!(Path.join(ctx.inventory, f)))
 
-    assert File.read!(Path.join(dest, "components.tsv")) ==
-             File.read!(Path.join(ctx.notices, "components.tsv"))
+    index = File.read!(Path.join(dest, "components.tsv"))
+
+    if @linux do
+      refute index =~ "openssl/"
+      assert index =~ File.read!(Path.join(ctx.inventory, "runtime.tsv"))
+      assert File.read!(Path.join(dest, "linux-arm64/libssl3-copyright")) == "libcrypto\n"
+      assert File.read!(Path.join(dest, "linux-arm64/zlib.txt")) == "zlib\n"
+    else
+      assert index == File.read!(Path.join(ctx.notices, "components.tsv"))
+    end
 
     # a second run refuses: the release is no longer fresh
     assert {1, "", "notices: THIRD-PARTY-NOTICES already exists; use a fresh release\n"} =
              install(ctx)
+  end
+
+  if @linux do
+    test "a missing embedded zlib row fails even though ERTS still has its own row", ctx do
+      file = Path.join(ctx.inventory, "runtime.tsv")
+      File.write!(file, File.stream!(file) |> Enum.reject(&String.contains?(&1, "zlib")))
+      assert refused(ctx, "missing Linux notice entry: linux-arm64/zlib.txt") == ""
+    end
   end
 
   test "a notice named by components.tsv that is missing, or empty", ctx do

@@ -17,7 +17,7 @@ if [ "$(uname -s)" = Linux ]; then
   inventory=$src/linux-arm64
   # Only the Mac runtime embeds OpenSSL 3.5. The Linux runtime bundles a
   # separate libcrypto and links zlib into ERTS. Share the rest of the index.
-  sed '/\topenssl\/LICENSE.txt /d' "$components" > "$tmp/components.tsv"
+  awk -F '\t' '$2 !~ /^openssl\//' "$components" > "$tmp/components.tsv"
   cat "$inventory/runtime.tsv" >> "$tmp/components.tsv"
   components=$tmp/components.tsv
 fi
@@ -41,6 +41,13 @@ diff -u "$inventory/native.sha256" "$tmp/native.sha256" || fail 'native code or 
 # Use the original texts from the locked Hex packages where available. The other
 # entries are checked-in snapshots: source notices do not all make it into tarballs.
 awk -F '\t' '!/^#/ && NF {print $2}' "$components" | tr ' ' '\n' | sort -u > "$tmp/texts"
+if [ "$inventory" != "$src" ]; then
+  # Both have shared OTP rows too, so comparing directories alone misses a lost notice.
+  for text in linux-arm64/libssl3-copyright linux-arm64/zlib.txt; do
+    grep -Fxq "$text" "$tmp/texts" || fail "missing Linux notice entry: $text"
+  done
+  if grep -q '^openssl/' "$tmp/texts"; then fail 'unexpected macOS OpenSSL notice'; fi
+fi
 mkdir "$tmp/$dest"
 while IFS= read -r text; do
   case "$text" in deps/*) from=$root/$text ;; *) from=$src/$text ;; esac

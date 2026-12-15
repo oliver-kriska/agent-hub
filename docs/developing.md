@@ -99,9 +99,9 @@ for an unreadable working folder. Automatic agent identification and session liv
 need `ps` for ancestry and start times. Use `--as NAME` for manual commands without it. To
 run agent turns the hub needs Perl to set up the process group and `kill` to stop it.
 
-The archive tests use `bsdtar` to exercise the macOS packaging scripts. Three notice tests
-need a Mach-O executable and wait for the Linux archive's ELF inventory. This runner tests
-source changes; it does not build a Linux release.
+The archive tests use `bsdtar` for the header checks and the platform's `/usr/bin/true`
+for the native inventory. This runner tests source changes. To try an unpacked release,
+see [the Linux archive](#linux-arm64-archive) below.
 
 **One test run at a time, through `script/test-lock.sh`.** Many tests measure time: how long a
 wait lasts, when a timer fires. On a loaded machine they fail even though nothing is broken.
@@ -276,7 +276,7 @@ whatever folder the session works in.
 
 ## A release
 
-`script/release-build.sh TAG` does the release up to publishing. It never publishes,
+`script/release-build.sh TAG` builds and tries the macOS archive. It never publishes,
 pushes, tags or installs anything. (`script/release-build.sh`)
 
 1. It refuses unless TAG is annotated, is in `origin/main` as last fetched, and `origin` is
@@ -295,7 +295,46 @@ pushes, tags or installs anything. (`script/release-build.sh`)
 At the end it prints the steps left for a person: pushing the tag, publishing the release,
 committing the formula, and trying the plain download and `brew install` without a login.
 
-**The upgrade path.**
+### Linux arm64 archive
+
+With Docker running on the Mac and no test or gate in progress, use the **same annotated
+tag** as the Mac build. Keep the previous Linux archive and its `.sha256` together.
+
+```sh
+script/release-linux.sh --from /path/to/agent-hub-OLD-linux-arm64.tar.gz TAG
+```
+
+For the first rehearsal, run `script/release-linux.sh HEAD` on an earlier commit with the
+Linux builder. Then pass that archive to `--from` on the new commit. `HEAD` builds committed
+files only, including on a local branch. Without `--from` the upgrade check is skipped.
+The script writes `agent-hub-VERSION-linux-arm64.tar.gz` and its `.sha256` to `_build/package/`
+only after both builds match and the trials pass. Nothing is published or installed. To repeat
+only the trials, run `script/release-linux-trial.sh --from OLD_ARCHIVE NEW_ARCHIVE`.
+
+The builder uses the Debian 12 image pinned in `script/linux-release.Dockerfile`. Only image
+preparation uses the network. Two fresh containers compile at `/tmp/release` from `git archive`
+without host mounts. `rel/check-elf.sh` checks arm64, the loader, dependencies, search paths
+and symbol versions (at most GLIBC_2.34 and GLIBCXX_3.4.30). The symbol limit alone doesn't
+prove compatibility. The oldest Ubuntu tested is 22.04 (glibc 2.35).
+
+Debian 12 and Ubuntu 22.04 and 24.04 use the same package names:
+
+- `libc6` provides the loader, libc and libm. The VM links `libstdc++6` and `libgcc-s1`
+  for C++ and `libtinfo6` for the terminal. It opens `libsctp1` at runtime, even for a
+  Unix socket. Without it, a warning on stdout breaks machine-readable replies.
+- `perl` provides the pidfd stop helper's modules. `procps` provides `ps` for session checks.
+  The trials also run without each tool, as an unprivileged user under Docker's default
+  seccomp profile. They check the running VM's libraries, socket, calls across a restart,
+  data paths, and, with `--from`, handover with an open and an answered call.
+
+OTP embeds zlib. Both OTP crypto modules load the bundled `libhubcrypto.so.3` by `$ORIGIN`.
+The VM uses built-in providers only: Ubuntu's optional `legacy.so` loads a second libcrypto.
+The trial rejects that combination even when the private library also loaded.
+When updating OTP, OpenSSL, SQLite or tzdata, review the embedded components and licenses
+before replacing hashes in `rel/notices/linux-arm64/`. The native hashes cover the patched
+files. A new CPU target needs its own inventory, loader check, library paths and trial images.
+
+### Upgrading a release
 
 - When a release hub starts with pending migrations, it first copies the database beside
   itself (`hub.db.VERSION-COMMIT.bak`), then migrates, and keeps the two newest copies.

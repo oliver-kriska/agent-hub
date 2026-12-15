@@ -38,12 +38,13 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM HUP
 
 echo "Building $name from $commit (committed files only)"
-git archive "$commit" >"$tmp/src.tar"
+git -c tar.umask=0022 archive "$commit" >"$tmp/src.tar"
 tar -xf "$tmp/src.tar" -C "$tmp" mix.exs mix.lock script/linux-release.Dockerfile \
   script/release-linux-trial.sh script/linux-trial.Dockerfile script/linux-trial.sh
 mkdir "$tmp/context"
 mv "$tmp/mix.exs" "$tmp/mix.lock" "$tmp/context/"
 docker build --platform linux/arm64 --iidfile "$tmp/image" -f "$tmp/script/linux-release.Dockerfile" "$tmp/context"
+echo "Prepared builder: $(cat "$tmp/image")"
 
 for pass in first second; do
   mkdir "$tmp/$pass"

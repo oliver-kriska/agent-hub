@@ -111,6 +111,7 @@ case $platform in
     printf '\n-env OPENSSL_MODULES /dev/null\n' >> "$vsn_dir/vm.args"
     printf '\nSystem.delete_env("OPENSSL_MODULES")\n' >> "$vsn_dir/runtime.exs"
     sed -i '/^  Application.load(:hub)$/i\  System.delete_env("OPENSSL_MODULES")' "$rel/bin/hub"
+    grep -Fq 'System.delete_env("OPENSSL_MODULES")' "$rel/bin/hub"
     cp LICENSE rel/linux/README.md "$rel/"
     rel/check-elf.sh "$rel"
     ;;
