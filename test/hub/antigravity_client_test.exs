@@ -627,6 +627,43 @@ defmodule Hub.AntigravityClientTest do
     Port.close(port)
   end
 
+  test "the listener exits when OpenCode is killed without disposing the plugin", ctx do
+    # Keep the test's group leader alive: detached_port otherwise sends TERM to
+    # the whole group on exit, hiding any helper that missed EOF on its pipe.
+    supervisor = ~S'system(@ARGV); die unless ($? & 127) == 9; $|=1; print "killed\n"; <STDIN>;'
+
+    plugin = ~S"""
+    my $pid = open(my $pipe, '|-', @ARGV) or die;
+    select($pipe); $|=1; print "watch ses_A\n";
+    select(STDOUT); $|=1; print "$pid\n";
+    <STDIN>;
+    kill 'KILL', $$;
+    """
+
+    argv = [
+      System.find_executable("perl"),
+      "-e",
+      supervisor,
+      Path.join(ctx.tmp_dir, "bin/opencode"),
+      "-e",
+      plugin | hub(["opencode-listen"])
+    ]
+
+    {_, port} = detached(ctx, argv, [{"HUB_LISTEN", nil}])
+    assert_receive {^port, {:data, {:eol, pid}}}, child_wait_ms()
+    assert pid =~ ~r/^\d+$/
+    assert await_child(fn -> Hub.Presence.listening("work-a-opencode") == "waiting" end)
+    Port.command(port, "kill\n")
+    assert_receive {^port, {:data, {:eol, "killed"}}}, child_wait_ms()
+
+    assert await_child(fn ->
+             elem(System.cmd("/bin/kill", ["-0", pid], stderr_to_stdout: true), 1) != 0
+           end)
+
+    assert eventually(fn -> Hub.Presence.listening("work-a-opencode") == "none" end)
+    Port.close(port)
+  end
+
   test "OpenCode waits only for idle roots, with no name-only wake beside a busy sibling", ctx do
     demo = attach("demo")
     name = "work-a-opencode"

@@ -1484,6 +1484,9 @@ project. The hub's wake limit applies, and quiet lines don't start turns. Run `h
 in the project or start OpenCode with `HUB_LISTEN=off` to disable wakes. If a turn fails,
 check `hub_inbox`: the plugin doesn't resubmit a prompt that may have reached OpenCode.
 
+If the listener stops, OpenCode retries after 5 seconds. Repeated failed starts stretch
+the delay to at most a minute. Calling a hub tool retries immediately.
+
 Setup keeps existing comments and backs up the config before editing. If both config files
 exist or `mcp.hub` already points elsewhere, it stops. Permissions stay unchanged unless
 you opt in with `--allow-tools` (read and reply), `--allow-tools=read` or `--allow-tools=all`.

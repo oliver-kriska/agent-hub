@@ -36,6 +36,7 @@ const HubInbox: Plugin = async ({ client, directory }) => {
   const questions = new Set<string>()
   let listener: ReturnType<typeof spawn> | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
+  let retryMs = 5000
   let disposed = false
 
   function send(cmd: string, id: string) {
@@ -45,6 +46,7 @@ const HubInbox: Plugin = async ({ client, directory }) => {
   function start() {
     if (disposed || listener || !sessions.size || process.env.HUB_LISTEN === "off") return
     clearTimeout(retry)
+    const started = performance.now()
     const child = spawn(hub, ["opencode-listen"], { cwd: directory, stdio: ["pipe", "pipe", "ignore"] })
     listener = child
     child.stdin.on("error", () => child.kill())
@@ -53,11 +55,15 @@ const HubInbox: Plugin = async ({ client, directory }) => {
       if (listener !== child) return
       listener = undefined
       for (const chat of sessions.values()) chat.pending = false
-      if (!disposed && sessions.size) retry = setTimeout(start, 5000)
+      // A healthy wait can be silent for hours. Back off only on short-lived starts.
+      if (performance.now() - started >= 5000) retryMs = 5000
+      retry = setTimeout(start, retryMs)
+      retryMs = Math.min(60000, retryMs * 2)
     })
     createInterface({ input: child.stdout }).on("line", line => {
       if (listener !== child) return
       if (line === "off") {
+        retryMs = 5000
         for (const chat of sessions.values()) {
           chat.check++
           chat.pending = false
@@ -68,6 +74,7 @@ const HubInbox: Plugin = async ({ client, directory }) => {
       const match = /^(ready|wake) (ses_[A-Za-z0-9]{1,40})$/.exec(line)
       const chat = match && sessions.get(match[2])
       if (!chat) return
+      retryMs = 5000
       if (match[1] === "wake") chat.pending = true
       schedule(chat, match[1] === "ready")
     })
@@ -158,7 +165,8 @@ const HubInbox: Plugin = async ({ client, directory }) => {
       }
       args._hub_session = sessionID
       args._hub_root = data.parentID ?? sessionID
-      if (disposed || data.parentID || process.env.HUB_LISTEN === "off" || sessions.has(sessionID)) return
+      if (disposed || data.parentID || process.env.HUB_LISTEN === "off") return
+      if (sessions.has(sessionID)) return start()
       sessions.set(sessionID, { id: sessionID, busy: true, check: 0, pending: false })
       if (listener) send("pause", sessionID)
       else start()

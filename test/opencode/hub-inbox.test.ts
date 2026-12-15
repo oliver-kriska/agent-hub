@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -11,17 +11,54 @@ async function until(check: () => boolean) {
   }
 }
 
+function plugin(dir: string, script: string) {
+  mkdirSync(join(dir, "bin"))
+  mkdirSync(join(dir, "opencode"))
+  const path = join(dir, "opencode/hub-inbox.ts")
+  copyFileSync(join(import.meta.dir, "../../priv/opencode/hub-inbox.ts"), path)
+  writeFileSync(join(dir, "bin/hub"), `#!/bin/sh\n${script}`, { mode: 0o700 })
+  return import(path)
+}
+
+test("a hub tool can retry early; repeated failures back off until the helper works", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-opencode-"))
+  const old = process.env.HUB_LISTEN
+  let hooks
+  const timer = spyOn(globalThis, "setTimeout")
+  try {
+    delete process.env.HUB_LISTEN
+    const { default: load } = await plugin(dir, `
+      read cmd id || exit 1
+      [ -e working ] || exit 1
+      echo "ready $id"
+      read cmd id
+    `)
+    const session = { get: async () => ({ data: { id: "ses_A" } }) }
+    hooks = await load({ directory: dir, client: { session } })
+    const delays = () => timer.mock.calls.map(([, ms]) => ms)
+    for (let i = 0; i < 8; i++) {
+      if (i === 6) writeFileSync(join(dir, "working"), "")
+      if (i === 7) rmSync(join(dir, "working"))
+      await hooks["tool.execute.before"]({ tool: "hub_whoami", sessionID: "ses_A" }, { args: {} })
+      await until(() => delays().length === i + 1)
+    }
+    expect(delays()).toEqual([5000, 10000, 20000, 40000, 60000, 60000, 5000, 10000])
+  } finally {
+    timer.mockRestore()
+    await hooks?.dispose()
+    if (old === undefined) delete process.env.HUB_LISTEN
+    else process.env.HUB_LISTEN = old
+    rmSync(dir, { recursive: true })
+  }
+})
+
 test("only participating roots listen; idle mail starts a visible turn in the addressed chat", async () => {
   const dir = mkdtempSync(join(tmpdir(), "hub-opencode-"))
   const old = process.env.HUB_LISTEN
   let hooks
   try {
     delete process.env.HUB_LISTEN
-    mkdirSync(join(dir, "bin"))
-    mkdirSync(join(dir, "opencode"))
-    const path = join(dir, "opencode/hub-inbox.ts")
-    copyFileSync(join(import.meta.dir, "../../priv/opencode/hub-inbox.ts"), path)
-    writeFileSync(join(dir, "bin/hub"), `#!/bin/sh
+    const { default: load } = await plugin(dir, `
       [ "$1" = opencode-listen ] || exit 1
       while read cmd id; do
         echo "$cmd $id" >> log
@@ -38,7 +75,7 @@ test("only participating roots listen; idle mail starts a visible turn in the ad
         done
       done
       touch done
-    `, { mode: 0o700 })
+    `)
     const prompts: unknown[] = []
     const status = {}
     const pending = { "/question": [], "/permission": [] }
@@ -49,7 +86,7 @@ test("only participating roots listen; idle mail starts a visible turn in the ad
       promptAsync: async input => { prompts.push(input); return {} },
     }
     const _client = { get: async ({ url }) => ({ data: pending[url] }) }
-    hooks = await (await import(path)).default({ directory: dir, client: { session, _client } })
+    hooks = await load({ directory: dir, client: { session, _client } })
     const stamp = async (sessionID: string, tool = "hub_ask") => {
       const args = { _hub_session: "ses_wrong" }
       await hooks["tool.execute.before"]({ sessionID, tool }, { args })
