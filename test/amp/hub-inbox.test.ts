@@ -1334,10 +1334,10 @@ test('desktop app: enabled from the menu, turned off before it started: it stays
   await settle()
   await h.disable('T-iiii-99999999')
   await enabling
-  // a later start, queued after it, shows it is done
+  // Starts queue in order, but the children can write their records in either order.
   h.open('T-kkkk-11111111')
   await until(async () => (await h.of('T-kkkk-11111111')).length === 1, SLOW)
-  expect(await h.of('T-slow-00000000')).toHaveLength(1)
+  await until(async () => (await h.of('T-slow-00000000')).length === 1, SLOW)
   expect(await h.of('T-iiii-99999999')).toEqual([])
   await h.dispose()
 
