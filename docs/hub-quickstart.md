@@ -1808,6 +1808,18 @@ may be using it for something else. Only an answer counts: a session that never 
 shows plain `online`, and lines (`hub say`) count neither way. Other machines' sessions
 show no idle time (from v0.1.0-pre.38).
 
+When the listing includes a Rex block, `ACTIVITY` shows what the program in that pane
+last reported: `idle`, `working`, `done`, `error` or `blocked` (sometimes with `permission`,
+`question` or `auth`). For example, `push` and `blocked:question` mean the session can
+receive events while it waits for a person. Neither tells you whether it took a request.
+Check `hub status ID` for delivery. A block finds a name and never serves as an address.
+
+The CLI and MCP client read `program_status` once per unambiguous pane through `rex` on
+PATH with a local Unix `REX_SERVER`, without starting Rex. They share a 275 ms budget and
+return only `sessions[].activity.state` and, when known, `activity.kind`. Missing, stale
+or conflicting mappings, multiple records, missing Rex and timeouts give `unknown`. No
+terminal contents, program messages or process details go into the listing.
+
 The hub lists every name online, every endpoint it runs itself, and the offline names that
 matter to you: one with an open call with you, in either direction, or one seen in the last
 24 hours. The others, mostly sessions that ended, are left out, and the last line says how

@@ -998,12 +998,12 @@ defmodule Hub.AgentsSessionsTest do
       assert text ==
                Enum.join(
                  [
-                   "NAME  SESSION  BLOCK     HARNESS  LISTENING  WAITING  FOLDER  LAST SEEN",
-                   "pa    2 below            claude   push       -        ~/p     online",
-                   "  └   9a41     01a2b10c  claude   push                ~/p     started 2 h ago",
-                   "  └   03be     -         claude   none                ~/p     started 19 min ago",
-                   "solo  7c1d     9c0ffee1  claude   push       -        ~/q     online",
-                   "gone  -        -         -        -          -        -       1 h ago"
+                   "NAME  SESSION  BLOCK     HARNESS  LISTENING  ACTIVITY  WAITING  FOLDER  LAST SEEN",
+                   "pa    2 below            claude   push                 -        ~/p     online",
+                   "  └   9a41     01a2b10c  claude   push       unknown            ~/p     started 2 h ago",
+                   "  └   03be     -         claude   none       unknown            ~/p     started 19 min ago",
+                   "solo  7c1d     9c0ffee1  claude   push       unknown   -        ~/q     online",
+                   "gone  -        -         -        -                    -        -       1 h ago"
                  ],
                  "\n"
                )

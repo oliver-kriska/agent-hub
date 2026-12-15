@@ -57,6 +57,8 @@ Below, `hub X` means the CLI command and the MCP tool `X` alike.
   request, set only while it has taken none since and has none open or held: a sign that it
   waits for work, not that it is free (its person may be using it).
 
+  When Rex panes are listed, `sessions[].activity.state` is the local program's last report (`working`, `idle`, `done`, `error`, `blocked` with an optional `kind`), or `unknown` without clear evidence. Use `listening` for reachability and `status ID` for delivery, never activity.
+
   `sessions` lists a name's running sessions: `short` (the end of its session id), harness,
   `listening`, `folder`, `started` and `description` (what its client sent when it
   connected, at most 120 characters; an Amp thread sends its title). When several sessions

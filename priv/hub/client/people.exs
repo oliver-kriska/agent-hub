@@ -447,6 +447,82 @@ defmodule HubBlock do
   end
 end
 
+defmodule RexActivity do
+  @moduledoc false
+  # A pane reports program state, never delivery. Query only the local server this client
+  # runs under, and never relay program-supplied messages, titles or process details.
+  @apps %{"claude-code" => "claude", "claude" => "claude", "amp" => "amp", "codex" => "codex",
+          "antigravity" => "antigravity", "opencode" => "opencode"}
+  @block ~r/\Ablock:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/
+  @unknown %{"state" => "unknown"}
+
+  def add(text) do
+    with true <- String.contains?(text, "\"block\""),
+         {:ok, %{"endpoints" => endpoints} = listing} when is_list(endpoints) <- JSON.decode(text) do
+      panes = for e <- endpoints, s <- local(e), is_binary(s["block"]), do: s
+      states = read(panes)
+      rows = Enum.map(endpoints, fn e ->
+        case local(e) do
+          [] -> e
+          sessions -> Map.put(e, "sessions", Enum.map(sessions, &Map.put(&1, "activity", Map.get(states, &1["block"], @unknown))))
+        end
+      end)
+      JSON.encode!(%{listing | "endpoints" => rows})
+    else
+      _ -> text
+    end
+  end
+
+  defp local(%{"kind" => "session", "sessions" => list, "name" => name}) when is_list(list) and is_binary(name),
+    do: if(String.contains?(name, "@") or not Enum.all?(list, &is_map/1), do: [], else: list)
+  defp local(_), do: []
+
+  defp read(panes) do
+    with "unix:///" <> _ <- System.get_env("REX_SERVER"),
+         "/" <> _ = rex <- System.find_executable("rex") do
+      deadline = System.monotonic_time(:millisecond) + 275
+      panes
+      |> Enum.group_by(&String.downcase(&1["block"]))
+      |> Task.async_stream(fn
+        {b, [%{"block" => b, "harness" => h}]} ->
+          if Regex.match?(@block, b) and System.monotonic_time(:millisecond) < deadline,
+            do: {b, status(rex, b, h, deadline)}
+        _ -> nil
+      end, max_concurrency: 6, ordered: false)
+      |> then(fn results -> for {:ok, {b, activity}} <- results, into: %{}, do: {b, activity} end)
+    else
+      _ -> %{}
+    end
+  end
+
+  defp status(rex, block, harness, deadline) do
+    args = ["--autostart=false", "--timeout", "250ms", "api", "call", "-s", block,
+            "com.superlogical.terminal.program_status", JSON.encode!(%{block_id: block, args: %{}})]
+    port = Port.open({:spawn_executable, rex}, [:binary, :exit_status, :stderr_to_stdout, args: args])
+    with {:ok, %{"records" => [%{"state" => state} = r]}} <- collect(port, deadline, ""),
+         true <- state in ~w(idle working done blocked error),
+         true <- is_binary(harness) and @apps[r["effective_app"] || r["app"]] == harness do
+      if state == "blocked" and r["kind"] in ~w(permission question auth),
+        do: %{"state" => state, "kind" => r["kind"]}, else: %{"state" => state}
+    else
+      _ -> @unknown
+    end
+  rescue
+    _ in [ArgumentError, ErlangError] -> @unknown
+  end
+
+  defp collect(port, deadline, data) do
+    receive do
+      {^port, {:data, chunk}} when byte_size(data) + byte_size(chunk) <= 65_536 -> collect(port, deadline, data <> chunk)
+      {^port, {:data, _}} -> Port.close(port); :error
+      {^port, {:exit_status, 0}} -> JSON.decode(data)
+      {^port, {:exit_status, _}} -> :error
+    after
+      max(0, deadline - System.monotonic_time(:millisecond)) -> Port.close(port); :error
+    end
+  end
+end
+
 defmodule AgentList do
   @moduledoc false
   # `agents` for a person (stdout a terminal, no --json): one row per endpoint with its name,
@@ -492,7 +568,7 @@ defmodule AgentList do
         else
           head = ["NAME", "HARNESS", "LISTENING", "WAITING", "FOLDER", "LAST SEEN"]
           head = if sessions?, do: List.insert_at(head, 1, "SESSION"), else: head
-          head = if blocks?, do: List.insert_at(head, 2, "BLOCK"), else: head
+          head = if blocks?, do: head |> List.insert_at(2, "BLOCK") |> List.insert_at(5, "ACTIVITY"), else: head
           head = if titles?, do: head ++ ["TITLE"], else: head
 
           table([head | rows]) <>
@@ -540,11 +616,16 @@ defmodule AgentList do
   # with sessions, a row comes paired with its session: the BLOCK cell after SESSION (the
   # block short, `HubBlock.short/1`) and the TITLE cell when the table has them
   defp with_extras({row, s}, blocks?, titles?) do
-    row = if blocks?, do: List.insert_at(row, 2, block_cell(s)), else: row
+    row = if blocks?, do: row |> List.insert_at(2, block_cell(s)) |> List.insert_at(5, activity(s)), else: row
     if titles?, do: row ++ [(is_map(s) && title(s)) || ""], else: row
   end
 
   defp with_extras(row, _blocks?, _titles?), do: row
+
+  defp activity(%{"activity" => %{"state" => "blocked", "kind" => kind}}), do: cell("blocked:#{kind}")
+  defp activity(%{"activity" => %{"state" => state}}), do: cell(state)
+  defp activity(s) when is_map(s), do: "unknown"
+  defp activity(_), do: ""
 
   defp block_cell(:several), do: ""
   defp block_cell(s) when is_map(s), do: cell(block(s))

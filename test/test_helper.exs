@@ -1,6 +1,7 @@
 # The suite runs hub clients; inside a Rex pane they would otherwise take that pane's name
 # from rex-agents (HubRexName). Tests that want a pane set REX_BLOCK themselves.
 System.delete_env("REX_BLOCK")
+System.delete_env("REX_SERVER")
 # Nor take a name from the folder for the agent that runs the suite (HubName): to the client,
 # a turn the hub runs headless has no agent of its own. Tests that want an agent unset it.
 System.put_env("HUB_HEADLESS_TURN", "1")

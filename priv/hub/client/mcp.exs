@@ -582,6 +582,7 @@ defmodule HubMcp do
             state = if note, do: put_in(state.warnings[ref], note), else: state
             block = p["name"] == "whoami" && HubCli.pane_block(state.plan, state.number)
             state = if block, do: put_in(state.afters[ref], {:whoami, block}), else: state
+            state = if p["name"] == "agents", do: put_in(state.afters[ref], :activity), else: state
             # the Amp desktop app's server: an `ask` that does not wait says where the answer will
             # be (as the CLI's, without --wait), after any warning of the hub's (which replaces a
             # warning of this client's)
@@ -695,12 +696,13 @@ defmodule HubMcp do
   # has one; a refused `block:` target: the name that holds it; `whoami`: this client's block
   defp afterwards({:block, id}, text, false) do
     case HubBlock.only(text, id) do
-      {:ok, only, _names} -> {only, false}
+      {:ok, only, _names} -> {RexActivity.add(only), false}
       {:none, line} -> {line, false}
       :error -> {text, false}
     end
   end
 
+  defp afterwards(:activity, text, false), do: {RexActivity.add(text), false}
   defp afterwards({:refuse, blocks}, text, false), do: {HubBlock.refusal(text, blocks), true}
 
   defp afterwards({:refuse, blocks}, text, true),

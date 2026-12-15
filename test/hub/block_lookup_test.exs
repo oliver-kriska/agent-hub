@@ -15,7 +15,8 @@ defmodule Hub.BlockLookupTest do
   import ExUnit.CaptureIO
 
   # compiled from the script in setup_all, not by mix
-  @compile {:no_warn_undefined, [HubBlock, HubCli, HubName, HubMcp, HubMcpRouted]}
+  @compile {:no_warn_undefined,
+            [HubBlock, HubCli, HubName, HubMcp, HubMcpRouted, RexActivity, AgentList]}
 
   @moduletag :tmp_dir
   @moduletag timeout: 180_000
@@ -274,6 +275,60 @@ defmodule Hub.BlockLookupTest do
           &is_nil(elem(&1, 1))
         )
 
+    test "activity reads one local pane once and returns only known state and kind", %{
+      tmp_dir: tmp
+    } do
+      rex = Path.join(tmp, "rex")
+      log = Path.join(tmp, "reads")
+
+      File.write!(rex, """
+      #!/bin/sh
+      echo "$*" >> '#{log}'
+      [ "$RESULT" != slow ] || exec /bin/sleep 1
+      printf '%s' "$RESULT"
+      """)
+
+      File.chmod!(rex, 0o700)
+      env("PATH", tmp)
+      env("REX_SERVER", "unix:///tmp/stand-in")
+      pane = Map.put(s("claude:x-1111", @b1), "harness", "claude")
+      text = directory([ep("here", [pane]), ep("there@elsewhere", [%{pane | "block" => @b2}])])
+
+      record = %{
+        "effective_app" => "claude-code",
+        "state" => "blocked",
+        "kind" => "question",
+        "msg" => "private"
+      }
+
+      env("RESULT", JSON.encode!(%{records: [record]}))
+      result = RexActivity.add(text)
+      assert AgentList.text(result) =~ "blocked:question"
+      refute result =~ "private"
+      assert [read] = File.read!(log) |> String.split("\n", trim: true)
+
+      assert read =~
+               "--autostart=false --timeout 250ms api call -s #{@b1} com.superlogical.terminal.program_status"
+
+      for bad <- [
+            [],
+            [record, record],
+            [%{record | "effective_app" => "amp"}],
+            [%{record | "state" => "private"}],
+            "bad",
+            "slow"
+          ] do
+        System.put_env("RESULT", if(is_list(bad), do: JSON.encode!(%{records: bad}), else: bad))
+        assert RexActivity.add(text) =~ ~s("state":"unknown")
+      end
+
+      before = File.read!(log)
+      assert RexActivity.add(directory([ep("a", [pane]), ep("b", [pane])])) =~ "unknown"
+      env("REX_SERVER", "tcp://elsewhere")
+      assert RexActivity.add(text) =~ "unknown"
+      assert File.read!(log) == before
+    end
+
     test "an id matches a session's block it starts, without `block:` on either, in any case" do
       text =
         directory([
@@ -370,7 +425,12 @@ defmodule Hub.BlockLookupTest do
       # piped: the JSON, kept to that session
       {out, 0} = hub(["--as", "bl-me", "agents", "--block", @b1])
 
-      assert [%{"name" => "pane-a", "sessions" => [%{"block" => @b1}]}] =
+      assert [
+               %{
+                 "name" => "pane-a",
+                 "sessions" => [%{"block" => @b1, "activity" => %{"state" => "unknown"}}]
+               }
+             ] =
                JSON.decode!(out)["endpoints"]
 
       {out, 0} = hub(["--as", "bl-me", "agents", "--block", "01A2"])
@@ -460,7 +520,12 @@ defmodule Hub.BlockLookupTest do
 
       {text, false} = call(port, 2, "agents", %{"block" => "01a2b10c"})
 
-      assert [%{"name" => "pane-a", "sessions" => [%{"block" => @b1}]}] =
+      assert [
+               %{
+                 "name" => "pane-a",
+                 "sessions" => [%{"block" => @b1, "activity" => %{"state" => "unknown"}}]
+               }
+             ] =
                JSON.decode!(text)["endpoints"]
 
       assert {"no session is attached from block 0badf00d", false} =

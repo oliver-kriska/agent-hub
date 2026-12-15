@@ -583,6 +583,8 @@ defmodule HubCli do
         _ -> text
       end
 
+    text = if tool == "agents" and not error?, do: RexActivity.add(text), else: text
+
     # for a person at a terminal; piped, or with --json, the JSON agents and scripts read
     text =
       if tool == "agents" and not error? and opts[:json] != true and Tail.tty?(),
