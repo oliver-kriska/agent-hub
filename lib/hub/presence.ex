@@ -100,9 +100,9 @@ defmodule Hub.Presence do
     %{sessions: sessions, unnumbered: length(rest), unnumbered_description: described(rest)}
   end
 
-  defp how(pid, v, waits) do
+  defp how(pid, v, waits, kind \\ "request") do
     cond do
-      pushes?(v, "request") -> "push"
+      pushes?(v, kind) -> "push"
       MapSet.member?(waits, pid) -> "waiting"
       true -> "none"
     end
@@ -177,14 +177,27 @@ defmodule Hub.Presence do
   connections that listen that way, and of all that listen either way; and the numbers of all
   those connections.
   """
-  def reach(name, number) do
+  def reach(name, number), do: reach(name, number, "request")
+
+  defp reach(name, number, kind) do
     waits = MapSet.new(lookup({:waiting, name}), &elem(&1, 0))
 
     conns =
       lookup(name)
       |> Enum.reject(fn {_pid, v} -> v[:holder] end)
-      |> Enum.map(fn {pid, v} -> {how(pid, v, waits), Hub.Numbers.of(v)} end)
-      |> Enum.filter(fn {_how, n} -> for?(number || :bind, n, nil) end)
+      |> Enum.map(fn {pid, v} -> {how(pid, v, waits, kind), Hub.Numbers.of(v), v.role} end)
+      |> Enum.filter(fn {_, n, _} -> for?(number || :bind, n, nil) end)
+
+    # OpenCode can start a turn for name-only mail only with one participating root.
+    # Count busy siblings too. An explicit inbox wait still takes mail as usual.
+    numbers = conns |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+    ambiguous = is_nil(number) and length(numbers) > 1
+
+    conns =
+      Enum.map(conns, fn
+        {_, "opencode:" <> _ = n, "listener"} when ambiguous -> {"none", n}
+        {how, n, _} -> {how, n}
+      end)
 
     listening = conns |> Enum.map(&elem(&1, 0)) |> Enum.min_by(&@rank[&1], fn -> "none" end)
     by = for {how, n} <- conns, how == listening and how != "none", uniq: true, do: n
@@ -195,7 +208,7 @@ defmodule Hub.Presence do
       listening: listening,
       by: by,
       listeners: listeners,
-      numbers: conns |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+      numbers: numbers
     }
   end
 
@@ -205,6 +218,8 @@ defmodule Hub.Presence do
   `listening/1`, which is what `agents`, `ask` and `status` show.
   """
   def listening(name, "request"), do: listening(name)
+
+  def listening(name, "line"), do: reach(name, nil, "line").listening
 
   def listening(name, kind) do
     cond do

@@ -4428,11 +4428,52 @@ defmodule Hub do
   # One at a time per conversation (two held `listen`s of it, one per `agy` that has it open,
   # may look together): the marks are read and written as one step, so one arrival wakes once.
   def agy_wake("antigravity:" <> _ = number) do
-    :global.trans({{:agy_wake, number}, self()}, fn -> agy_wake_now(number) end, [node()])
+    :global.trans(
+      {{:agy_wake, number}, self()},
+      fn ->
+        {names, ids} = mail_ids(number, false, nil)
+        wake_now(number, names, ids)
+      end,
+      [node()]
+    )
   end
 
-  defp agy_wake_now(number) do
-    {names, ids} = mail_ids(number, false, nil)
+  @doc """
+  An OpenCode wait first hints at new mail without claiming or counting it. Only after
+  the plugin checks the chat is still idle do we read again and commit the wake. Never
+  choose between chats by which one checked first, even if the others are busy.
+  """
+  def opencode_wake(name, "opencode:" <> _ = number, confirm?) do
+    :global.trans(
+      {{:agy_wake, number}, self()},
+      fn ->
+        bound_only = Hub.Presence.reach(name, nil).numbers != [number]
+        ids = if Hub.Numbers.child?(number), do: [], else: unread(name, number, bound_only)
+        new = ids -- Hub.Numbers.woke(number)
+        key = {:session, number}
+
+        cond do
+          new == [] ->
+            :nothing
+
+          confirm? ->
+            wake_now(number, [name], ids)
+
+          # A capped claim goes back to the name and pokes every wait, including
+          # this one. Keep waiting here instead of asking the plugin in a loop.
+          Enum.all?(new, &counted_item?/1) and Map.has_key?(Hub.WakeCap.full([key]), key) ->
+            {_, free_in} = Hub.WakeCap.held(key, name, counted_ids(new), :sync)
+            %{wake: false, why: {:capped, free_in}}
+
+          true ->
+            :ready
+        end
+      end,
+      [node()]
+    )
+  end
+
+  defp wake_now(number, names, ids) do
     {ids, claimed} = claim_unbound(number, ids -- Hub.Numbers.woke(number), ids)
 
     try do
@@ -4445,19 +4486,21 @@ defmodule Hub do
     end
   end
 
+  defp counted_ids(new) do
+    new
+    |> Enum.filter(&counted_item?/1)
+    |> Enum.map(fn
+      {:note, _id, call} -> call
+      item -> elem(item, 1)
+    end)
+    |> Enum.uniq()
+  end
+
   defp decide_wake(number, names, ids, claimed) do
     mark = mail_mark(number, ids)
     key = {:session, number}
     new = ids -- Hub.Numbers.woke(number)
-
-    counted =
-      new
-      |> Enum.filter(&counted_item?/1)
-      |> Enum.map(fn
-        {:note, _id, call} -> call
-        item -> elem(item, 1)
-      end)
-      |> Enum.uniq()
+    counted = counted_ids(new)
 
     cond do
       ids == [] ->
@@ -4642,7 +4685,7 @@ defmodule Hub do
   same): it goes back to the session's cap, what it was for counts as new again, and what it
   `claimed` is unbound again for the name's other conversations.
   """
-  def agy_wake_unused("antigravity:" <> _ = number, token, claimed \\ []) do
+  def agy_wake_unused(number, token, claimed \\ []) do
     # memory first, then the database, each on its own: a busy database leaves less undone,
     # and never the cap's wake
     Hub.WakeCap.give_back({:session, number}, token)

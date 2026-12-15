@@ -1078,7 +1078,7 @@ defmodule Hub.Conn do
   # ends (the order they started in decides). Then it looks at once.
   defp listen_start(number, ref, ep) do
     # the call proves the tool: this `agy`'s conversations are told to call `listen` again
-    if is_binary(ep.number_key),
+    if is_binary(ep.number_key) and String.starts_with?(number, "antigravity:"),
       do: Hub.Numbers.listen_called(Hub.Numbers.process(ep.number_key))
 
     seq = System.unique_integer([:monotonic])
@@ -1100,7 +1100,23 @@ defmodule Hub.Conn do
   defp listen_check(state, ref) do
     case state.waits do
       %{^ref => %{type: :listen, number: number} = wait} ->
-        case db_safely("listen", fn -> Hub.agy_wake(number) end) do
+        # A confirmation is good for just this check, never for an arrival after a
+        # cap timer, an inbox read or a change of chats.
+        {confirm, wait} = Map.pop(wait, :confirm)
+        state = put_in(state.waits[ref], wait)
+
+        case db_safely("listen", fn ->
+               case number do
+                 "opencode:" <> _ -> Hub.opencode_wake(state.ep.name, number, confirm)
+                 _ -> Hub.agy_wake(number)
+               end
+             end) do
+          :ready ->
+            stop_timers(wait)
+            state = listen_done(state, ref, wait)
+            result(state.sock, ref, "", false, %{"ready" => true})
+            state
+
           # No ack, unlike a push listener that confirms: a result written is a wake given.
           # A cancel that crosses it (the client has dropped the call and sends `unwait` for
           # a ref already answered) loses that one wake rather than risking two. The

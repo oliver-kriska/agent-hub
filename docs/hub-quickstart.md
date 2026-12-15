@@ -1451,10 +1451,8 @@ After Amp restarts, one can come twice. Inspect `hub --as NAME inbox` and known 
 
 ## OpenCode: one inbox per conversation
 
-**Upgrading to 0.1.4?** From 0.1.1, restart OpenCode after the upgrade to load the client
-that strips empty optional arguments. From 0.1.2 or 0.1.3, leave OpenCode running.
-Since 0.1.3 the hub ignores an empty `session` and zero call IDs in `hub_ask`.
-You don't need to repeat `hub setup`.
+**Upgrading from 0.1.4 or earlier to the development build?** Restart OpenCode to load
+the wake-up plugin and MCP server. You don't need to repeat `hub setup`.
 
 For a first install, start agent-hub, preview setup, apply it and check the result:
 
@@ -1471,19 +1469,27 @@ ID. If the stamp is missing, the server refuses the call. To reach a particular 
 use `hub ask api-opencode --session NUMBER "Review migration 014"` with the full
 `opencode:ses_…` number from `hub agents --json`.
 
-Ask OpenCode to call `hub_inbox` for new requests. A request to the name alone waits for
-a conversation to take it. Replies go back to the conversation that asked. At turn end,
-the plugin checks for mail addressed to that chat if it has used the hub. It adds a reminder
-for the next turn without reading the mail or starting a model turn. `hub listen off` in
-the project or `HUB_LISTEN=off` disables reminders. Nothing wakes an idle chat.
+In the development build, each top-level chat starts listening after it uses a hub tool
+and goes idle. After an OpenCode restart, call `hub_whoami` in each chat you want to wake.
+An answer wakes only the chat that asked. A request to `api-opencode` wakes a chat only
+when exactly one chat holds the name. With several, even if only one is idle, the name
+shows `listening: none` in `hub agents --json`. The request waits for `hub_inbox`.
+Individual sessions can still show `waiting` for addressed mail. `hub doctor` counts
+those sessions. Subagents never wake or take requests to the name.
+
+A wake starts a model turn with a visible notice to call `hub_inbox`. The notice contains
+no mail and grants no approval. The plugin uses the chat's agent and model and leaves
+permissions alone. It waits while the chat works or OpenCode has a question open in the
+project. The hub's wake limit applies, and quiet lines don't start turns. Run `hub listen off`
+in the project or start OpenCode with `HUB_LISTEN=off` to disable wakes. If a turn fails,
+check `hub_inbox`: the plugin doesn't resubmit a prompt that may have reached OpenCode.
 
 Setup keeps existing comments and backs up the config before editing. If both config files
 exist or `mcp.hub` already points elsewhere, it stops. Permissions stay unchanged unless
 you opt in with `--allow-tools` (read and reply), `--allow-tools=read` or `--allow-tools=all`.
-**State (2026-12-15):** checked live with OpenCode 1.17.2 on agent-hub 0.1.2. A chat answered
-a request and asked one of its own. The answer arrived while the chat was idle and did not
-start a turn; at its next turn the chat read it from `hub_inbox` after the reminder. Two
-chats in one OpenCode process each got only their own answer.
+
+**Through 0.1.4**, the plugin can only leave a turn-end reminder. Mail that arrives while
+the chat is idle waits until you ask it to call `hub_inbox`.
 
 ## An Antigravity CLI session: mail at its next step (v0.1.0-pre.25 and later)
 

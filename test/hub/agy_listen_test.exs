@@ -71,6 +71,65 @@ defmodule Hub.AgyListenTest do
 
   defp to_session(id), do: Hub.Repo.get!(Hub.Call, id).to_session
 
+  test "OpenCode wakes once for the asking chat's answer even at the cap; quiet lines and children never wake" do
+    config(max_wakes_per_hour: 1, wake_window_ms: 60_000)
+    name = "work-opencode"
+    a = "opencode:ses_A"
+    b = "opencode:ses_B"
+    boss = attach("manager")
+    chat = attach(name, harness: "opencode", session: a, session_from: "plugin", role: "listener")
+
+    child =
+      attach(name,
+        harness: "opencode",
+        session: "opencode:ses_child",
+        session_root: a,
+        session_from: "plugin"
+      )
+
+    assert {_, true} = call_tool(child, "listen", %{})
+    {_, false} = call_tool(boss, "say", %{"to" => name, "text" => "quiet", "quiet" => true})
+    tool(chat, "listen", %{})
+    nothing_yet(chat)
+    {_, false} = call_tool(boss, "ask", %{"to" => name, "request" => "first"})
+    assert %{"ready" => true} = recv(chat)
+    {inbox, false} = call_tool(child, "inbox", %{})
+    refute inbox =~ "first"
+    tool(chat, "listen", %{"confirm" => true})
+    assert %{"woke" => true} = recv(chat)
+
+    assert [%{to_session: ^a, status: "pending"}] =
+             Enum.filter(Hub.repo().all(Hub.Call), &(&1.status == "pending"))
+
+    sibling =
+      attach(name, harness: "opencode", session: b, session_from: "plugin", role: "listener")
+
+    tool(sibling, "listen", %{})
+    {_, false} = call_tool(boss, "ask", %{"to" => name, "session" => a, "request" => "second"})
+    tool(chat, "listen", %{"confirm" => true})
+    assert eventually(fn -> Hub.WakeCap.capped(name) != [] end)
+    nothing_yet(chat)
+    {_, false} = call_tool(chat, "ask", %{"to" => "manager", "request" => "ping"})
+    [%{id: id}] = Enum.filter(Hub.repo().all(Hub.Call), &(&1.from_session == a))
+    {_, false} = call_tool(boss, "answer", %{"call_id" => id, "text" => "pong"})
+    assert %{"ready" => true} = recv(chat)
+    tool(chat, "listen", %{"confirm" => true})
+    assert %{"woke" => true} = recv(chat)
+    nothing_yet(sibling)
+    assert {:answer, id} in Hub.Numbers.woke(a)
+    :ets.delete(Hub.Numbers, {:woke, a})
+    assert {:answer, id} in Hub.Numbers.woke(a)
+    tool(chat, "listen", %{"confirm" => true})
+    nothing_yet(chat)
+    end_window(name)
+    # A held wait has its own timer in the connection, separate from the push timer.
+    [{pid, {_, ref}}] = Hub.Presence.listens(a)
+    send(pid, {:wake_cap_free, ref})
+    assert %{"ready" => true} = recv(chat)
+    tool(chat, "listen", %{"confirm" => true})
+    assert %{"woke" => true} = recv(chat)
+  end
+
   defp send_call(body, dispatch \\ :inline) do
     {:ok, c} =
       Hub.call(%{from: %{name: "boss", kind: "session"}, to: "work-antigravity", body: body},

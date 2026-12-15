@@ -366,8 +366,7 @@ defmodule HubMcpRouted do
       true ->
         session = args["_hub_session"]
         root = args["_hub_root"]
-        keys = %{session: "opencode:" <> session, session_from: "plugin",
-                 session_agent: %{"pid" => state.agy.pid, "started" => state.agy.started, "thread" => session}}
+        keys = opencode_keys(state.agy, session)
         keys = if root == session, do: keys, else: Map.put(keys, :session_root, "opencode:" <> root)
         line = JSON.encode!(put_in(m, ["params", "arguments"], opencode_args(p["name"], args)))
         state |> poke() |> send_to(keys, line)
@@ -394,7 +393,121 @@ defmodule HubMcpRouted do
     end)
   end
 
-  # An opaque mark only: the plugin adds a fixed reminder, never the mail or a new turn.
+  defp opencode_keys(agent, id) do
+    %{session: "opencode:" <> id, session_from: "plugin",
+      session_agent: %{"pid" => agent.pid, "started" => agent.started, "thread" => id}}
+  end
+
+  # One helper per plugin, one socket per participating root. Keep paused chats attached:
+  # even after the MCP server sweeps an idle connection, a sibling is not the only chat.
+  # The plugin replays the set on reconnect. No mail or agent text crosses this pipe.
+  def opencode_listen(socket, explicit) do
+    parent = self()
+    spawn_link(fn -> stdin_loop(parent) end)
+    chain = HubProcs.chain()
+    with {:ok, agent} <- host("opencode", chain),
+         nil <- HubCli.socket_path_error(socket),
+         false <- System.get_env("HUB_LISTEN") == "off" do
+      plan = explicit |> HubName.plan(:mcp, chain: chain, harness: "opencode") |> HubName.settle(socket)
+      send(self(), :check)
+      oc_loop(%{socket: socket, folder: File.cwd!(), agent: agent, plan: plan, chats: %{}})
+    else
+      _ -> :ok
+    end
+  end
+
+  # No sockets and no repeated runtime starts while the folder is off. Exit when
+  # it is enabled again so the plugin restores the current chats and idle states.
+  defp oc_off(state) do
+    for {_, chat} <- state.chats, do: :gen_tcp.close(chat.sock)
+    IO.puts("off")
+    Process.send_after(self(), :enabled, 2_000)
+    oc_disabled(state.socket, state.folder)
+  end
+
+  defp oc_disabled(socket, folder) do
+    receive do
+      :eof -> :ok
+      :enabled ->
+        if ListenOff.why_off(socket, folder) do
+          Process.send_after(self(), :enabled, 2_000)
+          oc_disabled(socket, folder)
+        end
+      _ -> oc_disabled(socket, folder)
+    end
+  end
+
+  defp oc_loop(state) do
+    receive do
+      :eof -> :ok
+      :check ->
+        if ListenOff.why_off(state.socket, state.folder) do
+          oc_off(state)
+        else
+          Process.send_after(self(), :check, 2_000)
+          oc_loop(state)
+        end
+      {:stdin, line} ->
+        with nil <- ListenOff.why_off(state.socket, state.folder),
+             [cmd, id] when cmd in ~w(pause watch confirm drop) <- String.split(line),
+             true <- opencode_id?(id) do
+          oc_loop(oc_command(state, cmd, id))
+        else
+          _ -> oc_off(state)
+        end
+      {:tcp, sock, line} ->
+        if ListenOff.why_off(state.socket, state.folder) do
+          oc_off(state)
+        else
+          oc_reply(state, sock, JSON.decode!(line))
+        end
+      {:tcp_closed, _} -> :ok
+      {:tcp_error, _, _} -> :ok
+    end
+  end
+
+  defp oc_reply(state, sock, msg) do
+    case Enum.find(state.chats, fn {_id, chat} -> chat.sock == sock end) do
+      nil -> oc_loop(state)
+      {id, %{ref: ref}} ->
+        # A pause can cross a committed wake. The plugin defers it until idle.
+        # A stale hint, by contrast, has taken nothing and can be ignored.
+        cond do
+          msg["is_error"] -> :ok
+          msg["woke"] -> IO.puts("wake " <> id); oc_loop(oc_command(state, "pause", id))
+          msg["ready"] && msg["ref"] == ref -> IO.puts("ready " <> id); oc_loop(put_in(state.chats[id].ref, nil))
+          true -> oc_loop(state)
+        end
+    end
+  end
+
+  defp oc_command(state, "drop", id) do
+    {chat, chats} = Map.pop(state.chats, id)
+    if chat, do: :gen_tcp.close(chat.sock)
+    %{state | chats: chats}
+  end
+
+  defp oc_command(state, cmd, id) do
+    chat = Map.get_lazy(state.chats, id, fn ->
+      sock = HubCli.connect!(state.socket)
+      attach = %{harness: "opencode", role: "listener", quiet: true, number: opencode_keys(state.agent, id)}
+      case HubCli.attach_plan(sock, state.socket, state.plan, attach) do
+        {:ok, _, _} -> :inet.setopts(sock, active: true)
+        {:error, _} -> System.halt(1)
+      end
+      %{sock: sock, ref: nil}
+    end)
+
+    if chat.ref, do: HubCli.send_line(chat.sock, %{type: "unwait", ref: chat.ref})
+    ref = unless cmd == "pause" do
+      ref = Integer.to_string(System.unique_integer([:positive]))
+      :ok = HubCli.send_line(chat.sock, %{type: "tool", name: "listen", ref: ref, args: %{confirm: cmd == "confirm"}})
+      ref
+    end
+    put_in(state.chats[id], %{chat | ref: ref})
+  end
+
+  # Older plugins ask only for an opaque mark to leave a turn-end reminder.
   def opencode_mail(socket, id) do
     with true <- opencode_id?(id),
          nil <- HubCli.socket_path_error(socket),

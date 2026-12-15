@@ -608,6 +608,7 @@ defmodule Hub.AntigravityClientTest do
     assert [%{id: id, from_name: "work-a-opencode", from_session: "opencode:ses_A"}] =
              Hub.repo().all(Hub.Call)
 
+    assert Hub.Presence.listening("work-a-opencode") == "none"
     {_, false} = call_tool(demo, "answer", %{"call_id" => id, "text" => "pong"})
     inbox = %{"name" => "inbox", "arguments" => %{}}
     refute tool_text(rpc(port, 4, "tools/call", stamped.(inbox, "ses_B"))) =~ "pong"
@@ -624,6 +625,63 @@ defmodule Hub.AntigravityClientTest do
     assert tool_text(rpc(port, 5, "tools/call", stamped.(inbox, "ses_A"))) =~ "pong"
     assert reminder.("ses_A", nil) == ""
     Port.close(port)
+  end
+
+  test "OpenCode waits only for idle roots, with no name-only wake beside a busy sibling", ctx do
+    demo = attach("demo")
+    name = "work-a-opencode"
+    a = "opencode:ses_A"
+    b = "opencode:ses_B"
+
+    argv = [
+      Path.join(ctx.tmp_dir, "bin/opencode"),
+      Path.join(ctx.tmp_dir, "run.pl") | hub(["opencode-listen"])
+    ]
+
+    {_, off} = detached(ctx, argv, [{"HUB_LISTEN", "off"}])
+    assert collect(off) == {"", 0}
+    {_, port} = detached(ctx, argv, [{"HUB_LISTEN", nil}])
+    Port.command(port, "pause ses_A\nwatch ses_B\n")
+    assert await_attach(fn -> Hub.Presence.listening_in(name, b) == "waiting" end)
+    assert Hub.Presence.listening_in(name, a) == "none"
+    assert Hub.Presence.listening(name) == "none"
+    {_, false} = call_tool(demo, "ask", %{"to" => name, "request" => "unbound"})
+    {_, false} = call_tool(demo, "ask", %{"to" => name, "session" => a, "request" => "for A"})
+    Port.command(port, "watch ses_A\n")
+    assert_receive {^port, {:data, {:eol, "ready ses_A"}}}, child_wait_ms()
+    assert Hub.Numbers.woke(a) == []
+    Port.command(port, "confirm ses_A\n")
+    assert_receive {^port, {:data, {:eol, "wake ses_A"}}}, child_wait_ms()
+
+    assert [%{to_session: nil}, %{to_session: ^a}] =
+             Hub.repo().all(Hub.Call) |> Enum.sort_by(& &1.id)
+
+    Port.command(port, "watch ses_A\n")
+    assert eventually(fn -> Hub.Presence.listening_in(name, a) == "waiting" end)
+    assert Hub.Presence.listening(name) == "none"
+    refute_receive {^port, {:data, _}}, 100
+    Port.command(port, "drop ses_B\n")
+    assert eventually(fn -> Hub.Presence.listening(name) == "waiting" end)
+    Port.command(port, "watch ses_A\n")
+    assert_receive {^port, {:data, {:eol, "ready ses_A"}}}, child_wait_ms()
+    Port.command(port, "confirm ses_A\n")
+    assert_receive {^port, {:data, {:eol, "wake ses_A"}}}, child_wait_ms()
+    assert Enum.all?(Hub.repo().all(Hub.Call), &(&1.to_session == a and &1.status == "pending"))
+
+    Port.command(port, "watch ses_A\n")
+    assert eventually(fn -> Hub.Presence.listening(name) == "waiting" end)
+    {_, disable} = detached(ctx, hub(["listen", "off"]), [])
+    assert {_, 0} = collect(disable)
+
+    try do
+      assert_receive {^port, {:data, {:eol, "off"}}}, child_wait_ms()
+      assert eventually(fn -> Hub.Presence.listening(name) == "none" end)
+    after
+      {_, enable} = detached(ctx, hub(["listen", "on"]), [])
+      assert {_, 0} = collect(enable)
+    end
+
+    assert {"", 0} = collect(port)
   end
 
   test "OpenCode's filled-in optional arguments open one plain call and keep real follow-ups",

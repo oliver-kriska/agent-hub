@@ -237,6 +237,7 @@ defmodule HubCli do
       match?(["codex-hook" | _], args) -> CodexHook.run(socket)
       match?(["antigravity-hook" | _], args) -> AntigravityHook.run(socket, opts[:listen] == true)
       match?(["opencode-hook", _], args) -> HubMcpRouted.opencode_mail(socket, List.last(args))
+      args == ["opencode-listen"] -> preload(); HubMcpRouted.opencode_listen(socket, explicit)
       opts[:help] -> usage(0, List.first(args))
       # `hub version` is `--version`: a person types either
       opts[:version] || args == ["version"] ->

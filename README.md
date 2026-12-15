@@ -70,7 +70,7 @@ Choose the clients you use. Run the corresponding commands, then follow any inst
 | **Claude Code** | `hub setup --hooks` | Hooks wake idle sessions; 2.1.139+ delivers mid-turn too. |
 | **Codex** | `hub setup --codex` | Run `codex --no-daemon` and trust hooks in `/hooks` for live push. Plain `codex` shows waiting mail at your next message. |
 | **Amp** | `hub setup` | Links the live inbox plugin; run the `amp mcp add` line it prints. |
-| [OpenCode](docs/hub-quickstart.md#opencode-one-inbox-per-conversation) | `hub setup --opencode` | Restart OpenCode and use `hub_inbox`. At turn end, the plugin can leave a reminder for that chat's next turn. It never starts a turn. |
+| [OpenCode](docs/hub-quickstart.md#opencode-one-inbox-per-conversation) | `hub setup --opencode` | Restart OpenCode and call `hub_whoami` in each chat. In the development build, replies wake the chat that asked. In 0.1.4, check `hub_inbox` yourself. |
 | **Antigravity (`agy`)** | `hub setup --antigravity` | Hook signals mail at next model call or turn end; `--listen` waits for mail. |
 | **Shell** | *(no setup needed)* | Run `hub inbox` to check or `hub next` to wait. |
 
@@ -177,7 +177,7 @@ see whether a request arrived. Run `hub --help` or `hub COMMAND --help` for all 
 - **Claude Code:** hooks require 2.1.69+; mid-turn delivery requires 2.1.139+.
 - **Codex:** checked with `codex-cli` 0.171.0 (launch check up to 0.175.0, MCP with 0.169.0).
 - **Amp:** tested against the plugin API and in interactive threads.
-- **OpenCode:** checked live with 1.17.2 on agent-hub 0.1.2 (2026-12-15): a chat answered a request, asked one of its own, and found the answer after the turn-end reminder. Two chats in one process each got only their own answer. Restart OpenCode if upgrading from 0.1.1. From 0.1.2 or 0.1.3, you can leave it running.
+- **OpenCode:** checked live with 1.17.2 on agent-hub 0.1.2 (2026-12-15). Two chats in one process each got only their own answer. Automatic wake-up has separate tests with a stand-in, no live check yet.
 - **Antigravity CLI:** tested with `agy` 1.5.25–1.5.27 (CLI only; desktop app and IDE are not supported).
 
 </details>

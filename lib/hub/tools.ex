@@ -1061,11 +1061,20 @@ defmodule Hub.Tools do
   # then one result that says to read `inbox`; never an empty return on a timer (every return
   # is a model step). The connection holds it (`Hub.Conn`): it checks at once, at each offer
   # to the name, when the wake cap frees, and every `@listen_poll_ms` for what no offer brings.
-  def handle("listen", _args, ep) do
+  def handle("listen", args, ep) do
+    poll = Keyword.get(Hub.config(), :listen_poll_ms, @listen_poll_ms)
+
     case Hub.Numbers.of(ep) do
       "antigravity:" <> _ = number ->
-        poll = Keyword.get(Hub.config(), :listen_poll_ms, @listen_poll_ms)
         {:wait, %{type: :listen, number: number, poll: poll}, poll, []}
+
+      "opencode:" <> _ = number when not ep.mcp ->
+        if Hub.Numbers.child?(number) do
+          {:reply, "OpenCode subagents cannot listen", true}
+        else
+          wait = %{type: :listen, number: number, poll: poll, confirm: args["confirm"] == true}
+          {:wait, wait, poll, []}
+        end
 
       _ ->
         {:reply,
