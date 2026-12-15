@@ -9,7 +9,7 @@ You don't have to copy messages between terminals.
 Sessions call each other by name. Each keeps its own conversation. You can wait for a
 reply or keep working and check back later.
 
-**Apple Silicon · macOS 15 or later · Pre-release**
+**Apple Silicon · macOS 15 or later · v0.1.0**
 &nbsp; [Install](#install-on-a-mac) · [Try it without an agent](#a-first-call-from-a-shell) · [Connect your agents](#connecting-your-agents)
 
 | Client | How a request reaches it after setup |
@@ -180,8 +180,9 @@ This repository's history starts at the extraction, so the first commit contains
 
 ## State of the project
 
-The only binary target is Apple Silicon on macOS 15 or later. Releases are pre-releases
-of 0.1.0 (`0.1.0-pre.N`). Names, commands and the data layout may still change.
+The only binary target is Apple Silicon on macOS 15 or later. v0.1.0 is the first stable
+release, after 40 pre-releases. It is still a 0.x version: names, commands and the data
+layout may change before 1.0, and the release notes will say when they do.
 
 <details>
 <summary>Client versions covered by the quick start and pilot</summary>
