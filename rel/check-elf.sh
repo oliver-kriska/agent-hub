@@ -3,7 +3,13 @@
 # and a current libstdc++6 exports GLIBCXX_3.4.30. The pinned build needs 2.34.
 set -eu
 export LC_ALL=C
-cd "${1:?usage: rel/check-elf.sh RELEASE_DIR}"
+cd "${1:?usage: rel/check-elf.sh RELEASE_DIR ARCH}"
+arch=$2
+case $arch in
+  arm64) machine=AArch64; interpreter=/lib/ld-linux-aarch64.so.1 ;;
+  x86_64) machine='Advanced Micro Devices X86-64'; interpreter=/lib64/ld-linux-x86-64.so.2 ;;
+  *) echo "check-elf: unknown architecture $arch" >&2; exit 1 ;;
+esac
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 fail() { echo "check-elf: $f: $1" >&2; exit 1; }
@@ -11,15 +17,19 @@ find . -type f -exec file -N {} + > "$tmp/types"
 sed -nE 's#^\./(.*): +ELF .*#\1#p' "$tmp/types" > "$tmp/files"
 [ -s "$tmp/files" ] || { echo 'check-elf: no ELF files' >&2; exit 1; }
 while IFS= read -r f; do
-  readelf -WhldV "$f" > "$tmp/header"
-  grep -Eq 'Machine: +AArch64$' "$tmp/header" && grep -Eq 'Class: +ELF64$' "$tmp/header" || fail 'not arm64'
-  if grep 'Requesting program interpreter:' "$tmp/header" | grep -qvF ' /lib/ld-linux-aarch64.so.1]'; then
+  readelf -WhldVn "$f" > "$tmp/header"
+  grep -Eq "Machine: +$machine\$" "$tmp/header" && grep -Eq 'Class: +ELF64$' "$tmp/header" || fail "not $arch"
+  if grep -Eq 'ISA needed: .*x86-64-v[234]' "$tmp/header"; then fail 'requires more than baseline x86-64'; fi
+  if [ "$arch" = x86_64 ] && [ "${f##*/}" = beam.smp ]; then
+    grep -Fq 'x86 ISA needed: x86-64-baseline' "$tmp/header" || fail 'missing baseline ISA note'
+  fi
+  if grep 'Requesting program interpreter:' "$tmp/header" | grep -qvF " $interpreter]"; then
     fail 'unexpected ELF interpreter'
   fi
   sed -nE 's/.*\(NEEDED\).*\[(.*)\]/\1/p' "$tmp/header" > "$tmp/needed"
   while IFS= read -r lib; do
     case $lib in
-      ld-linux-aarch64.so.1|libc.so.6|libm.so.6|libtinfo.so.6|libstdc++.so.6|libgcc_s.so.1) ;;
+      "${interpreter##*/}"|libc.so.6|libm.so.6|libtinfo.so.6|libstdc++.so.6|libgcc_s.so.1) ;;
       libhubcrypto.so.3) [ -f "${f%/*}/$lib" ] || fail "missing $lib" ;;
       *) fail "links $lib" ;;
     esac
@@ -41,4 +51,4 @@ while IFS= read -r f; do
     [ "$(printf '%s\n' "$version" "$max" | sort -V | tail -1)" = "$max" ] || fail "needs $version (maximum $max)"
   done < "$tmp/versions"
 done < "$tmp/files"
-echo "check-elf: $(wc -l < "$tmp/files") arm64 objects, glibc <= 2.34, checked dependencies and search paths"
+echo "check-elf: $(wc -l < "$tmp/files") $arch objects, glibc <= 2.34, libstdc++ <= 3.4.30, checked dependencies and search paths"

@@ -1,0 +1,2 @@
+erts-17.0.5	linux-x86_64/zlib.txt	OTP:erts/emulator/zlib/zlib.h	zlib 1.3.2 in beam.smp. Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler.
+lib/crypto-5.9.2	linux-x86_64/libssl3-copyright Apache-2.0.txt CC0-1.0.txt	https://sources.debian.org/src/openssl/3.0.20-1~deb12u2/	OpenSSL 3.0.20, The OpenSSL Project Authors and contributors. libcrypto.so.3 renamed and relinked as libhubcrypto.so.3. See README.md.

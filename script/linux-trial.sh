@@ -4,10 +4,14 @@ set -eu
 target=$1
 new=$2
 old=$3
+arch=$4
 
 fail() { echo "linux-trial: FAIL $1" >&2; exit 1; }
 [ "$PWD" = /home/tester ] && [ "$HOME" = "$PWD" ] && [ "$(id -u)" != 0 ] || fail 'expected the trial user'
-[ "$(uname -m)" = aarch64 ] || fail 'not arm64'
+case $arch:$(uname -m) in
+  arm64:aarch64|x86_64:x86_64) ;;
+  *) fail "expected $arch, got $(uname -m)" ;;
+esac
 grep -Eq '^Seccomp:[[:space:]]+2$' /proc/self/status || fail 'no seccomp filter'
 for cmd in erl elixir mix cc gcc g++ clang make; do
   if command -v "$cmd" >/dev/null; then fail "unexpected system $cmd"; fi
@@ -42,7 +46,7 @@ install_from_guide() {
 
 unpack() {
   top=agent-hub-$1
-  file=$top-linux-arm64.tar.gz
+  file=$top-linux-$arch.tar.gz
   tar -tzf "$file" >entries
   awk -v top="$top/" 'index($0, top) != 1 {exit 1}' entries || fail "entry outside $top in $file"
   if [ "$target" = runtime ]; then

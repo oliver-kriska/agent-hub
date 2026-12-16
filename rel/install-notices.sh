@@ -14,7 +14,12 @@ trap 'rm -rf "$tmp"' EXIT
 inventory=$src
 components=$src/components.tsv
 if [ "$(uname -s)" = Linux ]; then
-  inventory=$src/linux-arm64
+  case $(uname -m) in
+    aarch64) linux='linux-arm64' ;;
+    x86_64) linux='linux-x86_64' ;;
+    *) fail 'unsupported Linux architecture' ;;
+  esac
+  inventory=$src/$linux
   # Only the Mac runtime embeds OpenSSL 3.5. The Linux runtime bundles a
   # separate libcrypto and links zlib into ERTS. Share the rest of the index.
   awk -F '\t' '$2 !~ /^openssl\//' "$components" > "$tmp/components.tsv"
@@ -43,7 +48,7 @@ diff -u "$inventory/native.sha256" "$tmp/native.sha256" || fail 'native code or 
 awk -F '\t' '!/^#/ && NF {print $2}' "$components" | tr ' ' '\n' | sort -u > "$tmp/texts"
 if [ "$inventory" != "$src" ]; then
   # Both have shared OTP rows too, so comparing directories alone misses a lost notice.
-  for text in linux-arm64/libssl3-copyright linux-arm64/zlib.txt; do
+  for text in "$linux/libssl3-copyright" "$linux/zlib.txt"; do
     grep -Fxq "$text" "$tmp/texts" || fail "missing Linux notice entry: $text"
   done
   if grep -q '^openssl/' "$tmp/texts"; then fail 'unexpected macOS OpenSSL notice'; fi

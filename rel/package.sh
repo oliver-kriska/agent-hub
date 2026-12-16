@@ -37,9 +37,13 @@ case $(uname -s) in
     stamp=$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y%m%d%H%M.%S "$commit")
     ;;
   Linux)
-    [ "$#" = 3 ] && [ "$(uname -m)" = aarch64 ] || { echo 'use script/release-linux.sh' >&2; exit 1; }
+    [ "$#" = 3 ] || { echo 'use script/release-linux.sh' >&2; exit 1; }
     platform=linux
-    arch=arm64
+    case $(uname -m) in
+      aarch64) arch=arm64 ;;
+      x86_64) arch=x86_64 ;;
+      *) echo 'unsupported Linux architecture' >&2; exit 1 ;;
+    esac
     version=$1 commit=$2 stamp=$3
     ;;
   *) exit 1 ;;
@@ -96,7 +100,7 @@ case $platform in
     # silently resolve to the system's libcrypto.so.3.
     set -- "$rel"/lib/crypto-*/priv/lib
     crypto=$1
-    cmp /opt/libssl3-copyright rel/notices/linux-arm64/libssl3-copyright
+    cmp /opt/libssl3-copyright "rel/notices/linux-$arch/libssl3-copyright"
     cp /opt/libcrypto.so.3 "$crypto/libhubcrypto.so.3"
     patchelf --set-soname libhubcrypto.so.3 "$crypto/libhubcrypto.so.3"
     for so in crypto.so otp_test_engine.so; do
@@ -113,7 +117,7 @@ case $platform in
     sed -i '/^  Application.load(:hub)$/i\  System.delete_env("OPENSSL_MODULES")' "$rel/bin/hub"
     grep -Fq 'System.delete_env("OPENSSL_MODULES")' "$rel/bin/hub"
     cp LICENSE rel/linux/README.md "$rel/"
-    rel/check-elf.sh "$rel"
+    rel/check-elf.sh "$rel" "$arch"
     ;;
 esac
 # Use the assembled release, not all of mix.lock (which includes build/test dependencies).
@@ -155,6 +159,13 @@ cmp -s "$out/$name.tar.gz" "$out/$name.again.tar.gz" || {
 rm -f "$out/$name.again.tar.gz" "$out/$name.list"
 # the headers: every entry under agent-hub-$version/, owner 0 with no names
 rel/check-paths.sh archive "$out/$name.tar.gz" "agent-hub-$version"
+if [ "$platform" = linux ]; then
+  # The VM itself names this option in its error messages. Never set it in a release.
+  if grep -rF 'JMsingle' "$rel/bin" "$rel/releases" >/dev/null ||
+     gzip -dc "$out/$name.tar.gz" | LC_ALL=C grep -aF '+JMsingle true' >/dev/null; then
+    echo 'package.sh: emulation flag in the archive' >&2; exit 1
+  fi
+fi
 
 (cd "$out" && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
 cat "$rel/BUILD"

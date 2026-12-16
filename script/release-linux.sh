@@ -1,6 +1,7 @@
 #!/bin/sh
 # Build the committed source twice off-network, then try those bytes as a user.
 # HEAD is for local rehearsals. A release tag must already be on origin/main.
+# LINUX_ARCH=arm64 (default) or x86_64.
 set -eu
 refuse() { echo "release-linux: $1" >&2; exit 2; }
 from=
@@ -28,7 +29,8 @@ esac
 version=${tag#v}
 case $version in ''|*[!0-9A-Za-z.+-]*) refuse "invalid version: $version" ;; esac
 stamp=$(TZ=UTC0 git show -s --format=%cd --date=format-local:%Y%m%d%H%M.%S "$commit")
-name=agent-hub-$version-linux-arm64.tar.gz
+. script/linux-platform.sh
+name=agent-hub-$version-linux-$arch.tar.gz
 tmp=$(mktemp -d)
 cleanup() {
   if [ -s "$tmp/cid" ]; then docker rm -f "$(cat "$tmp/cid")" >/dev/null 2>&1 || :; fi
@@ -40,15 +42,16 @@ trap 'exit 130' INT TERM HUP
 echo "Building $name from $commit (committed files only)"
 git -c tar.umask=0022 archive "$commit" >"$tmp/src.tar"
 tar -xf "$tmp/src.tar" -C "$tmp" mix.exs mix.lock script/linux-release.Dockerfile \
-  script/release-linux-trial.sh script/linux-trial.Dockerfile script/linux-trial.sh
+  script/release-linux-trial.sh script/linux-trial.Dockerfile script/linux-trial.sh script/linux-platform.sh
 mkdir "$tmp/context"
 mv "$tmp/mix.exs" "$tmp/mix.lock" "$tmp/context/"
-docker build --platform linux/arm64 --iidfile "$tmp/image" -f "$tmp/script/linux-release.Dockerfile" "$tmp/context"
+docker build --platform "$platform" --build-arg ERL_FLAGS="$vm_flags" \
+  --iidfile "$tmp/image" -f "$tmp/script/linux-release.Dockerfile" "$tmp/context"
 echo "Prepared builder: $(cat "$tmp/image")"
 
 for pass in first second; do
   mkdir "$tmp/$pass"
-  docker create --platform linux/arm64 --network none --init -i --cidfile "$tmp/cid" \
+  docker create --platform "$platform" --env ERL_FLAGS="$vm_flags" --network none --init -i --cidfile "$tmp/cid" \
     "$(cat "$tmp/image")" sh -ec 'tar -xf -; exec sh rel/package.sh "$@"' sh \
     "$version" "$commit" "$stamp" >/dev/null
   cid=$(cat "$tmp/cid")

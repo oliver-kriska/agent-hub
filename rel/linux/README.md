@@ -1,9 +1,10 @@
-# agent-hub on Linux arm64 (experimental)
+# agent-hub on Linux (experimental)
 
 One hub connects coding agents on your machine by name. It keeps calls and answers in
 SQLite and listens on a private Unix socket. We tested installation and upgrades in
-Debian 12 and Ubuntu 22.04 and 24.04 arm64 containers. We checked the systemd unit
-offline and used stand-ins for clients. These tests don't cover login or logout.
+Debian 12 and Ubuntu 22.04 and 24.04 arm64 containers. We built and tried x86_64
+under emulation only. We checked the systemd unit offline and used stand-ins for
+clients. These tests don't cover login or logout.
 
 ## Install as your own user
 
@@ -14,17 +15,25 @@ and `libtinfo6`. If the loader names `libtinfo.so.6`, install `libtinfo6`; for
 5.3 or later with pidfd support. Session detection uses `ps` from `procps`.
 
 Run this in an empty download folder. Use a fresh version directory each time.
+Set `V` to a release that lists the archive for your machine: `linux-arm64` for
+`aarch64` or `linux-x86_64` for `x86_64`. The commands select it with `uname -m`.
 If you already have the archive and its `.sha256`, skip both `curl` lines.
 
 ```sh
 V=0.1.5
 base="$HOME/.local/agent-hub"
-curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz" &&
-  curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz.sha256" &&
-  sha256sum -c "agent-hub-$V-linux-arm64.tar.gz.sha256" &&
+case $(uname -m) in
+  aarch64) arch=arm64 ;;
+  x86_64) arch=x86_64 ;;
+  *) echo 'Unsupported Linux architecture' >&2; false ;;
+esac &&
+  file="agent-hub-$V-linux-$arch.tar.gz" &&
+  curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/$file" &&
+  curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/$file.sha256" &&
+  sha256sum -c "$file.sha256" &&
   mkdir -p "$base" "$HOME/.local/share" &&
   chmod go-w "$HOME/.local" "$HOME/.local/share" "$base" &&
-  tar -xzf "agent-hub-$V-linux-arm64.tar.gz" -C "$base" &&
+  tar -xzf "$file" -C "$base" &&
   ln -sfnT "agent-hub-$V" "$base/current"
 ```
 

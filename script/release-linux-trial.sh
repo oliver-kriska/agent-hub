@@ -16,6 +16,8 @@ fi
 case $1 in ''|-*) usage ;; esac
 
 here=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=script/linux-platform.sh
+. "$here/linux-platform.sh"
 tmp=$(mktemp -d)
 cleanup() {
   if [ -s "$tmp/cid" ]; then docker rm -f "$(cat "$tmp/cid")" >/dev/null 2>&1 || :; fi
@@ -31,9 +33,9 @@ trap 'exit 129' HUP
 stage() {
   name=${1##*/}
   version=${name#agent-hub-}
-  version=${version%-linux-arm64.tar.gz}
+  version=${version%-linux-"$arch".tar.gz}
   case $version in ''|*[!0-9A-Za-z.+-]*) refuse "bad version in $name" ;; esac
-  [ "$name" = "agent-hub-$version-linux-arm64.tar.gz" ] || refuse "not a Linux arm64 archive: $name"
+  [ "$name" = "agent-hub-$version-linux-$arch.tar.gz" ] || refuse "not a Linux $arch archive: $name"
   [ -f "$1" ] && [ -f "$1.sha256" ] || refuse "need $1 and $1.sha256"
   [ ! -e "$tmp/$name" ] || refuse 'the older version must differ from the new one'
   cp -- "$1" "$tmp/$name"
@@ -57,19 +59,26 @@ cp "$here/linux-trial.sh" "$tmp/"
 
 targets='runtime no-perl no-ps no-tinfo no-cxx unit'
 if [ -n "$old" ]; then targets="$targets upgrade"; fi
+failed=
 for distro in debian12 ubuntu2204 ubuntu2404; do
   for target in $targets; do
-    echo "==== $distro linux/arm64: $target"
-    image=$(docker build -q --platform linux/arm64 --build-arg DISTRO="$distro" \
+    echo "==== $distro $platform: $target"
+    image=$(docker build -q --platform "$platform" --build-arg DISTRO="$distro" \
       --target "$target" - <"$here/linux-trial.Dockerfile")
-    docker create --platform linux/arm64 --init --network none --cidfile "$tmp/cid" -i \
-      "$image" env -i HOME=/home/tester PATH=/usr/bin:/bin LANG=C.UTF-8 \
+    docker create --platform "$platform" --init --network none --cidfile "$tmp/cid" -i \
+      "$image" env -i HOME=/home/tester PATH=/usr/bin:/bin LANG=C.UTF-8 ERL_FLAGS="$vm_flags" \
       timeout -k 10 420 sh -ec 'tar -xf -; exec sh linux-trial.sh "$@"' sh \
-      "$target" "$new" "$old" >/dev/null
+      "$target" "$new" "$old" "$arch" >/dev/null
     cid=$(cat "$tmp/cid")
-    docker start -ai "$cid" <"$tmp/trial.tar"
+    if ! docker start -ai "$cid" <"$tmp/trial.tar"; then
+      failed="$failed $distro/$target"
+    fi
     docker rm "$cid" >/dev/null
     rm "$tmp/cid"
   done
 done
-echo "==== Linux arm64 release trial passed: $new"
+if [ -n "$failed" ]; then
+  echo "==== Linux $arch release trial failed:$failed" >&2
+  exit 1
+fi
+echo "==== Linux $arch release trial passed: $new"

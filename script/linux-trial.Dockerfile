@@ -1,4 +1,4 @@
-# Select one of the pinned arm64-capable indexes below, never a build image.
+# Select one of the pinned multi-platform indexes below, never a build image.
 ARG DISTRO=debian12
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS debian12
 FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb AS ubuntu2204
@@ -25,12 +25,12 @@ USER tester
 
 FROM runtime AS no-tinfo
 USER root
-RUN rm /usr/lib/aarch64-linux-gnu/libtinfo.so.6
+RUN rm /usr/lib/$(uname -m)-linux-gnu/libtinfo.so.6
 USER tester
 
 FROM runtime AS no-cxx
 USER root
-RUN rm /usr/lib/aarch64-linux-gnu/libstdc++.so.6
+RUN rm /usr/lib/$(uname -m)-linux-gnu/libstdc++.so.6
 USER tester
 
 # Check the unit offline. Only the user-manager calls go to a recording stand-in.

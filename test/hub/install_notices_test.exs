@@ -9,6 +9,9 @@ defmodule Hub.InstallNoticesTest do
   @moduletag :tmp_dir
   @script Path.expand("../../rel/install-notices.sh", __DIR__)
   @linux :os.type() == {:unix, :linux}
+  @target if match?(~c"x86_64" ++ _, :erlang.system_info(:system_architecture)),
+            do: "linux-x86_64",
+            else: "linux-arm64"
 
   setup %{tmp_dir: tmp} do
     checkout = Path.join(tmp, "checkout")
@@ -31,11 +34,11 @@ defmodule Hub.InstallNoticesTest do
           [:append]
         )
 
-        linux = Path.join(notices, "linux-arm64")
+        linux = Path.join(notices, @target)
 
         write!(Path.join(linux, "runtime.tsv"), """
-        erts-1.0\tlinux-arm64/zlib.txt\tOTP\tzlib
-        lib/crypto-1.0\tlinux-arm64/libssl3-copyright\tDebian\tlibcrypto
+        erts-1.0\t#{@target}/zlib.txt\tOTP\tzlib
+        lib/crypto-1.0\t#{@target}/libssl3-copyright\tDebian\tlibcrypto
         """)
 
         write!(Path.join(linux, "zlib.txt"), "zlib\n")
@@ -116,8 +119,8 @@ defmodule Hub.InstallNoticesTest do
     if @linux do
       refute index =~ "openssl/"
       assert index =~ File.read!(Path.join(ctx.inventory, "runtime.tsv"))
-      assert File.read!(Path.join(dest, "linux-arm64/libssl3-copyright")) == "libcrypto\n"
-      assert File.read!(Path.join(dest, "linux-arm64/zlib.txt")) == "zlib\n"
+      assert File.read!(Path.join(dest, "#{@target}/libssl3-copyright")) == "libcrypto\n"
+      assert File.read!(Path.join(dest, "#{@target}/zlib.txt")) == "zlib\n"
     else
       assert index == File.read!(Path.join(ctx.notices, "components.tsv"))
     end
@@ -131,7 +134,7 @@ defmodule Hub.InstallNoticesTest do
     test "a missing embedded zlib row fails even though ERTS still has its own row", ctx do
       file = Path.join(ctx.inventory, "runtime.tsv")
       File.write!(file, File.stream!(file) |> Enum.reject(&String.contains?(&1, "zlib")))
-      assert refused(ctx, "missing Linux notice entry: linux-arm64/zlib.txt") == ""
+      assert refused(ctx, "missing Linux notice entry: #{@target}/zlib.txt") == ""
     end
   end
 
