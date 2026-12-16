@@ -12,7 +12,7 @@ and you don't have to copy anything between terminals.
 **Apple Silicon · macOS 15 or later · v0.1.5**
 &nbsp; [Install](#install-on-a-mac) · [Start](#start-the-hub) · [Try it in a shell](#try-it-in-a-shell) · [Connect agents](#connect-your-agents) · [Commands](#commands-at-a-glance)
 
-[Linux arm64](docs/hub-quickstart.md#linux-arm64-archive) is **experimental**. The install and upgrade tests run in Debian 12 and Ubuntu 22.04/24.04 containers with stand-ins for agent clients.
+[Linux archives](docs/hub-quickstart.md#linux-archive) are **experimental**. We tested arm64 in Debian 12 and Ubuntu 22.04/24.04 containers. We built and tried x86_64 under emulation only.
 
 You can also call a session in another folder. For example, the agent building your
 frontend can ask the one changing the API what `DELETE /posts/:id` returns. Wait for

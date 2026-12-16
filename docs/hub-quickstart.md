@@ -9,7 +9,7 @@ sessions reach it through one Unix socket that only your OS user can open.
 The shell blocks on this page have no `#` comments on purpose: macOS's zsh does not treat `#`
 as a comment when you paste into it, so a pasted comment becomes arguments to the command.
 
-On Linux, start with [the Linux arm64 archive](#linux-arm64-archive).
+On Linux, start with [the Linux archive](#linux-archive).
 
 ## Claude Code and Codex: the first steps
 
@@ -128,24 +128,33 @@ through the hub, by its folder name (`myproject-codex`; `hub agents` lists it). 
 `~/.local/agent-hub/current/bin/hub agents` lists who is on the hub, and whether each one
 listens. The hub's `whoami` tool says it for the session that calls it. The rest of this page explains each step in detail.
 
-## Linux arm64 archive
+## Linux archive
 
 **Experimental.** We tested installation and upgrades in Debian 12, Ubuntu 22.04 and
-Ubuntu 24.04 arm64 containers. We checked the systemd user unit offline and client
-setup with stand-ins. These tests don't cover login, logout or real agent clients.
+Ubuntu 24.04 arm64 containers. We built and tried x86_64 under emulation only.
+We checked the systemd user unit offline and client setup with stand-ins. These
+tests don't cover login, logout or real agent clients.
 
-Check the [package requirements](../rel/linux/README.md#install-as-your-own-user),
-then run this as yourself in an empty download folder:
+Check the [package requirements](../rel/linux/README.md#install-as-your-own-user).
+Set `V` to a [release](https://github.com/oliver-kriska/agent-hub/releases) that lists
+`linux-arm64` for `aarch64` or `linux-x86_64` for `x86_64`. Run this as yourself in
+an empty download folder:
 
 ```sh
 V=0.1.5
 base="$HOME/.local/agent-hub"
-curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz" &&
-  curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz.sha256" &&
-  sha256sum -c "agent-hub-$V-linux-arm64.tar.gz.sha256" &&
+case $(uname -m) in
+  aarch64) arch=arm64 ;;
+  x86_64) arch=x86_64 ;;
+  *) echo 'Unsupported Linux architecture' >&2; false ;;
+esac &&
+  file="agent-hub-$V-linux-$arch.tar.gz" &&
+  curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/$file" &&
+  curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/$file.sha256" &&
+  sha256sum -c "$file.sha256" &&
   mkdir -p "$base" "$HOME/.local/share" &&
   chmod go-w "$HOME/.local" "$HOME/.local/share" "$base" &&
-  tar -xzf "agent-hub-$V-linux-arm64.tar.gz" -C "$base" &&
+  tar -xzf "$file" -C "$base" &&
   ln -sfnT "agent-hub-$V" "$base/current"
 ```
 
@@ -2766,7 +2775,7 @@ client's build, such as `agent-hub 0.2.0 (commit 1a2b3c4…)` for a release or
 
 ## Upgrading
 
-On Linux, repeat the [Linux archive install](#linux-arm64-archive) with the new version.
+On Linux, repeat the [Linux archive install](#linux-archive) with the new version.
 For the Mac archive, run this from `~/.local/agent-hub` with `V` set to the new version. Download and verify the
 archive before touching `current` or stopping the running hub:
 
