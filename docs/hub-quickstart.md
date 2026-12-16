@@ -26,7 +26,7 @@ a version from the [releases page](https://github.com/oliver-kriska/agent-hub/re
 Set `V` on the first line to that version without the leading `v`. For example:
 
 ```sh
-V=0.1.5 &&
+V=0.1.6 &&
   [ -n "$V" ] &&
   mkdir -p ~/.local/agent-hub && cd ~/.local/agent-hub &&
   curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz" &&
@@ -136,12 +136,12 @@ We checked the systemd user unit offline and client setup with stand-ins. These
 tests don't cover login, logout or real agent clients.
 
 Check the [package requirements](../rel/linux/README.md#install-as-your-own-user).
-Set `V` to a [release](https://github.com/oliver-kriska/agent-hub/releases) that lists
-`linux-arm64` for `aarch64` or `linux-x86_64` for `x86_64`. Run this as yourself in
-an empty download folder:
+Starting with 0.1.6, each [release](https://github.com/oliver-kriska/agent-hub/releases)
+includes Linux arm64 and x86_64 archives. On Linux, 0.1.4 and 0.1.5 support arm64 only.
+Run this as yourself in an empty download folder. `uname -m` selects the archive:
 
 ```sh
-V=0.1.5
+V=0.1.6
 base="$HOME/.local/agent-hub"
 case $(uname -m) in
   aarch64) arch=arm64 ;;
@@ -1461,7 +1461,7 @@ After Amp restarts, one can come twice. Inspect `hub --as NAME inbox` and known 
 
 ## OpenCode: one inbox per conversation
 
-**Upgrading to 0.1.5?** Restart OpenCode once to load the new plugin and MCP server.
+**Upgrading from 0.1.4 or earlier?** Restart OpenCode once to load the new plugin and MCP server.
 You don't need to repeat `hub setup`. Ask each chat you want to wake to call a hub
 tool once, for example `hub_whoami`.
 
@@ -1480,7 +1480,7 @@ ID. If the stamp is missing, the server refuses the call. To reach a particular 
 use `hub ask api-opencode --session NUMBER "Review migration 014"` with the full
 `opencode:ses_…` number from `hub agents --json`.
 
-In 0.1.5, each top-level chat starts listening after it uses a hub tool and goes idle.
+Since 0.1.5, each top-level chat starts listening after it uses a hub tool and goes idle.
 Repeat that tool call after each OpenCode restart. We tested automatic wake-up with
 a real hub and an OpenCode stand-in. We haven't tried it in a live chat yet.
 

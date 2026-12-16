@@ -277,6 +277,10 @@ whatever folder the session works in.
 
 ## A release
 
+Starting with 0.1.6, build **three archives from one annotated tag**: macOS arm64,
+Linux arm64 and Linux x86_64. Run the builds one at a time in the same checkout.
+After all three pass their trials, publish six files: each `.tar.gz` and its `.sha256`.
+
 `script/release-build.sh TAG` builds and tries the macOS archive. It never publishes,
 pushes, tags or installs anything. (`script/release-build.sh`)
 
@@ -293,8 +297,10 @@ pushes, tags or installs anything. (`script/release-build.sh`)
    `env -i` with a throwaway home and data folder, and refused if its socket would be
    anywhere else. `--from OLDER_ARCHIVE` adds the upgrade from that release.
 
-At the end it prints the steps left for a person: pushing the tag, publishing the release,
-committing the formula, and trying the plain download and `brew install` without a login.
+The Mac script prints the `gh release create` command for all six files. It expects the
+Mac files in its output folder and the [Linux builds](#linux-archive) in `_build/package/`.
+Build those before pushing the tag and publishing. Then commit the formula and try the
+plain download and `brew install` without a login.
 
 ### Linux archive
 

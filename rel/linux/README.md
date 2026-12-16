@@ -15,12 +15,13 @@ and `libtinfo6`. If the loader names `libtinfo.so.6`, install `libtinfo6`; for
 5.3 or later with pidfd support. Session detection uses `ps` from `procps`.
 
 Run this in an empty download folder. Use a fresh version directory each time.
-Set `V` to a release that lists the archive for your machine: `linux-arm64` for
-`aarch64` or `linux-x86_64` for `x86_64`. The commands select it with `uname -m`.
+Starting with 0.1.6, each release includes Linux arm64 and x86_64 archives.
+The Linux downloads for 0.1.4 and 0.1.5 are arm64 only. The commands select the
+archive with `uname -m`.
 If you already have the archive and its `.sha256`, skip both `curl` lines.
 
 ```sh
-V=0.1.5
+V=0.1.6
 base="$HOME/.local/agent-hub"
 case $(uname -m) in
   aarch64) arch=arm64 ;;

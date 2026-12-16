@@ -9,10 +9,10 @@ and you don't have to copy anything between terminals.
 
 ![Antique telephone switchboard connecting Claude Code (api-claude) and Codex (api-codex) through agent-hub. Claude Code asks to audit migration 014; Codex replies that it locks the orders table.](docs/img/agent-hub.png)
 
-**Apple Silicon · macOS 15 or later · v0.1.5**
+**Apple Silicon · macOS 15 or later · v0.1.6**
 &nbsp; [Install](#install-on-a-mac) · [Start](#start-the-hub) · [Try it in a shell](#try-it-in-a-shell) · [Connect agents](#connect-your-agents) · [Commands](#commands-at-a-glance)
 
-[Linux archives](docs/hub-quickstart.md#linux-archive) are **experimental**. We tested arm64 in Debian 12 and Ubuntu 22.04/24.04 containers. We built and tried x86_64 under emulation only.
+[Linux archives](docs/hub-quickstart.md#linux-archive) are **experimental**. Starting with 0.1.6, each release includes arm64 and x86_64. The Linux downloads for 0.1.4 and 0.1.5 are arm64 only. We tested arm64 in Debian 12 and Ubuntu 22.04/24.04 containers. We built and tried x86_64 under emulation only.
 
 You can also call a session in another folder. For example, the agent building your
 frontend can ask the one changing the API what `DELETE /posts/:id` returns. Wait for
@@ -70,7 +70,7 @@ Choose the clients you use. Run the corresponding commands, then follow any inst
 | **Claude Code** | `hub setup --hooks` | Hooks wake idle sessions; 2.1.139+ delivers mid-turn too. |
 | **Codex** | `hub setup --codex` | Run `codex --no-daemon` and trust hooks in `/hooks` for live push. Plain `codex` shows waiting mail at your next message. |
 | **Amp** | `hub setup` | Links the live inbox plugin; run the `amp mcp add` line it prints. |
-| [OpenCode](docs/hub-quickstart.md#opencode-one-inbox-per-conversation) | `hub setup --opencode` | In 0.1.5, a reply can wake the idle chat that asked. Restart OpenCode once after upgrading, then call `hub_whoami` in each chat you want to wake. |
+| [OpenCode](docs/hub-quickstart.md#opencode-one-inbox-per-conversation) | `hub setup --opencode` | Since 0.1.5, a reply can wake the idle chat that asked. If upgrading from 0.1.4 or earlier, restart OpenCode once, then call `hub_whoami` in each chat you want to wake. |
 | **Antigravity (`agy`)** | `hub setup --antigravity` | Hook signals mail at next model call or turn end; `--listen` waits for mail. |
 | **Shell** | *(no setup needed)* | Run `hub inbox` to check or `hub next` to wait. |
 

@@ -157,10 +157,14 @@ finish() {
     if [ "$code" = 0 ]; then
       pre=
       case $version in *-*) pre=" --prerelease" ;; esac
+      linux="$src/_build/package/agent-hub-$version-linux"
       echo "Left for a person (this script ran none of them):"
+      echo "  # First build and try both Linux archives from $tag with script/release-linux.sh (see docs/developing.md)."
       echo "  git push origin $tag"
       echo "  gh release create $tag$pre --verify-tag --title \"agent-hub $tag\" --notes-file NOTES.md \\"
-      echo "    '$out/$name' '$out/$name.sha256'"
+      echo "    '$out/$name' '$out/$name.sha256' \\"
+      echo "    '$linux-arm64.tar.gz' '$linux-arm64.tar.gz.sha256' \\"
+      echo "    '$linux-x86_64.tar.gz' '$linux-x86_64.tar.gz.sha256'"
       echo "  # then in a checkout at origin/main (cmp differs only if rel/make-formula.sh changed since the tag):"
       echo "  sh rel/make-formula.sh $version && cmp Formula/agent-hub.rb '$out/agent-hub.rb.staged' && sh rel/make-formula.sh --check"
       echo "  git commit -m \"Formula: install the $version release\" Formula/agent-hub.rb && git push origin HEAD:main"

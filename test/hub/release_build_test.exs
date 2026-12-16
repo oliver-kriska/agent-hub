@@ -139,7 +139,15 @@ defmodule Hub.ReleaseBuildTest do
     # the steps that publish are printed, not run
     assert summary =~ "Left for a person (this script ran none of them):"
     assert summary =~ "  git push origin v0.0.9\n"
-    assert summary =~ ~s(gh release create v0.0.9 --verify-tag --title "agent-hub v0.0.9")
+    linux = Path.join(ctx.repo, "_build/package/agent-hub-0.0.9-linux")
+
+    assert summary =~ """
+           gh release create v0.0.9 --verify-tag --title "agent-hub v0.0.9" --notes-file NOTES.md \\
+               '#{real_out}/#{name}' '#{real_out}/#{name}.sha256' \\
+               '#{linux}-arm64.tar.gz' '#{linux}-arm64.tar.gz.sha256' \\
+               '#{linux}-x86_64.tar.gz' '#{linux}-x86_64.tar.gz.sha256'
+           """
+
     refute summary =~ "--prerelease"
     assert summary =~ "sh rel/make-formula.sh 0.0.9 && cmp Formula/agent-hub.rb"
     assert summary =~ ~s(git commit -m "Formula: install the 0.0.9 release")
