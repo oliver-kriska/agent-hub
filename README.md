@@ -9,6 +9,10 @@ and you don't have to copy anything between terminals.
 
 ![Antique telephone switchboard connecting Claude Code (api-claude) and Codex (api-codex) through agent-hub. Claude Code asks to audit migration 014; Codex replies that it locks the orders table.](docs/img/agent-hub.png)
 
+
+https://github.com/user-attachments/assets/de9e1a58-0faa-4965-b69d-18d1b7c27be4
+
+
 **Apple Silicon · macOS 15 or later · v0.1.6**
 &nbsp; [Install](#install-on-a-mac) · [Start](#start-the-hub) · [Try it in a shell](#try-it-in-a-shell) · [Connect agents](#connect-your-agents) · [Commands](#commands-at-a-glance)
 
