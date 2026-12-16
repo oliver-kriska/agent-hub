@@ -26,7 +26,7 @@ a version from the [releases page](https://github.com/oliver-kriska/agent-hub/re
 Set `V` on the first line to that version without the leading `v`. For example:
 
 ```sh
-V=0.1.4 &&
+V=0.1.5 &&
   [ -n "$V" ] &&
   mkdir -p ~/.local/agent-hub && cd ~/.local/agent-hub &&
   curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz" &&
@@ -130,16 +130,15 @@ listens. The hub's `whoami` tool says it for the session that calls it. The rest
 
 ## Linux arm64 archive
 
-**Experimental.** We tested the hub only in Debian 12, Ubuntu 22.04 and Ubuntu 24.04
-arm64 containers. We checked the systemd user unit offline and client setup with
-stand-ins. We haven't tried a real Linux machine, login and logout, or real agent clients
-on Linux yet.
+**Experimental.** We tested installation and upgrades in Debian 12, Ubuntu 22.04 and
+Ubuntu 24.04 arm64 containers. We checked the systemd user unit offline and client
+setup with stand-ins. These tests don't cover login, logout or real agent clients.
 
 Check the [package requirements](../rel/linux/README.md#install-as-your-own-user),
 then run this as yourself in an empty download folder:
 
 ```sh
-V=0.1.4
+V=0.1.5
 base="$HOME/.local/agent-hub"
 curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz" &&
   curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz.sha256" &&
@@ -1453,8 +1452,9 @@ After Amp restarts, one can come twice. Inspect `hub --as NAME inbox` and known 
 
 ## OpenCode: one inbox per conversation
 
-**Upgrading from 0.1.4 or earlier to the development build?** Restart OpenCode to load
-the wake-up plugin and MCP server. You don't need to repeat `hub setup`.
+**Upgrading to 0.1.5?** Restart OpenCode once to load the new plugin and MCP server.
+You don't need to repeat `hub setup`. Ask each chat you want to wake to call a hub
+tool once, for example `hub_whoami`.
 
 For a first install, start agent-hub, preview setup, apply it and check the result:
 
@@ -1471,8 +1471,10 @@ ID. If the stamp is missing, the server refuses the call. To reach a particular 
 use `hub ask api-opencode --session NUMBER "Review migration 014"` with the full
 `opencode:ses_…` number from `hub agents --json`.
 
-In the development build, each top-level chat starts listening after it uses a hub tool
-and goes idle. After an OpenCode restart, call `hub_whoami` in each chat you want to wake.
+In 0.1.5, each top-level chat starts listening after it uses a hub tool and goes idle.
+Repeat that tool call after each OpenCode restart. We tested automatic wake-up with
+a real hub and an OpenCode stand-in. We haven't tried it in a live chat yet.
+
 An answer wakes only the chat that asked. A request to `api-opencode` wakes a chat only
 when exactly one chat holds the name. With several, even if only one is idle, the name
 shows `listening: none` in `hub agents --json`. The request waits for `hub_inbox`.

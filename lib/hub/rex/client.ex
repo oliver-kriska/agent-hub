@@ -60,7 +60,7 @@ defmodule Hub.Rex.Client do
   @resolve_timeout 5_000
   @perform_max_ms 30_000
   @perform_margin_ms 5_000
-  @version "0.1.4"
+  @version "0.1.5"
 
   @type endpoint ::
           {:unix, String.t()}

@@ -1,9 +1,9 @@
 # agent-hub on Linux arm64 (experimental)
 
 One hub connects coding agents on your machine by name. It keeps calls and answers in
-SQLite and listens on a private Unix socket. We've tested it only in Debian 12 and
-Ubuntu 22.04 and 24.04 arm64 containers. We checked the systemd unit offline and
-used stand-ins for clients. Login, logout and real clients still need a Linux machine.
+SQLite and listens on a private Unix socket. We tested installation and upgrades in
+Debian 12 and Ubuntu 22.04 and 24.04 arm64 containers. We checked the systemd unit
+offline and used stand-ins for clients. These tests don't cover login or logout.
 
 ## Install as your own user
 
@@ -17,7 +17,7 @@ Run this in an empty download folder. Use a fresh version directory each time.
 If you already have the archive and its `.sha256`, skip both `curl` lines.
 
 ```sh
-V=0.1.4
+V=0.1.5
 base="$HOME/.local/agent-hub"
 curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz" &&
   curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-linux-arm64.tar.gz.sha256" &&
