@@ -40,13 +40,13 @@ You get three commands: `hub` (client), `hubd` (start, stop and status), and `hu
 
 ## Start the hub
 
-Start the hub in a terminal and leave it running. Use `hubd stop` to stop it.
+Choose one way to run the hub, not both. To run it in a terminal and stop it with `hubd stop`:
 
 ```sh
 hubd start
 ```
 
-With Homebrew, **instead of** `hubd start`, run it now and at every login:
+Or with Homebrew, run it now and at every login:
 
 ```sh
 brew services start agent-hub
@@ -73,11 +73,13 @@ Choose the clients you use. Run the corresponding commands, then follow any inst
 | Client | Setup command | How incoming calls reach it |
 | --- | --- | --- |
 | **Claude Code** | `hub setup --hooks` | Hooks wake idle sessions; 2.1.139+ delivers mid-turn too. |
-| **Codex** | `hub setup --codex` | Run `codex --no-daemon` and trust hooks in `/hooks` for live push. Plain `codex` shows waiting mail at your next message. |
+| **Codex** | `hub setup --codex` | Run `codex --no-daemon`, trust hooks in `/hooks`, then send one message to enable live push. Plain `codex` shows waiting mail at your next message. |
 | **Amp** | `hub setup` | Links the live inbox plugin; run the `amp mcp add` line it prints. |
 | [OpenCode](docs/hub-quickstart.md#opencode-one-inbox-per-conversation) | `hub setup --opencode` | Since 0.1.5, a reply can wake the idle chat that asked. If upgrading from 0.1.4 or earlier, restart OpenCode once, then call `hub_whoami` in each chat you want to wake. |
-| **Antigravity (`agy`)** | `hub setup --antigravity` | Hook signals mail at next model call or turn end; `--listen` waits for mail. |
+| **Antigravity (`agy`)** | `hub setup --antigravity` | Hook signals mail at next model call or turn end; add `--listen` (`hub setup --antigravity --listen`) to wait for mail, then restart open `agy` sessions. |
 | **Shell** | *(no setup needed)* | Run `hub inbox` to check or `hub next` to wait. |
+
+Setup adds no tool permissions unless you pass `--allow-tools`, so a woken session may wait at a permission question until you approve or opt in.
 
 Check your install and hooks without changing anything:
 

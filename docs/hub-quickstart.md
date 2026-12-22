@@ -135,7 +135,9 @@ Ubuntu 24.04 arm64 containers. We built and tried x86_64 under emulation only.
 We checked the systemd user unit offline and client setup with stand-ins. These
 tests don't cover login, logout or real agent clients.
 
-Check the [package requirements](../rel/linux/README.md#install-as-your-own-user).
+A minimal Linux system needs a UTF-8 locale, `libc6`, `libgcc-s1`, `libstdc++6`, `libtinfo6`,
+`perl` (for `hubd stop`, on Linux 5.3+ with pidfd support), and `procps` (for `ps` session
+detection); see [package requirements](../rel/linux/README.md#install-as-your-own-user).
 Starting with 0.1.6, each [release](https://github.com/oliver-kriska/agent-hub/releases)
 includes Linux arm64 and x86_64 archives. On Linux, 0.1.4 and 0.1.5 support arm64 only.
 Run this as yourself in an empty download folder. `uname -m` selects the archive:
@@ -165,7 +167,8 @@ permissions. If the folder is yours and isn't shared, run the `chmod go-w` comma
 in the message. Otherwise choose a private location for `HUB_HOME`.
 
 After `OK` and a successful unpack, put `current/bin` on your PATH in each terminal.
-To start now and at login, use the systemd user service:
+To start now and at login, use the systemd user service (without a systemd user manager,
+run `hubd start` in a terminal instead):
 
 ```sh
 export PATH="$HOME/.local/agent-hub/current/bin:$PATH"
@@ -173,7 +176,6 @@ hub setup --systemd --dry-run
 hub setup --systemd
 ```
 
-Without a systemd user manager, keep `hubd start` running in a terminal instead.
 Try `hubd status` and `hub doctor` once it starts. The default data folder is
 `~/.local/share/agent-hub` or `$XDG_DATA_HOME/agent-hub` if absolute. The service
 uses the user manager's environment. Make sure it and your clients use the same folder.
@@ -202,6 +204,10 @@ To upgrade, repeat just the download and install block with `V` set to the new v
 Keep the previous directory. The running hub sees the new `current` on two checks
 30 seconds apart, waits for running turns, then hands over. Check `hub --version`.
 Neither the service nor the clients need new paths.
+
+Next, verify the hub with `hubd status`, try a [first call](#first-call) in a shell, or connect
+your agents using [What setup changes and how to undo it](#what-setup-changes-and-how-to-undo-it)
+and the client sections below.
 
 ## Install
 
@@ -275,17 +281,18 @@ prints the hub's PID. On macOS, use `lsof -t "$HOME/Library/Application Support/
 lists them. Add `--dry-run` to any setup or removal command to preview it first.
 Plain setup links the skill and plugin for the clients it finds. The other integrations
 are opt-in. The hub records the links and the hook and permission choices in `hub-setup.json`. At
-startup it renews the links and applies the recorded choices; it does not add hooks or MCP
-entries again that you removed.
+startup it renews the links (or copies), adds Antigravity's recorded `--allow-tools` rules, and
+adds Claude Code's re-arm hooks once unless `--no-rearm` was recorded; it does not add hooks,
+MCP entries, or Claude Code, Codex or OpenCode permission rules at startup.
 
 | Client | What setup writes | How to remove it |
 | --- | --- | --- |
-| Claude Code | Plain setup links `~/.claude/skills/hub`. | `hub setup --remove` removes the skill and Amp plugin links. |
+| Claude Code | Plain setup links `~/.claude/skills/hub`. | `hub setup --remove` removes all managed skill and plugin links (or copies) across harnesses, including Antigravity's skill and OpenCode's plugin and skill, leaving MCP entries and hooks in place. |
 | Claude Code | `--hooks` adds SessionStart and Stop hooks (`hub wait-hook`) in `~/.claude/settings.json`. With Claude Code 2.1.139 or later, it also adds PostToolUse and PostToolUseFailure hooks (`--no-rearm` leaves them out). It runs `claude mcp add --scope user hub -- <hub> mcp --harness claude` when `claude` is on PATH and no server named `hub` is there yet, or prints the command for you. | `hub setup --remove-hooks` removes the hooks. Remove the MCP server separately with `claude mcp remove --scope user hub`. |
 | Claude Code | `--hooks --allow-tools[=read\|all]` adds one `mcp__hub__<tool>` rule per allowed tool in `permissions.allow`. | `hub setup --hooks --no-allow-tools` or `hub setup --remove-hooks` |
 | Codex | `--codex` adds `[mcp_servers.hub]` in `config.toml` (in `$CODEX_HOME`, else `~/.codex`), plus SessionStart and UserPromptSubmit hooks (`hub codex-hook`) in `hooks.json`. Review and trust them in `/hooks` before use. | `hub setup --remove-codex` |
 | Codex | `--codex --allow-tools` sets `approval_mode = "approve"` in `[mcp_servers.hub.tools.<tool>]` for the allowed tools. | `hub setup --codex --no-allow-tools` or `hub setup --remove-codex` |
-| Amp | Plain setup links `~/.config/amp/plugins/hub-inbox.ts` and prints `amp mcp add hub -- <hub> mcp --harness amp` for you to run. | `hub setup --remove` removes the plugin and skill links. Use `amp mcp remove hub` for the server. |
+| Amp | Plain setup links `~/.config/amp/plugins/hub-inbox.ts` and prints `amp mcp add hub -- <hub> mcp --harness amp` for you to run. | `hub setup --remove` removes all managed plugin and skill links (or copies) across harnesses. Use `amp mcp remove hub` for the server. |
 | Antigravity CLI | `--antigravity` adds the server `hub` in `~/.gemini/config/mcp_config.json`, a hook `hub` on PreInvocation and Stop in `hooks.json`, and the skill link `~/.gemini/config/skills/hub`. | `hub setup --remove-antigravity` |
 | Antigravity CLI | `--antigravity --allow-tools` adds `mcp(hub/TOOL)` rules in `~/.gemini/antigravity-cli/settings.json`. | `hub setup --remove-antigravity` removes all hub tool rules, including ones you added by hand. |
 | OpenCode | `--opencode` adds `mcp.hub` to `opencode.json` or `opencode.jsonc` and links `plugins/hub-inbox.ts` and `skills/hub` under `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`). `--allow-tools` adds exact `hub_TOOL` permissions. | `hub setup --opencode --no-allow-tools` removes recorded allows. `hub setup --remove-opencode` also removes the server and links. |
@@ -301,8 +308,11 @@ keep every other byte. Setup rewrites Antigravity's JSON in a plain layout.
 
 ## Two Claude Code sessions
 
-A name is created the first time a session uses it with any command but `agents`, `whoami`,
-`status` and `channel`, or starts the MCP server with it. From then on it belongs to that session, and a
+A name is created the first time a session uses it with a named command other than `agents`,
+`whoami`, `status` and `channel`, or starts the MCP server
+with it. Commands that take no name (`tail`, `held`, `stats`, `channels`, `export`, `listen`,
+`doctor`, `setup`, `stop`, `import-ledger`) never create one either. From then on it belongs to
+that session, and a
 secret for it is kept in `hub/names/` in the data directory. From a plain shell, `whoami`,
 `agents` and `status` create nothing. From the shell of an agent (Claude Code, Codex, Amp) that
 has no name yet, they take its folder name, the one its MCP server and hook would get, so
@@ -757,8 +767,8 @@ this folder listens, and why. From the release archive the command is
     pane are still printed once before it stops. For a session under a folder name they stay
     on disk (`hub/held/` next to the socket) until listening is on again, and its next
     listener prints them.
-- **Only these hooks and Codex push read it.** A `hub next` or `inbox --wait` you start
-  yourself and Amp do not, and `agents` does not show it.
+- **Claude Code hooks, Codex push, OpenCode and Antigravity (`--listen`) read it.** A `hub next`
+  or `inbox --wait` you start yourself and Amp do not, and `agents` does not show it.
 
 ## Allowing the hub's own tools in Claude Code and Codex (opt-in)
 
@@ -771,8 +781,8 @@ hub setup --hooks --codex --allow-tools --dry-run
 hub setup --hooks --codex --allow-tools
 ```
 
-`--allow-tools` goes with `--hooks` (Claude Code), `--codex` (Codex), or both. It allows the
-hub's tools in tiers:
+`--allow-tools` goes with `--hooks` (Claude Code), `--codex` (Codex), `--opencode` (OpenCode),
+or any combination of them. It allows the hub's tools in tiers:
 
 | flag | tools |
 |---|---|
@@ -790,6 +800,9 @@ It writes one rule per tool, by the tool's exact name:
   the table Codex writes itself when you answer "Always allow". Never
   `default_tools_approval_mode`, `approval_policy` or `sandbox_mode`. A tool that has such a
   table already keeps it, whatever its mode.
+- OpenCode: exact `hub_<tool>` rules set to `"allow"` in `permission` of `opencode.json` or
+  `opencode.jsonc` under `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`). Existing
+  matching deny or ask rules stay untouched.
 
 The dry run prints each rule, and what the rules mean:
 
@@ -817,27 +830,29 @@ of any MCP server called `hub` that a session runs, a project's `.mcp.json` incl
 
 - The file is edited as text, as for the hooks: everything else in it stays, byte for byte.
 - The choice is recorded in the data folder (`hub-setup.json`), with the rules setup wrote. A
-  later `--hooks` or `--codex` without the flag keeps them and writes none. The hub writes
-  none at its start, and an upgrade adds none: a tool a later release adds asks you until you
-  run setup with the flag again, and `hub doctor` names it.
-- `--no-allow-tools`, with `--hooks` or `--codex`, takes out the rules setup recorded
-  writing, where they are still there. A rule that was there before setup ran, yours or
+  later `--hooks`, `--codex` or `--opencode` without the flag keeps them and writes none. The hub
+  writes none at its start, and an upgrade adds none: a tool a later release adds asks you until
+  you run setup with the flag again, and `hub doctor` names it.
+- `--no-allow-tools`, with `--hooks`, `--codex` or `--opencode`, takes out the rules setup
+  recorded writing, where they are still there. A rule that was there before setup ran, yours or
   Codex's "Always allow", stays. A narrower choice
   later (`=read` after `=all`) takes out what setup wrote beyond it.
 - The record is acted on only for this run's files: Claude Code's user settings (as
-  `CLAUDE_CONFIG_DIR` says now) and Codex's `config.toml` (as `CODEX_HOME` says now). Rules
+  `CLAUDE_CONFIG_DIR` says now), Codex's `config.toml` (as `CODEX_HOME` says now), and OpenCode's
+  global config (as `XDG_CONFIG_HOME` says now). Rules
   an earlier run wrote to another file are named with that file, and left for you to take out.
 - `--remove-hooks` takes Claude Code's rules out with the hooks. When they cannot be taken out
   (the file cannot be read as setup expects), the hooks still go, and a line names the rules
   left behind. `--remove-codex` takes out
   the hub's table with every approval in it, as before, Codex's own "Always allow" ones
-  included, and says which of them setup wrote.
+  included, and says which of them setup wrote. `--remove-opencode` takes out OpenCode's recorded
+  allow rules with the server and links.
 - `hub doctor` has one line for each harness: no rule (each session asks before it uses a
   hub tool), the tier allowed, a hub tool with no rule after an upgrade (a warning), a `deny`
   or `ask` rule of yours that wins, rules setup did not write (yours, fine).
 - Antigravity's `--allow-tools`, with `--antigravity`, is its own: it allows every hub tool
-  (see "An Antigravity CLI session"). Together with `--hooks` or `--codex` it is refused,
-  with the two commands to run instead.
+  (see "An Antigravity CLI session"). Together with `--hooks`, `--codex` or `--opencode` it is
+  refused, with the two commands to run instead.
 
 ## Codex as an MCP client
 
@@ -1033,15 +1048,17 @@ text it would add and changes nothing. A second run changes nothing. A plain
 `hub setup` says whether the two are there, and says nothing when there is no Codex
 home.
 
-It never rewrites `config.toml`; it has no TOML library to do it with. When anything there
-already defines `mcp_servers.hub` (other values, another key in that table, a
+It never rewrites `config.toml`; it has no TOML library to do it with. An older table written by
+this install's client (for example, an earlier `env_vars` list) is updated in place while keeping
+any user `tool_timeout_sec` and tool approvals. When anything else there already defines
+`mcp_servers.hub` (another install's client, edited values, another key in that table, a
 `[mcp_servers.hub.env]`, an inline table), it changes nothing in either file and prints what
 is there next to what it would write. What Codex itself adds there is not "anything": when
 you answer "Always allow" for one of the hub's tools, Codex writes a
 `[mcp_servers.hub.tools.<tool>]` holding only `approval_mode`, and these count with the
-table (a plain run says how many Codex holds). When that is an older table of this command's (its
-`command` is a client named `hub`, and `args` has `mcp`), `--remove-codex` and then `--codex`
-replace it. Otherwise edit it by hand. There is no `--force` for this. What it prints of the
+table (a plain run says how many Codex holds). When a refused table is another install's hub
+table (its `command` is a client named `hub`, and `args` has `mcp`), `--remove-codex` and then
+`--codex` replace it. Otherwise edit it by hand. There is no `--force` for this. What it prints of the
 table it found is its keys and none of their values (`command = …`, `args = …`, `env = …`):
 an MCP table can hold a token. A file it cannot read
 is refused the same way. So are a link that leads nowhere and a link to a file another user
@@ -1616,8 +1633,9 @@ approves nothing and takes no part in tool permissions.
 **Permissions.** Antigravity asks you before a hub tool runs, as for any MCP server; what
 you allow there is yours to decide. It asks once for each tool, not for each call: "always
 allow" adds one rule, `mcp(hub/TOOL)`, to `~/.gemini/antigravity-cli/settings.json`. The hub
-has twelve tools and no rule for all tools of one server is documented, so that is up to
-twelve questions, or twelve rules you add there yourself. In a headless turn (`agy -p`) a tool that would need
+has twelve tools (thirteen with `--listen`) and no rule for all tools of one server is
+documented, so that is up to twelve questions (thirteen with `--listen`), or that many rules you
+add there yourself. In a headless turn (`agy -p`) a tool that would need
 your approval is skipped, and the turn goes on without it. A script that wants the hub in
 such a turn passes its own rules for that run only, for example
 `--settings '{"permissions":{"allow":["mcp(hub/inbox)","mcp(hub/answer)"]}}'`. Know what
@@ -1642,10 +1660,10 @@ and `post` included, so it can message other agents on its own; the hub's server
 outside Antigravity's sandbox, and what other agents send reaches the session unreviewed.
 
 - Here the flag goes with `--antigravity` and allows every hub tool (`=read` is refused with
-  it). With `--hooks` or `--codex` it is the opt-in rule in tiers of "Allowing the hub's own
-  tools in Claude Code and Codex", where a later release's tool is not allowed by itself. In
-  one run with `--antigravity` and `--hooks` or `--codex` the flag is refused, and setup
-  names the two commands to run one at a time.
+  it). With `--hooks`, `--codex` or `--opencode` it is the opt-in rule in tiers of "Allowing the
+  hub's own tools in Claude Code and Codex", where a later release's tool is not allowed by
+  itself. In one run with `--antigravity` and `--hooks`, `--codex` or `--opencode` the flag is
+  refused, and setup names the two commands to run one at a time.
 - Without the folder `~/.gemini/antigravity-cli` (the CLI makes it) no permission is
   written now, and setup says so. The choice is kept: the hub's first start after `agy` has
   made the folder adds the rules. A `settings.json` missing in that folder is made, readable
@@ -1988,11 +2006,14 @@ happens to be named `amp` is not what "talk with amp" means.
 
 What each kind of session is told, and when. "Woken" means the session starts a turn by
 itself when it is idle (between turns): Claude Code through the hub hooks or `--push`, an Amp
-thread through the plugin. A Codex session with push gets one fixed line queued as a turn
+thread through the plugin, OpenCode through its plugin (since 0.1.5), and Antigravity with
+`--listen`. A Codex session with push gets one fixed line queued as a turn
 (the call number and a checked name, never another agent's text), which names the tool that
 shows the item. A plain `codex` under Codex's shared server is told nothing between your
 messages: at each message you type, its hook gives the model one line with counts. A Codex
-thread the hub runs is a `codex exec` turn per request.
+thread the hub runs is a `codex exec` turn per request. OpenCode wakes a chat for a request to
+the name only when a single chat holds the name (otherwise the request waits for `hub_inbox`).
+Without `--listen`, Antigravity only signals mail at its next model call or turn end.
 
 | What happens | Codex with push | plain `codex` | Codex thread the hub runs | Claude Code | Amp thread |
 |---|---|---|---|---|---|
@@ -2222,8 +2243,9 @@ your questions come back to it.
 What to use:
 - `say NAME "text"` for a statement. It is a line that owes no answer. A session that takes
   lines gets it at once: Claude Code with the hub hooks or `--push`, an Amp thread with the
-  pre-release 13 plugin, a Codex session with push (a client from v0.1.0-pre.37 or later), a
-  waiting `next`. A plain `codex` is told at its user's next message. Any other session
+  pre-release 13 plugin, a Codex session with push (a client from v0.1.0-pre.37 or later),
+  OpenCode (since 0.1.5), Antigravity with `--listen`, or a waiting `next`. A plain `codex` is
+  told at its user's next message. Any other session
   sees it at its next `inbox`, and `say` tells you so. `status ID` shows when it was shown. A line reaches live sessions only.
   Ask a thread the hub runs or another machine instead.
 - `say NAME "text" --quiet` (from v0.1.0-pre.37) for something that can wait: a progress
@@ -2557,6 +2579,7 @@ Upgrades and uninstalls leave the folder in place.
 | In the data folder | What it is |
 | --- | --- |
 | `hub.db` (with `-wal` and `-shm`) | the SQLite ledger, including every call and answer (0600) |
+| `hub.db.build` | the build that last migrated `hub.db`, used to name upgrade backups |
 | `hub.sock` | the Unix socket clients connect to (0600) |
 | `hub/names/` | the name secrets |
 | `hub/held/` | items Claude Code hooks kept |
@@ -2621,14 +2644,14 @@ grep "the last day" "$HOME/Library/Application Support/agent-hub/logs/hub.log"
 
 ## Checking the setup: `hub doctor` (v0.1.0-pre.31 and later)
 
-When something does not arrive, or after a setup run or an upgrade, run:
+When something does not arrive, or after a setup run or an upgrade, run (with Homebrew: `hub doctor`):
 
 ```sh
-$HUB doctor        # with Homebrew: hub doctor
+$HUB doctor
 ```
 
 It changes nothing: no file, no settings, no link, nothing on the hub, and it runs none of
-`claude`, `codex`, `agy` or `amp`. It prints one line per check, a `fix:` line under a
+`claude`, `codex`, `agy`, `opencode` or `amp`. It prints one line per check, a `fix:` line under a
 check where there is something to do, and the counts at the end:
 
 ```text
@@ -2667,6 +2690,8 @@ What it looks at:
   cap, and which folder names were taken again more than 10 times in the last hour
   (`hub.reclaims`, a `warn`: see "Folder names taken again" under `hub stats`). With
   `HUB_SOCKET` naming another socket it checks that one, as the client does, and says so.
+- **Linux** (on Linux only). `linux.systemd` (whether `agent-hub.service` is installed, enabled
+  and active), `linux.perl` (`perl` for `hubd stop`), and `linux.ps` (`ps` from `procps`).
 - **The data folder**, a `warn` line only when there is something in it to clear away
   (its size on its own is no warning). `data.crash_dump`: an `erl_crash.dump` an earlier hub
   left when it crashed, with its size and date; it may hold calls' text, so keep it for a bug
@@ -2687,9 +2712,12 @@ What it looks at:
   server) it says why, and that the command needs `--as`. Nothing is claimed for it: the
   hub is only asked which name it holds for that agent or that conversation, and registers
   nothing. Only `hub doctor` gives this line, not `hubctl hub.doctor` run by hand.
-- **Each harness** (Claude Code, Amp, Codex, the Antigravity CLI). Whether it is there; the
-  skill or plugin link (right, missing, dangling, another install's, an outdated copy, or
-  something setup did not make); the MCP entry and the hook entries. For Amp the MCP entry
+- **Each harness** (Claude Code, Amp, Codex, OpenCode, the Antigravity CLI). Whether it is
+  there; the skill or plugin link (right, missing, dangling, another install's, an outdated copy,
+  or something setup did not make); the MCP entry and the hook entries. For OpenCode, it also
+  checks the `mcp.hub` entry (`opencode.mcp`) and the allow rules (`opencode.allow`) in
+  `opencode.json` or `opencode.jsonc`. For Amp the MCP
+  entry
   is read from Amp's settings file (`amp.mcp`): setup never writes it, so the fix is the
   `amp mcp add` line setup prints. Of an entry's command only the first word is shown, and
   not even that when it sets a variable (the rest of a line such as `env TOKEN=… hub` could
