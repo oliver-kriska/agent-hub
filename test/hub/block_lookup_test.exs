@@ -438,34 +438,48 @@ defmodule Hub.BlockLookupTest do
                String.split(File.read!(log), "\n", trim: true)
     end
 
-    test "activity gives the batch and individual reads one deadline", %{tmp_dir: tmp} do
+    test "activity ends the batch and individual helpers at the shared deadline", %{tmp_dir: tmp} do
       rex = Path.join(tmp, "rex")
-      log = Path.join(tmp, "fallback")
+      log = Path.join(tmp, "helpers")
 
       File.write!(rex, """
       #!/bin/sh
       if [ "$4" = do ]; then
         [ "$SLOW_READ" = batch ] || exit 1
+        read=batch
+      elif [ "$7" = "#{@b1}" ] && [ "$8" = com.superlogical.terminal.program_status ]; then
+        echo '{"records":[{"app":"amp","state":"idle"}]}'
+        exit 0
       else
-        echo "$7" >> '#{log}'
+        read=${8##*.}
       fi
-      exec /bin/sleep 1
+      echo "$read $$" >> '#{log}'
+      echo private >&2
+      exec /bin/sleep 10
       """)
 
       File.chmod!(rex, 0o700)
       env("PATH", tmp)
       env("REX_SERVER", "unix:///tmp/stand-in")
-      env("HUB_REX_ACTIVITY_MS", nil)
+      env("HUB_REX_ACTIVITY_MS", "1000")
       panes = for b <- [@b1, @b2], do: Map.put(s("amp:x-1111", b), "harness", "amp")
       text = directory([ep("a", panes)])
 
-      for slow <- ["batch", "individual"] do
+      for {slow, expected} <- [{"batch", ["batch"]}, {"individual", ~w(process program_status)}] do
+        File.write!(log, "")
         env("SLOW_READ", slow)
         json = RexActivity.add(text)
+        refute json =~ "private"
         [a] = JSON.decode!(json)["endpoints"]
         assert Enum.map(a["sessions"], & &1["activity"]["reason"]) == ~w(timeout timeout)
         refute AgentList.text(json) =~ "timeout"
-        if slow == "batch", do: refute(File.exists?(log))
+
+        helpers = File.read!(log) |> String.split("\n", trim: true) |> Enum.map(&String.split/1)
+        assert Enum.sort(Enum.map(helpers, &hd/1)) == expected
+
+        for [_, pid] <- helpers do
+          assert {_, 1} = System.cmd("/bin/kill", ["-0", pid], stderr_to_stdout: true)
+        end
       end
     end
 

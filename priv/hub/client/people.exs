@@ -633,12 +633,29 @@ defmodule RexActivity do
   defp collect(port, deadline, data) do
     receive do
       {^port, {:data, chunk}} when byte_size(data) + byte_size(chunk) <= 65_536 -> collect(port, deadline, data <> chunk)
-      {^port, {:data, _}} -> Port.close(port); :error
+      {^port, {:data, _}} -> stop(port, :error)
       {^port, {:exit_status, 0}} -> JSON.decode(data)
       {^port, {:exit_status, _}} -> :error
     after
-      max(0, deadline - System.monotonic_time(:millisecond)) -> Port.close(port); :timeout
+      max(0, deadline - System.monotonic_time(:millisecond)) -> stop(port, :timeout)
     end
+  end
+
+  # Closing the pipes alone leaves Rex running. Signal only this exec, then give the
+  # port a bounded chance to report that the child has been reaped before the CLI exits.
+  defp stop(port, result) do
+    with {:os_pid, pid} when is_integer(pid) and pid > 0 <- Port.info(port, :os_pid) do
+      # The shell builtin also works on minimal Debian without procps (/bin/kill).
+      System.cmd("/bin/sh", ["-c", ~S(kill -9 "$1"), "sh", Integer.to_string(pid)], stderr_to_stdout: true)
+
+      receive do
+        {^port, {:exit_status, _}} -> :ok
+      after
+        100 -> Port.close(port)
+      end
+    end
+
+    result
   end
 end
 
