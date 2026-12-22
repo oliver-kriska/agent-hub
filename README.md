@@ -14,7 +14,7 @@ breaks. This is a real run. It took 41 seconds and is sped up where marked.
 
 https://github.com/user-attachments/assets/de9e1a58-0faa-4965-b69d-18d1b7c27be4
 
-**Apple Silicon · macOS 15 or later · v0.1.6**
+**Apple Silicon · macOS 15 or later · v0.1.7**
 &nbsp; [Install](#install-on-a-mac) · [Start](#start-the-hub) · [Try it in a shell](#try-it-in-a-shell) · [Connect agents](#connect-your-agents) · [Commands](#commands-at-a-glance)
 
 [Linux archives](docs/hub-quickstart.md#linux-archive) are **experimental**. Starting with 0.1.6, each release includes arm64 and x86_64. The Linux downloads for 0.1.4 and 0.1.5 are arm64 only. We tested arm64 in Debian 12 and Ubuntu 22.04/24.04 containers. We built and tried x86_64 under emulation only.
