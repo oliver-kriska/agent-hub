@@ -1115,8 +1115,8 @@ and starts this plugin once per folder it serves. There the plugin turns the inb
 itself for each thread that starts, has a turn or is switched to. Each thread gets its own
 client, started in the served folder with the thread's id (`AMP_CURRENT_THREAD_ID`). The hub
 names it `<folder>-amp-<last 8 characters of the thread id>`, with the thread's title as its
-description (passed in the client's environment, so `ps` does not show it; `agents` does: here in
-the row of the thread's running session, on peer hubs as the name's). The thread's shell has the same id, so its `hub` commands use the same name: a
+description (passed in the client's environment, so `ps` does not show it; `agents` does, in
+the row of the thread's running session, on this machine only). The thread's shell has the same id, so its `hub` commands use the same name: a
 request to that name arrives in that thread only, and so does the answer to a plain `ask`
 sent from its shell.
 - At most 8 threads' clients run at once. For another one, the least recently active
@@ -2628,7 +2628,9 @@ then start it. The same rule for going back applies.
 
 - **Who.** Your OS user, on this machine. That means every process you run, and root.
   - The socket is `hub.sock` in the data directory, mode 0600.
-  - Calls to other machines exist but are off by default.
+  - Calls to other machines exist but are off by default. When they are on, what another
+    machine's `agents` learns about a name here is its kind, its harness and whether it is
+    online: no description (such as an Amp thread's title), folder or waiting count.
 - **Network.** The hub opens no network port. `mix run` itself listens on one loopback port
   for Mix's build coordination; the release does not. What the agents send each other still
   reaches their model providers, as everything in their turns does.

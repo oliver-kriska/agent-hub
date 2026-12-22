@@ -182,11 +182,12 @@ defmodule Hub.Peers do
   def handle_action(action, _args, _requester),
     do: {:error, "not_supported", "unknown action #{action}"}
 
-  # A session's folder and what waits for it (`agents`) stay on this machine: not in this list.
+  # An endpoint's description (it can be a person's words, as an Amp thread's title is), a
+  # session's folder and what waits for it (`agents`) stay on this machine: not in this list.
   defp handle_op(%{"op" => "directory"}, _principal) do
     endpoints =
       for e <- elem(Hub.listing(local_only: true), 0),
-          do: Map.take(e, [:name, :kind, :description, :harness, :online])
+          do: Map.take(e, [:name, :kind, :harness, :online])
 
     {:ok, %{"endpoints" => endpoints, "host" => Hub.host()}}
   end

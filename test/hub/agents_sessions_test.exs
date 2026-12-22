@@ -192,7 +192,8 @@ defmodule Hub.AgentsSessionsTest do
       # the name's stored description is still the attach that ended
       assert Hub.repo().get_by(Hub.Endpoint, name: "pu").description == "second shell"
       assert %{description: "first shell"} = listed("pu")
-      # a peer gets what the name has stored, and no connection counts
+      # the listing a peer's answer is built from: what the name has stored (the answer leaves
+      # it out, see the peer test below), and no connection counts
       peer = listed("pu", local_only: true)
       assert %{description: "second shell"} = peer
       refute Map.has_key?(peer, :sessions) or Map.has_key?(peer, :unnumbered)
@@ -215,11 +216,55 @@ defmodule Hub.AgentsSessionsTest do
       assert %{description: "the title"} = listed("pu")
     end
 
+    test "a peer gets no description: not a running session's, a gone one's or a registered one" do
+      session("px-on", "amp:T-cccc-3333", 4_100_040, description: "Title of a running thread")
+      gone = attach("px-gone", description: "Title of a gone thread")
+      :gen_tcp.close(gone)
+      await_attach(fn -> listed("px-gone").online == false end)
+
+      {:ok, _} =
+        Hub.register(%{
+          name: "px-thread",
+          kind: "amp_thread",
+          address: "T-01a1a1a1-0000-7000-8000-a1a1a1a1a1f4",
+          cwd: System.tmp_dir!(),
+          description: "Text a person registered"
+        })
+
+      # all three are there to leak
+      for name <- ~w(px-on px-gone px-thread),
+          do: assert(is_binary(Hub.repo().get_by(Hub.Endpoint, name: name).description))
+
+      {uid, 0} = System.cmd("id", ["-u"])
+
+      me = %{
+        "principal" => %{"transport" => "unix", "uid" => String.to_integer(String.trim(uid))}
+      }
+
+      assert {:ok, %{"endpoints" => list} = answer} =
+               Hub.Peers.handle_action("agent_hub", %{"op" => "directory"}, me)
+
+      rows = Map.new(list, &{&1.name, &1})
+      assert %{kind: "session", online: true} = rows["px-on"]
+      assert %{kind: "session", online: false} = rows["px-gone"]
+      assert %{kind: "amp_thread"} = rows["px-thread"]
+
+      # as it goes over the wire
+      json = JSON.encode!(answer)
+
+      leaked =
+        for text <- ["running thread", "gone thread", "person registered", "description"],
+            json =~ text,
+            do: text
+
+      assert leaked == []
+    end
+
     test "no `sessions` for an offline name, an endpoint the hub runs, or a peer" do
       session("pd", "claude:eeee-5555", 4_100_005)
       assert %{sessions: [_]} = listed("pd")
 
-      # a peer asks with `local_only`, and gets only name, kind, description, harness, online
+      # a peer asks with `local_only`, and gets only name, kind, harness, online
       refute Map.has_key?(listed("pd", local_only: true), :sessions)
       {uid, 0} = System.cmd("id", ["-u"])
 
@@ -231,7 +276,7 @@ defmodule Hub.AgentsSessionsTest do
                Hub.Peers.handle_action("agent_hub", %{"op" => "directory"}, me)
 
       peer_row = Enum.find(list, &(&1.name == "pd"))
-      assert Map.keys(peer_row) -- [:name, :kind, :description, :harness, :online] == []
+      assert Enum.sort(Map.keys(peer_row)) == [:harness, :kind, :name, :online]
 
       # an Amp thread the hub runs, with a numbered connection under its name
       {:ok, _} =
