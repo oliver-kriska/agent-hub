@@ -1921,23 +1921,14 @@ defmodule Hub do
     :ok
   end
 
-  # The notes already on a request a Codex session's push took go with it: that turn's line
-  # names `inbox`, which lists the request with every note on it, so they are marked shown, not
-  # each pushed as a turn of its own (`CodexPush` in priv/hub/client/codex.exs). Any other taker is offered them
-  # one by one; a note written later is offered as usual.
-  defp notes_after(call, %{"how" => "push", "harness" => "codex"}) do
-    case call.id |> List.wrap() |> notes() |> Enum.reject(& &1.shown) do
-      [] -> :ok
-      notes -> notes_shown(notes, "dispatch")
-    end
-  rescue
-    e ->
-      Logger.error(
-        "hub: marking the notes on call #{call.id} shown failed: #{Exception.message(e)}"
-      )
+  # Codex can read `inbox` as soon as its request is queued, even before the ack.
+  # Only notes in the ledger before the offer can safely go with that turn.
+  defp note_cutoff(%Call{to_kind: "session", id: id}) do
+    repo().one(from e in Event, where: e.call_id == ^id and e.kind == "note", select: max(e.id)) ||
+      0
   end
 
-  defp notes_after(call, _how), do: show_notes_safely(call)
+  defp note_cutoff(_call), do: 0
 
   defp show_notes_safely(call) do
     show_notes(call)
@@ -2722,11 +2713,11 @@ defmodule Hub do
   end
 
   defp run_dispatch(%Call{status: "pending"} = call) do
+    cutoff = note_cutoff(call)
+
     case safely(fn -> adapter(call.to_kind).deliver_request(call) end) |> with_meta() do
       {:ok, how} ->
-        if mark_delivered(call, how) == 1 and call.to_kind == "session",
-          do: notes_after(call, how)
-
+        finish_request(call, how, cutoff)
         :delivered
 
       {:retry, reason} ->
@@ -2775,11 +2766,42 @@ defmodule Hub do
     end
   end
 
+  # Commit the bundled notes with delivery. A writer that sees `delivered` offers its
+  # own note and cannot re-offer the bundle. A writer that saw `pending` left its note
+  # to us. Neither a note offer nor a late cancellation may hold the write lock.
+  defp finish_request(call, %{"how" => "push", "harness" => "codex"} = how, cutoff) do
+    {:ok, result} =
+      repo().transaction(fn ->
+        if record_delivery(call, how) == 1 do
+          {bundled, later} =
+            notes([call.id]) |> Enum.reject(& &1.shown) |> Enum.split_while(&(&1.id <= cutoff))
+
+          notes_shown(bundled, "dispatch")
+          if later == [], do: :done, else: :offer
+        else
+          :lost
+        end
+      end)
+
+    case result do
+      :done -> :ok
+      :offer -> show_notes_safely(call)
+      :lost -> delivered_after_close(call.id, how)
+    end
+  end
+
+  defp finish_request(call, how, _cutoff) do
+    if mark_delivered(call, how) == 1 and call.to_kind == "session", do: show_notes_safely(call)
+  end
+
   defp mark_delivered(call, how) do
-    set = [status: "delivered", delivered_at: now()]
-    count = mark(call, "pending", "delivered", set, how)
+    count = record_delivery(call, how)
     if count == 0, do: delivered_after_close(call.id, how)
     count
+  end
+
+  defp record_delivery(call, how) do
+    mark(call, "pending", "delivered", [status: "delivered", delivered_at: now()], how)
   end
 
   # The call closed while its request was being delivered (pushed, taken by a waiting

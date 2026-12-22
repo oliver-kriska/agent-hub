@@ -145,7 +145,8 @@ defmodule Hub.NotesTest do
       b = attach("bob", push: true, harness: "codex")
       call = ask()
 
-      # Pause just after recording delivery, before the dispatcher handles the notes.
+      # Stop at a separately committed delivery, before the dispatcher can bundle notes.
+      # With atomic delivery the writer must wait for the whole transaction instead.
       barrier = make_ref()
 
       :telemetry.attach(
@@ -155,10 +156,12 @@ defmodule Hub.NotesTest do
           if meta.source == "hub_events" and "delivered" in meta.params do
             send(parent, {:delivered, self()})
 
-            receive do
-              ^barrier -> :ok
-            after
-              10_000 -> :timeout
+            unless Hub.repo().in_transaction?() do
+              receive do
+                ^barrier -> :ok
+              after
+                10_000 -> :timeout
+              end
             end
           end
         end,
