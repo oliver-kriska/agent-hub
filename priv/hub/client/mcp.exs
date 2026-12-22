@@ -96,13 +96,17 @@ defmodule HubMcp do
       state
   end
 
-  # the top of a stack trace on one line, functions by arity (an entry can hold the arguments)
+  # the top of a stack trace on one line, functions by arity (an entry can hold the arguments).
+  # An entry of another shape (`{fun, arity, location}`) is left out: this runs in the rescue,
+  # where a raise would end the server.
   defp where(stack) do
-    stack
-    |> Enum.take(4)
-    |> Enum.map_join(" < ", fn {m, f, a, at} ->
-      Exception.format_mfa(m, f, if(is_list(a), do: length(a), else: a)) <> if(at[:line], do: ":#{at[:line]}", else: "")
-    end)
+    frames =
+      for {m, f, a, at} when is_atom(m) and is_atom(f) and (is_integer(a) or is_list(a)) and is_list(at) <- Enum.take(stack, 4) do
+        line = List.keyfind(at, :line, 0)
+        Exception.format_mfa(m, f, if(is_list(a), do: length(a), else: a)) <> if(line, do: ":#{inspect(elem(line, 1))}", else: "")
+      end
+
+    if frames == [], do: "an unknown place", else: Enum.join(frames, " < ")
   end
 
   defp rpc_error(id, code, message), do: %{"jsonrpc" => "2.0", "id" => id, "error" => %{"code" => code, "message" => message}}

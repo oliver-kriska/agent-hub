@@ -146,6 +146,27 @@ defmodule Hub.McpJsonrpcTest do
     assert err =~ "HubMcp.safely/3"
     refute err =~ "boom"
 
+    # a stack entry that is a fun, and one that holds the arguments: still answered, and the
+    # arguments are not logged
+    for {stack, place} <- [
+          {[{fn -> :ok end, 0, []}], "ArgumentError in an unknown place"},
+          {[{fn _ -> :ok end, ["private"], []}, {String, :trim, ["private"], [line: 5]}],
+           "ArgumentError in String.trim/1:5"}
+        ] do
+      raising = fn _line, _state -> :erlang.raise(:error, :badarg, stack) end
+
+      {out, err} =
+        with_io(:stderr, fn ->
+          ExUnit.CaptureIO.capture_io(fn ->
+            assert HubMcp.safely(line, :before, raising) == :before
+          end)
+        end)
+
+      assert %{"id" => 7, "error" => %{"code" => -32603}} = JSON.decode!(String.trim(out))
+      assert err =~ place
+      refute err =~ "private"
+    end
+
     # a notification that fails gets no answer
     note = ~s({"jsonrpc":"2.0","method":"notifications/cancelled","params":{}})
 
