@@ -593,9 +593,13 @@ defmodule Hub.LedgerImport do
 
       _ ->
         with {:ok, text} <- Hub.Release.read_record(src),
-             {:ok, %{} = record} <- Jason.decode(text) do
+             {:ok, %{} = record} <- Jason.decode(text),
+             nil <- foreign_setup(plan, record) do
           setup_conflict(plan, %{setup | text: text, record: record})
         else
+          why when is_binary(why) ->
+            %{plan | setup: %{setup | skipped: why}}
+
           {:ok, _} ->
             %{plan | setup: %{setup | skipped: "it is not setup's record (a JSON object)"}}
 
@@ -615,6 +619,40 @@ defmodule Hub.LedgerImport do
         end
     end
   end
+
+  # The record names the home setup's links go into ("home") and the Claude Code settings
+  # file whose hooks the start refresh edits ("claude_settings"), and every hub start trusts
+  # both (`Hub.Setup.refresh/2`). So it is copied only when both are this import's own: this
+  # home, and the settings file setup would pick here. A folder someone else made, or one of
+  # another account's, cannot send those writes elsewhere; `hub.setup` makes a new record.
+  defp foreign_setup(plan, record) do
+    settings = Hub.Setup.Hooks.settings_path(plan.home, plan.claude_config_dir)
+    again = "run #{Hub.CLI.command("hub.setup")} after the import to set this home up"
+
+    cond do
+      Map.has_key?(record, "home") and not same_path?(record["home"], plan.home) ->
+        "it was made for the home #{text(record["home"])}, not #{text(plan.home)}: #{again}"
+
+      Map.has_key?(record, "claude_settings") and
+          not same_path?(record["claude_settings"], settings) ->
+        "its Claude Code settings file #{text(record["claude_settings"])} is not this home's " <>
+          "(#{text(settings)}): #{again}"
+
+      true ->
+        nil
+    end
+  end
+
+  # Compared as text, and the record's own text is what a start uses: `..` after a symlink leads
+  # elsewhere on disk than `Path.expand/1` says, so a path with one is only itself.
+  defp same_path?(path, path) when is_binary(path), do: true
+
+  defp same_path?("/" <> _ = path, own) do
+    ".." not in Path.split(path) and ".." not in Path.split(own) and
+      Path.expand(path) == Path.expand(own)
+  end
+
+  defp same_path?(_path, _own), do: false
 
   defp setup_conflict(plan, setup) do
     case File.lstat(setup.dest) do

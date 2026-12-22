@@ -63,7 +63,7 @@ defmodule Hub.LedgerImportTest do
     File.mkdir_p!(home)
     File.chmod!(base, 0o700)
     File.chmod!(old, 0o700)
-    old_folder!(old, template)
+    old_folder!(old, template, home)
     # a Homebrew prefix of its own: the real ones' log folders are never looked at
     harness = [
       home: home,
@@ -87,18 +87,20 @@ defmodule Hub.LedgerImportTest do
     }
   end
 
-  @record %{
-    "mode" => "link",
-    "home" => "/home/alice",
-    "claude_settings" => "/home/alice/.claude/settings.json",
-    "claude_version" => "2.1.140",
-    "allow_tools" => ["agents", "ask"],
-    "antigravity_listen" => true
-  }
+  # setup's record as the old install left it, made for the import's own home
+  defp record(home),
+    do: %{
+      "mode" => "link",
+      "home" => home,
+      "claude_settings" => Path.join(home, ".claude/settings.json"),
+      "claude_version" => "2.1.140",
+      "allow_tools" => ["agents", "ask"],
+      "antigravity_listen" => true
+    }
 
   # An old data folder as an install leaves it: the database (one session name owned by a
   # secret, one call), the secrets, held items, and what the import leaves out.
-  defp old_folder!(old, template) do
+  defp old_folder!(old, template, home) do
     db = Path.join(old, "chief.db")
     File.cp!(template, db)
     File.chmod!(db, 0o600)
@@ -125,7 +127,7 @@ defmodule Hub.LedgerImportTest do
     write!(Path.join([old, "hub", "listen", "alice"]), "", 0o600)
     write!(Path.join([old, "hub", "listen-off", "folders"]), "/srv/work/x\n", 0o640)
     write!(Path.join([old, "hub", "listen-off", ".folders~x1"]), "half", 0o600)
-    write!(Path.join(old, "hub-setup.json"), Jason.encode!(@record) <> "\n", 0o600)
+    write!(Path.join(old, "hub-setup.json"), Jason.encode!(record(home)) <> "\n", 0o600)
     write!(Path.join([old, "logs", "hub.log"]), "a line\n", 0o600)
     write!(Path.join(old, "chief.db.build"), "chief 0.1.0-pre.9 (commit 9999999)\n", 0o600)
     write!(Path.join(old, "chief.db.0.1.0-pre.8-e6a6777.bak"), "old copy", 0o600)
@@ -207,7 +209,7 @@ defmodule Hub.LedgerImportTest do
   end
 
   test "copies the database, the secrets and the held items, and leaves the old folder as it was",
-       %{old: old, new: new, opts: opts, template18: template18} do
+       %{old: old, new: new, home: home, opts: opts, template18: template18} do
     before = snapshot(old)
     assert {:ok, lines} = LedgerImport.run(old, opts)
     assert snapshot(old) == before
@@ -258,7 +260,7 @@ defmodule Hub.LedgerImportTest do
 
     # setup's record as it was, 0600, beside the socket
     record = Path.join(new, "hub-setup.json")
-    assert Jason.decode!(File.read!(record)) == @record
+    assert Jason.decode!(File.read!(record)) == record(home)
     assert mode(record) == 0o600
 
     # nothing else: no logs, no per-process files, no socket, no copies
@@ -395,7 +397,7 @@ defmodule Hub.LedgerImportTest do
     old = Path.join(base, "old31")
     File.mkdir_p!(old)
     File.chmod!(old, 0o700)
-    old_folder!(old, template)
+    old_folder!(old, template, Path.join(base, "home"))
 
     assert {:ok, lines} = LedgerImport.run(old, opts)
     text = Enum.join(lines, "\n")
@@ -477,7 +479,8 @@ defmodule Hub.LedgerImportTest do
              [".import-Stale-copy_1", ".import-x"]
   end
 
-  test "--dry-run says what it would copy and writes nothing", %{old: old, new: new, opts: opts} do
+  test "--dry-run says what it would copy and writes nothing",
+       %{old: old, new: new, home: home, opts: opts} do
     before = snapshot(old)
     assert {:ok, lines} = LedgerImport.run(old, opts ++ [dry_run: true])
     assert snapshot(old) == before
@@ -500,10 +503,10 @@ defmodule Hub.LedgerImportTest do
 
     # the record's choices in words, and what the first start does with them
     assert text =~
-             "recorded: the hub skill and the Amp plugin as links (mode), for the home /home/alice (home)"
+             "recorded: the hub skill and the Amp plugin as links (mode), for the home #{home} (home)"
 
     assert text =~
-             "recorded: Claude Code's hooks file /home/alice/.claude/settings.json (claude_settings)"
+             "recorded: Claude Code's hooks file #{home}/.claude/settings.json (claude_settings)"
 
     assert text =~ "recorded: agy's rules for the hub's tools: agents, ask (allow_tools)"
     assert text =~ "recorded: Antigravity listens (antigravity_listen)"
@@ -511,7 +514,7 @@ defmodule Hub.LedgerImportTest do
     assert text =~ "first start: allows agy any hub tool this release adds (allow_tools)"
 
     assert text =~
-             "first start: adds the re-arm hook entries to /home/alice/.claude/settings.json once"
+             "first start: adds the re-arm hook entries to #{home}/.claude/settings.json once"
 
     assert text =~ "first start: not the hooks, MCP servers, Codex's part or allow rules"
 
@@ -884,7 +887,7 @@ defmodule Hub.LedgerImportTest do
       setup = Hub.CLI.command("hub.setup")
 
       record =
-        Map.put(@record, "codex_allow", %{
+        Map.put(record(home), "codex_allow", %{
           "file" => config,
           "tier" => "reply",
           "tools" => Hub.Setup.Allow.tools(:reply),
@@ -1189,7 +1192,7 @@ defmodule Hub.LedgerImportTest do
 
   describe "setup's record" do
     test "one already there with other content is refused; --force keeps it, then replaces it",
-         %{old: old, new: new, opts: opts} do
+         %{old: old, new: new, home: home, opts: opts} do
       record = Path.join(new, "hub-setup.json")
       write!(record, ~s({"mode":"copy","home":"/home/bob"}\n), 0o600)
 
@@ -1206,7 +1209,7 @@ defmodule Hub.LedgerImportTest do
       assert text =~ "the setup record it replaced is kept as #{kept}"
       assert File.read!(kept) == ~s({"mode":"copy","home":"/home/bob"}\n)
       assert mode(kept) == 0o600
-      assert Jason.decode!(File.read!(record)) == @record
+      assert Jason.decode!(File.read!(record)) == record(home)
 
       # the same record again: nothing to copy, nothing refused
       File.rm!(Path.join(new, "chief.db"))
@@ -1222,6 +1225,60 @@ defmodule Hub.LedgerImportTest do
                "setup     skipped #{old}/hub-setup.json: the hub reads it only as a plain file"
 
       refute File.exists?(Path.join(new, "hub-setup.json"))
+    end
+
+    # every hub start trusts the record's home (where it links) and settings file (whose
+    # hooks it edits): one made for another home or settings file is not copied
+    test "one made for another home, or another settings file, is skipped, and said",
+         %{old: old, new: new, home: home, opts: opts} do
+      src = Path.join(old, "hub-setup.json")
+      own = Path.join(home, ".claude/settings.json")
+
+      for {change, why} <- [
+            {%{"home" => "/home/mallory"},
+             "it was made for the home /home/mallory, not #{home}: run "},
+            {%{"home" => "relative/home"}, "it was made for the home relative/home, not #{home}"},
+            {%{"home" => 42}, "it was made for the home 42, not #{home}"},
+            {%{"home" => home <> "/../" <> Path.basename(home) <> "-x"},
+             "it was made for the home #{home}/../#{Path.basename(home)}-x, not #{home}"},
+            # by its text this home, on disk the folder above the link's target
+            {%{"home" => home <> "/link/.."},
+             "it was made for the home #{home}/link/.., not #{home}: run "},
+            {%{"claude_settings" => home <> "/link/../.claude/settings.json"},
+             "its Claude Code settings file #{home}/link/../.claude/settings.json is not this home's"},
+            {%{"claude_settings" => "/etc/x.json"},
+             "its Claude Code settings file /etc/x.json is not this home's (#{own}): run "},
+            {%{"claude_settings" => "/home/mallory/.claude/settings.json"},
+             "its Claude Code settings file /home/mallory/.claude/settings.json is not this home's"}
+          ] do
+        File.write!(src, Jason.encode!(Map.merge(record(home), change)) <> "\n")
+        File.rm_rf!(new)
+        assert {:ok, lines} = LedgerImport.run(old, opts)
+        text = Enum.join(lines, "\n")
+        assert text =~ "setup     skipped #{src}: " <> why, inspect(change)
+        assert text =~ "after the import to set this home up", inspect(change)
+        refute File.exists?(Path.join(new, "hub-setup.json")), inspect(change)
+      end
+
+      # the same home written another way (a trailing slash, a dot) is this one
+      File.write!(src, Jason.encode!(Map.merge(record(home), %{"home" => home <> "/./"})) <> "\n")
+      File.rm_rf!(new)
+      assert {:ok, _} = LedgerImport.run(old, opts)
+      assert File.exists?(Path.join(new, "hub-setup.json"))
+
+      # a record without either key is copied as it is
+      File.write!(src, ~s({"rearm":false}\n))
+      File.rm_rf!(new)
+      assert {:ok, _} = LedgerImport.run(old, opts)
+      assert File.read!(Path.join(new, "hub-setup.json")) == ~s({"rearm":false}\n)
+
+      # with CLAUDE_CONFIG_DIR set, this home's settings file is the one in there
+      cfg = Path.join(home, "cfg")
+      settings = %{"claude_settings" => Path.join(cfg, "settings.json")}
+      File.write!(src, Jason.encode!(Map.merge(record(home), settings)) <> "\n")
+      File.rm_rf!(new)
+      assert {:ok, _} = LedgerImport.run(old, Keyword.put(opts, :claude_config_dir, cfg))
+      assert File.exists?(Path.join(new, "hub-setup.json"))
     end
   end
 
