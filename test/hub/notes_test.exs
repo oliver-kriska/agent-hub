@@ -141,6 +141,68 @@ defmodule Hub.NotesTest do
   end
 
   describe "delivered like the request" do
+    test "a note written after Codex read the delivered request still wakes it" do
+      b = attach("bob", push: true, harness: "codex")
+      call = ask()
+
+      # Pause just after recording delivery, before the dispatcher handles the notes.
+      barrier = make_ref()
+
+      :telemetry.attach(
+        barrier,
+        [:hub, :repo, :query],
+        fn _, _, meta, parent ->
+          if meta.source == "hub_events" and "delivered" in meta.params do
+            send(parent, {:delivered, self()})
+
+            receive do
+              ^barrier -> :ok
+            after
+              10_000 -> :timeout
+            end
+          end
+        end,
+        self()
+      )
+
+      on_exit(fn -> :telemetry.detach(barrier) end)
+      dispatch = Task.async(fn -> Hub.dispatch(call.id) end)
+      assert %{"meta" => %{"kind" => "request"}} = await_event(b)
+      pid = dispatch.pid
+      assert_receive {:delivered, ^pid}, 5_000
+      assert call!(call.id).status == "delivered"
+      assert {text, false} = call_tool(b, "inbox", %{})
+      assert [%{"request" => "do the thing"} = request] = JSON.decode!(text)["requests"]
+      refute Map.has_key?(request, "notes")
+
+      # Run the note's usual offer only after the request dispatcher has finished.
+      {:ok, note} = Hub.note(call.id, alice(), "later", dispatch: :none)
+      send(pid, barrier)
+      assert :delivered = Task.await(dispatch)
+      Hub.show_notes(call)
+      nid = to_string(note.id)
+      assert %{"meta" => %{"kind" => "note", "note_id" => ^nid}} = await_event(b)
+      assert shown(call.id) == [true]
+    end
+
+    test "Codex bundles only notes present at the offer, not one written before its ack" do
+      b = attach("bob", push: true, harness: "codex", ack: true)
+      call = ask()
+      {:ok, _} = Hub.note(call.id, alice(), "before push")
+      dispatch = Task.async(fn -> Hub.dispatch(call.id) end)
+      assert %{"meta" => %{"kind" => "request"}, "ref" => ref} = await_event(b)
+      {:ok, note} = Hub.note(call.id, alice(), "during push")
+      assert call!(call.id).status == "pending"
+      send_line(b, %{"type" => "ack", "ref" => ref, "taken" => true})
+
+      nid = to_string(note.id)
+      assert %{"meta" => %{"kind" => "note", "note_id" => ^nid}, "ref" => ref} = await_event(b)
+      assert shown(call.id) == [true, false]
+      send_line(b, %{"type" => "ack", "ref" => ref, "taken" => true})
+      assert :delivered = Task.await(dispatch)
+      assert shown(call.id) == [true, true]
+    end
+
     test "a push session gets a note on a request it has, framed as the caller's data" do
       call = ask()
       b = attach("bob", push: true)
