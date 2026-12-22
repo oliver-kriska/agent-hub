@@ -1647,8 +1647,10 @@ Check `hub status ID` for delivery. A block finds a name and never serves as an 
 
 The CLI and MCP client read `program_status` once per unambiguous pane through `rex` on
 PATH with a local Unix `REX_SERVER`, without starting Rex. They share a 275 ms budget and
-return only `sessions[].activity.state` and, when known, `activity.kind`. Missing, stale
-or conflicting mappings, multiple records, missing Rex and timeouts give `unknown`. No
+return only `sessions[].activity.state` and, when known, `activity.kind`. A pane needs
+one root record matching the session's harness. Among that harness's records, `blocked`
+takes precedence over `working`, then the root's state applies. Missing or conflicting
+mappings, missing Rex and timeouts give `unknown`. No
 terminal contents, program messages or process details go into the listing.
 
 The hub lists every name online, every endpoint it runs itself, and the offline names that

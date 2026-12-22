@@ -310,8 +310,30 @@ defmodule Hub.BlockLookupTest do
       assert read =~
                "--autostart=false --timeout 250ms api call -s #{@b1} com.superlogical.terminal.program_status"
 
+      root = %{"app" => "claude", "state" => "done"}
+      task = %{"id" => "task", "app" => "claude-code", "state" => "working"}
+      blocked = Map.put(record, "id", "task/step")
+      other = %{"app" => "amp", "state" => "blocked"}
+
+      for {records, expected} <- [
+            {[root, task], %{"state" => "working"}},
+            {[root, task, blocked], %{"state" => "blocked", "kind" => "question"}},
+            {[root, %{task | "state" => "error"}], %{"state" => "done"}},
+            {[root, Map.put(other, "id", "unrelated")], %{"state" => "done"}},
+            {[record, task], %{"state" => "blocked", "kind" => "question"}}
+          ] do
+        System.put_env("RESULT", JSON.encode!(%{records: records}))
+        result = JSON.decode!(RexActivity.add(text))
+
+        assert get_in(result, ["endpoints", Access.at(0), "sessions", Access.at(0), "activity"]) ==
+                 expected
+      end
+
       for bad <- [
             [],
+            [task],
+            [other, task],
+            [root, other],
             [record, record],
             [%{record | "effective_app" => "amp"}],
             [%{record | "state" => "private"}],

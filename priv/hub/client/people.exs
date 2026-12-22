@@ -499,17 +499,32 @@ defmodule RexActivity do
     args = ["--autostart=false", "--timeout", "250ms", "api", "call", "-s", block,
             "com.superlogical.terminal.program_status", JSON.encode!(%{block_id: block, args: %{}})]
     port = Port.open({:spawn_executable, rex}, [:binary, :exit_status, :stderr_to_stdout, args: args])
-    with {:ok, %{"records" => [%{"state" => state} = r]}} <- collect(port, deadline, ""),
-         true <- state in ~w(idle working done blocked error),
-         true <- is_binary(harness) and @apps[r["effective_app"] || r["app"]] == harness do
-      if state == "blocked" and r["kind"] in ~w(permission question auth),
-        do: %{"state" => state, "kind" => r["kind"]}, else: %{"state" => state}
-    else
+    case collect(port, deadline, "") do
+      {:ok, %{"records" => records}} when is_list(records) -> activity(records, harness)
       _ -> @unknown
     end
   rescue
     _ in [ArgumentError, ErlangError] -> @unknown
   end
+
+  # Rex omits the root's id. Even a task id without a slash is a child, not a root.
+  defp activity(records, harness) do
+    with [root] <- Enum.filter(records, &(is_map(&1) and not Map.has_key?(&1, "id"))),
+         true <- is_binary(harness) and app(root) == harness do
+      tree = for %{} = r <- records, app(r) == harness, do: r
+      active = Enum.find(tree, &(&1["state"] == "blocked")) || Enum.find(tree, &(&1["state"] == "working")) || root
+      state(active)
+    else
+      _ -> @unknown
+    end
+  end
+
+  defp app(r), do: @apps[r["effective_app"] || r["app"]]
+
+  defp state(%{"state" => "blocked", "kind" => kind}) when kind in ~w(permission question auth),
+    do: %{"state" => "blocked", "kind" => kind}
+  defp state(%{"state" => state}) when state in ~w(idle working done blocked error), do: %{"state" => state}
+  defp state(_), do: @unknown
 
   defp collect(port, deadline, data) do
     receive do
