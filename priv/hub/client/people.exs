@@ -498,10 +498,7 @@ defmodule RexActivity do
          "/" <> _ = rex <- System.find_executable("rex") do
       deadline = System.monotonic_time(:millisecond) + 275
       targets
-      |> Task.async_stream(fn {b, h} ->
-        if System.monotonic_time(:millisecond) < deadline,
-          do: {b, status(rex, b, h, deadline)}, else: {b, unknown("timeout")}
-      end, max_concurrency: 6, ordered: false)
+      |> Task.async_stream(fn {b, h} -> {b, status(rex, b, h, deadline)} end, max_concurrency: 6, ordered: false)
       |> then(fn results -> for {:ok, {b, activity}} <- results, into: %{}, do: {b, activity} end)
     else
       _ -> Map.new(targets, fn {b, _} -> {b, unknown("no_rex")} end)
@@ -509,16 +506,33 @@ defmodule RexActivity do
   end
 
   defp status(rex, block, harness, deadline) do
-    args = ["--autostart=false", "--timeout", "250ms", "api", "call", "-s", block,
-            "com.superlogical.terminal.program_status", JSON.encode!(%{block_id: block, args: %{}})]
-    port = Port.open({:spawn_executable, rex}, [:binary, :exit_status, :stderr_to_stdout, args: args])
-    case collect(port, deadline, "") do
-      {:ok, %{"records" => records}} when is_list(records) -> activity(records, harness)
+    with {:ok, %{"records" => records}} when is_list(records) <- call(rex, block, "program_status", deadline),
+         {:ok, owner, activity} <- activity(records, harness),
+         {:ok, process} when is_map(process) <- call(rex, block, "process", deadline) do
+      if current?(owner, process["foreground"]), do: activity, else: unknown("stale_owner")
+    else
+      %{"state" => "unknown"} = unknown -> unknown
       :timeout -> unknown("timeout")
       _ -> unknown("read_error")
     end
+  end
+
+  # A status can outlive the foreground program. Rex says to compare the name too: pids are reused.
+  defp current?(%{"pid" => pid, "name" => name}, %{"pid" => pid, "name" => name})
+       when is_integer(pid) and pid > 0 and is_binary(name) and name != "", do: true
+  defp current?(_, _), do: false
+
+  defp call(rex, block, method, deadline) do
+    args = ["--autostart=false", "--timeout", "250ms", "api", "call", "-s", block,
+            "com.superlogical.terminal." <> method, JSON.encode!(%{block_id: block, args: %{}})]
+    if System.monotonic_time(:millisecond) < deadline do
+      port = Port.open({:spawn_executable, rex}, [:binary, :exit_status, :stderr_to_stdout, args: args])
+      collect(port, deadline, "")
+    else
+      :timeout
+    end
   rescue
-    _ in [ArgumentError, ErlangError] -> unknown("read_error")
+    _ in [ArgumentError, ErlangError] -> :error
   end
 
   # Rex omits the root's id. Even a task id without a slash is a child, not a root.
@@ -527,7 +541,7 @@ defmodule RexActivity do
          true <- is_binary(harness) and app(root) == harness do
       tree = for %{} = r <- records, app(r) == harness, do: r
       active = Enum.find(tree, &(&1["state"] == "blocked")) || Enum.find(tree, &(&1["state"] == "working")) || root
-      state(active)
+      {:ok, root["owner"], state(active)}
     else
       [] -> unknown("no_record")
       false -> unknown("app_mismatch")

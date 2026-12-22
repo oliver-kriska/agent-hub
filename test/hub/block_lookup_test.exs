@@ -275,7 +275,7 @@ defmodule Hub.BlockLookupTest do
           &is_nil(elem(&1, 1))
         )
 
-    test "activity reads one local pane once and returns only known state and kind", %{
+    test "activity checks the root's owner and returns only known state, kind and reason", %{
       tmp_dir: tmp
     } do
       rex = Path.join(tmp, "rex")
@@ -284,6 +284,7 @@ defmodule Hub.BlockLookupTest do
       File.write!(rex, """
       #!/bin/sh
       echo "$*" >> '#{log}'
+      if [ "$8" = com.superlogical.terminal.process ]; then printf '%s' "$PROCESS"; exit; fi
       [ "$RESULT" != slow ] || exec /bin/sleep 1
       printf '%s' "$RESULT"
       """)
@@ -293,9 +294,12 @@ defmodule Hub.BlockLookupTest do
       env("REX_SERVER", "unix:///tmp/stand-in")
       pane = Map.put(s("claude:x-1111", @b1), "harness", "claude")
       text = directory([ep("here", [pane]), ep("there@elsewhere", [%{pane | "block" => @b2}])])
+      owner = %{"name" => "private", "pid" => 123}
+      env("PROCESS", JSON.encode!(%{foreground: owner}))
 
       record = %{
         "effective_app" => "claude-code",
+        "owner" => owner,
         "state" => "blocked",
         "kind" => "question",
         "msg" => "private"
@@ -305,12 +309,14 @@ defmodule Hub.BlockLookupTest do
       result = RexActivity.add(text)
       assert AgentList.text(result) =~ "blocked:question"
       refute result =~ "private"
-      assert [read] = File.read!(log) |> String.split("\n", trim: true)
+      assert [read, process] = File.read!(log) |> String.split("\n", trim: true)
 
       assert read =~
                "--autostart=false --timeout 250ms api call -s #{@b1} com.superlogical.terminal.program_status"
 
-      root = %{"app" => "claude", "state" => "done"}
+      assert process =~ "api call -s #{@b1} com.superlogical.terminal.process"
+
+      root = %{"app" => "claude", "state" => "done", "owner" => owner}
       task = %{"id" => "task", "app" => "claude-code", "state" => "working"}
       blocked = Map.put(record, "id", "task/step")
       other = %{"app" => "amp", "state" => "blocked"}
@@ -335,6 +341,9 @@ defmodule Hub.BlockLookupTest do
             {[other, task], "app_mismatch"},
             {[root, other], "several_roots"},
             {[record, record], "several_roots"},
+            {[Map.delete(record, "owner")], "stale_owner"},
+            {[%{root | "owner" => %{owner | "name" => "old"}}, blocked], "stale_owner"},
+            {[%{root | "owner" => %{owner | "pid" => 456}}, task], "stale_owner"},
             {[%{record | "effective_app" => "amp"}], "app_mismatch"},
             {[%{record | "state" => "private"}], "read_error"},
             {"bad", "read_error"},
@@ -355,6 +364,10 @@ defmodule Hub.BlockLookupTest do
         refute AgentList.text(json) =~ reason
         refute json =~ "private"
       end
+
+      System.put_env("RESULT", JSON.encode!(%{records: [record]}))
+      System.put_env("PROCESS", JSON.encode!(%{child: owner, foreground: nil}))
+      assert RexActivity.add(text) =~ "stale_owner"
 
       before = File.read!(log)
       assert RexActivity.add(directory([ep("a", [pane]), ep("b", [pane])])) =~ "shared_pane"
