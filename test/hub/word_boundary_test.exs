@@ -22,7 +22,7 @@ defmodule Hub.WordBoundaryTest do
      "a commit of its own: the gate's rename"},
     {~r{^(test/fixtures|rel/notices)/}, ~r/./,
      "copies: the migrations from before the extraction, the third-party notices", "never"},
-    {~r{^(docs/hub-quickstart\.md|docs/hub-brew-install\.md|README\.md|rel/overlays/README\.md)$},
+    {~r{^(docs/hub-quickstart\.md|docs/hub-reference\.md|docs/hub-brew-install\.md|README\.md|rel/overlays/README\.md)$},
      ~r/Coming from chief|Used chief before|this hub's earlier name|chief 0\.1\.0-pre\.|which are chief's|tested with chief|database of chief from before|chief proper's migrations/,
      "the way in for chief's users, chief's own history in its name, and the start's refusal as it reads",
      "never"},

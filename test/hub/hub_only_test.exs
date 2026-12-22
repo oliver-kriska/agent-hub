@@ -37,7 +37,7 @@ defmodule Hub.HubOnlyTest do
     assert config[:hub][:log_dir] == Path.join(home, "logs")
   end
 
-  # A real start, as the quick start does it (`mix run`), in its own BEAM with its own data directory: no chief process runs, and Oban runs
+  # A real start, as the reference does it (`mix run`), in its own BEAM with its own data directory: no chief process runs, and Oban runs
   # only the hub queue. It runs in
   # the dev env, so on a fresh clone it first compiles the dev build (minutes), and it waits
   # if another `mix` holds that build's lock. The probe returns, so `mix run` halts.

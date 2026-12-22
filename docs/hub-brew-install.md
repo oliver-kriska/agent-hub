@@ -223,7 +223,7 @@ is gone, and exits 1.
 **What only a reload does.** Amp loads a changed plugin only when the plugin is reloaded
 or its process starts again. From v0.1.0-pre.17, in Amp in a terminal, the plugin exits by
 itself at a turn's end once the hub runs the upgrade, and Amp starts the new version's
-(see [Upgrading in the quick start](hub-quickstart.md#upgrading); `HUB_AMP_SELF_RESTART=0`
+(see [Upgrading in the reference](hub-reference.md#upgrading); `HUB_AMP_SELF_RESTART=0`
 turns it off). In the desktop app, and from an older plugin, run `plugins: reload`. Until
 then its "answer with:" line names the old Cellar path. A request's `answer_with` names
 `/opt/homebrew/bin/hub`, so it stays right.
@@ -279,7 +279,7 @@ later version adds is linked at its first start. Starting the hub leaves live li
 another install or checkout alone. To switch them to Homebrew, run its `hubctl hub.setup`.
 
 **To go back:** use the database copy and install the archive of the old version as in the
-[rollback instructions](hub-quickstart.md#going-back). `brew switch` no longer exists, and after an upgrade the old
+[rollback instructions](hub-reference.md#going-back). `brew switch` no longer exists, and after an upgrade the old
 version is gone from the Cellar.
 
 ## Uninstall

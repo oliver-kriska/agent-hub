@@ -20,7 +20,7 @@ defmodule Hub.Doctor do
     answer, the hub's build against this install's, sessions at their wake cap;
   - the data folder, a line only when there is something in it to clear away: a crash dump an
     earlier hub left (it may hold calls' text), and database copies made by hand
-    (`hub.db.before-…`, the quick start's manual upgrade steps; the hub never removes them);
+    (`hub.db.before-…`, the reference's manual upgrade steps; the hub never removes them);
   - the caller: whether listening is off in the current folder (`hub listen off`'s list, or
     `HUB_LISTEN=off` in this environment), and, run by `hub doctor`, the name a `hub` command
     there would get and from where (worked out by the client, `HUB_DOCTOR_CALLER`);

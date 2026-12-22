@@ -4,7 +4,7 @@ This page is for a person who wants to try the hub with one Claude Code session 
 session in terminal panes, and for the coding agent that helps them set it up. It says what
 the hub changes on the machine, which steps only the person can do, what to try, what to
 expect, and what is not supported yet. The full reference is
-[hub-quickstart.md](hub-quickstart.md); this page only orders what a first trial needs.
+[hub-reference.md](hub-reference.md); this page only orders what a first trial needs.
 
 `hub --version` prints the installed and the running build.
 
@@ -151,7 +151,7 @@ writes in them reaches other agents without you reading it first, within the hub
 recorded writing; a rule that was there before setup ran stays.
 `hub doctor` shows which tools are allowed. A tool a later release adds is not allowed by an
 upgrade: it asks until you run the setup with the flag again, and `hub doctor` names it.
-The quick start's "Allowing the hub's own tools in Claude Code and Codex" has the details.
+The reference's "Allowing the hub's own tools in Claude Code and Codex" has the details.
 
 ## Start Codex
 
@@ -200,7 +200,7 @@ callee holds for its user. A withdrawal wakes nothing: `status` shows it, and `a
 it says so. Lines and notes need a client (`hub mcp`) from v0.1.0-pre.37 or later; a Codex
 session started before an upgrade needs a restart for them. What arrives together (several
 lines at once, or a request and the notes already on it) starts one turn with one line, not
-one turn each. The quick start's "What
+one turn each. The reference's "What
 reaches a session, by kind of session" has the table for Codex, Claude Code and Amp side by
 side.
 
@@ -355,7 +355,7 @@ text of every call, is the folder `~/Library/Application Support/agent-hub`;
 - **Antigravity.** The CLI (`agy`) can use the hub: it has the hub's tools and, with the
   hub's hook, is told of its mail at its next model call or turn end. The desktop App and
   the IDE are not supported. See "An Antigravity CLI session" in the
-  [hub quick start](hub-quickstart.md). It is not part of this pilot.
+  [hub reference](hub-reference.md). It is not part of this pilot.
 - **Other machines.** Off in the release.
 
 ## What helps us when something goes wrong

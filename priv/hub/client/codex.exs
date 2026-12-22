@@ -48,7 +48,7 @@ defmodule CodexHook do
   # parent thread's), so a switch back to an older thread through "← agents", which fires no
   # SessionStart, is seen at its next message; it writes only when the thread changed. No hook
   # fires when the user leaves a thread: until the next message, the file names the thread
-  # left (the quickstart says what a wake does then).
+  # left (the reference says what a wake does then).
   #
   # Only an interactive Codex writes: the nearest process above that is not a shell or
   # launcher must be `codex` (the npm package's too: its script execs the same binary) with no
@@ -89,7 +89,7 @@ defmodule CodexHook do
 
   # A hook halted at 3 s (a slow machine, a ps that hangs) records nothing: a UserPromptSubmit
   # that would have named another thread leaves the old one named until the next message.
-  # Acceptable: that thread stays loaded (or the /clear rule of the quickstart applies).
+  # Acceptable: that thread stays loaded (or the /clear rule of the reference applies).
   def run(socket) do
     # this hook's own start (its VM's), before stdin: of two hooks Codex started one after the
     # other, the later one's file is never replaced by the earlier one (they run async)

@@ -447,7 +447,7 @@ defmodule Mix.Tasks.Hub.Setup do
       any argument that is not an option; an --allow-tools= value other than read or all
 
     Add --dry-run to any of these to see each file and each rule before it changes.
-    In the quick start (docs/hub-quickstart.md): "Install", "An idle Claude Code session: the hub
+    In the reference (docs/hub-reference.md): "Install", "An idle Claude Code session: the hub
     hooks (opt-in)", "Allowing the hub's own tools in Claude Code and Codex (opt-in)", "An open
     Codex session: requests start a turn", "An Antigravity CLI session: mail at its next step".
     """

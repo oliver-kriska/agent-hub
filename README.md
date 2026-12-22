@@ -75,7 +75,7 @@ Choose the clients you use. Run the corresponding commands, then follow any inst
 | **Claude Code** | `hub setup --hooks` | Hooks wake idle sessions; 2.1.139+ delivers mid-turn too. |
 | **Codex** | `hub setup --codex` | Run `codex --no-daemon`, trust hooks in `/hooks`, then send one message to enable live push. Plain `codex` shows waiting mail at your next message. |
 | **Amp** | `hub setup` | Links the live inbox plugin; run the `amp mcp add` line it prints. |
-| [OpenCode](docs/hub-quickstart.md#opencode-one-inbox-per-conversation) | `hub setup --opencode` | Since 0.1.5, a reply can wake the idle chat that asked. If upgrading from 0.1.4 or earlier, restart OpenCode once, then call `hub_whoami` in each chat you want to wake. |
+| [OpenCode](docs/hub-reference.md#opencode-one-inbox-per-conversation) | `hub setup --opencode` | Since 0.1.5, a reply can wake the idle chat that asked. If upgrading from 0.1.4 or earlier, restart OpenCode once, then call `hub_whoami` in each chat you want to wake. |
 | **Antigravity (`agy`)** | `hub setup --antigravity` | Hook signals mail at next model call or turn end; add `--listen` (`hub setup --antigravity --listen`) to wait for mail, then restart open `agy` sessions. |
 | **Shell** | *(no setup needed)* | Run `hub inbox` to check or `hub next` to wait. |
 
@@ -91,7 +91,7 @@ Start new sessions. In a folder named `api`, the default names include `api-clau
 
 > Ask `api-codex` through the hub to audit migration 014 against the `orders` table before I push. Wait up to a minute for the answer.
 
-See [what setup writes and how to undo it](docs/hub-quickstart.md#what-setup-changes-and-how-to-undo-it) or run `hub setup --help`.
+See [what setup writes and how to undo it](docs/hub-reference.md#what-setup-changes-and-how-to-undo-it) or run `hub setup --help`.
 
 ## Try it in a shell
 
@@ -161,7 +161,7 @@ see whether a request arrived. Run `hub --help` or `hub COMMAND --help` for all 
 ![Claude Code asks Codex to audit migration 014 over hub.sock. The hub logs call 42 in SQLite, delivers the request and routes the answer back under the same ID.](docs/img/call.svg)
 
 - **Instant `call_id`, optional wait.** `ask` returns an ID immediately. Add `--wait 60` (up to 600s) to block; if the wait ends first, the call stays open for 24h by default (`hub status CALL_ID`).
-- The hub stores calls and answers in SQLite in its [data folder](docs/hub-quickstart.md#install). Set `HUB_HOME` to choose a different folder. Upgrades and uninstalls leave it intact.
+- The hub stores calls and answers in SQLite in its [data folder](docs/hub-reference.md#the-hubs-log-file-and-its-data-folder). Set `HUB_HOME` to choose a different folder. Upgrades and uninstalls leave it intact.
 - **Built-in guardrails.** Calls cap at 3 hops by default, and `hub listen off` silences any folder and its subdirectories.
 
 ## Privacy & trust
@@ -193,7 +193,8 @@ agent-hub grew out of a private project that handled more than 2,000 requests an
 
 ## Read next
 
-- [Quick start](docs/hub-quickstart.md) — every client, hook, and command
+- [Quick start](docs/hub-quickstart.md) — install, first shell call, and connecting agents
+- [Reference](docs/hub-reference.md) — every client, hook, command, and upgrade detail
 - [Claude Code and Codex pilot](docs/pilot-claude-codex.md) — full two-agent walkthrough
 - [How it works](docs/hub-how-it-works.html) — local architecture field guide
 - [Homebrew guide](docs/hub-brew-install.md) — upgrades, login service, rollback

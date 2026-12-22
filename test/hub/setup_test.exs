@@ -2657,8 +2657,8 @@ defmodule Hub.SetupTest do
       assert Hub.Setup.Allow.explain(:read, limits) =~ Hub.Setup.Allow.not_requests()
     end
 
-    test "the quick start sections it names are headings there" do
-      [_, names] = String.split(Setup.help(), "In the quick start (docs/hub-quickstart.md):")
+    test "the reference sections it names are headings there" do
+      [_, names] = String.split(Setup.help(), "In the reference (docs/hub-reference.md):")
 
       names =
         Regex.scan(~r/"([^"]+)"/, String.replace(names, ~r/\s+/, " ")) |> Enum.map(&List.last/1)
@@ -2666,7 +2666,7 @@ defmodule Hub.SetupTest do
       assert length(names) == 5
 
       headings =
-        File.read!(Path.expand("../../docs/hub-quickstart.md", __DIR__))
+        File.read!(Path.expand("../../docs/hub-reference.md", __DIR__))
         |> String.split("\n")
         |> Enum.filter(&String.starts_with?(&1, "## "))
 

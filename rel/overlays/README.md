@@ -26,7 +26,7 @@ shasum -a 256 -c "agent-hub-$V-macos-arm64.tar.gz.sha256" &&
   ln -sfn "agent-hub-$V" current
 ```
 
-Stop if the checksum fails. This archive has no Developer ID signature or Apple notarization. Browsers normally mark macOS downloads for quarantine; `curl` does not. Neither a missing warning nor a matching checksum identifies the developer. If Gatekeeper blocks the archive, do not run it: build it from the [source repository](https://github.com/oliver-kriska/agent-hub) instead (“From source” in its `docs/hub-quickstart.md`).
+Stop if the checksum fails. This archive has no Developer ID signature or Apple notarization. Browsers normally mark macOS downloads for quarantine; `curl` does not. Neither a missing warning nor a matching checksum identifies the developer. If Gatekeeper blocks the archive, do not run it: build it from the [source repository](https://github.com/oliver-kriska/agent-hub) instead (“From source” in its `docs/hub-reference.md`).
 
 For an archive install, run `export PATH="$HOME/.local/agent-hub/current/bin:$PATH"` in both terminals below. The `current` path stays the same on upgrade.
 
