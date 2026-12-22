@@ -329,25 +329,37 @@ defmodule Hub.BlockLookupTest do
                  expected
       end
 
-      for bad <- [
-            [],
-            [task],
-            [other, task],
-            [root, other],
-            [record, record],
-            [%{record | "effective_app" => "amp"}],
-            [%{record | "state" => "private"}],
-            "bad",
-            "slow"
+      for {bad, reason} <- [
+            {[], "no_record"},
+            {[task], "no_record"},
+            {[other, task], "app_mismatch"},
+            {[root, other], "several_roots"},
+            {[record, record], "several_roots"},
+            {[%{record | "effective_app" => "amp"}], "app_mismatch"},
+            {[%{record | "state" => "private"}], "read_error"},
+            {"bad", "read_error"},
+            {"slow", "timeout"}
           ] do
         System.put_env("RESULT", if(is_list(bad), do: JSON.encode!(%{records: bad}), else: bad))
-        assert RexActivity.add(text) =~ ~s("state":"unknown")
+        json = RexActivity.add(text)
+
+        assert get_in(JSON.decode!(json), [
+                 "endpoints",
+                 Access.at(0),
+                 "sessions",
+                 Access.at(0),
+                 "activity"
+               ]) ==
+                 %{"state" => "unknown", "reason" => reason}
+
+        refute AgentList.text(json) =~ reason
+        refute json =~ "private"
       end
 
       before = File.read!(log)
-      assert RexActivity.add(directory([ep("a", [pane]), ep("b", [pane])])) =~ "unknown"
+      assert RexActivity.add(directory([ep("a", [pane]), ep("b", [pane])])) =~ "shared_pane"
       env("REX_SERVER", "tcp://elsewhere")
-      assert RexActivity.add(text) =~ "unknown"
+      assert RexActivity.add(text) =~ "no_rex"
       assert File.read!(log) == before
     end
 

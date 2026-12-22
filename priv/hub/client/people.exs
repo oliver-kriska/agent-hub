@@ -454,7 +454,7 @@ defmodule RexActivity do
   @apps %{"claude-code" => "claude", "claude" => "claude", "amp" => "amp", "codex" => "codex",
           "antigravity" => "antigravity", "opencode" => "opencode"}
   @block ~r/\Ablock:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/
-  @unknown %{"state" => "unknown"}
+  defp unknown(reason), do: %{"state" => "unknown", "reason" => reason}
 
   def add(text) do
     with true <- String.contains?(text, "\"block\""),
@@ -464,7 +464,7 @@ defmodule RexActivity do
       rows = Enum.map(endpoints, fn e ->
         case local(e) do
           [] -> e
-          sessions -> Map.put(e, "sessions", Enum.map(sessions, &Map.put(&1, "activity", Map.get(states, &1["block"], @unknown))))
+          sessions -> Map.put(e, "sessions", Enum.map(sessions, &Map.put(&1, "activity", Map.get(states, &1["block"], unknown("no_pane")))))
         end
       end)
       JSON.encode!(%{listing | "endpoints" => rows})
@@ -474,24 +474,37 @@ defmodule RexActivity do
   end
 
   defp local(%{"kind" => "session", "sessions" => list, "name" => name}) when is_list(list) and is_binary(name),
-    do: if(String.contains?(name, "@") or not Enum.all?(list, &is_map/1), do: [], else: list)
+    do: if(name == "" or String.contains?(name, "@") or not Enum.all?(list, &is_map/1), do: [], else: list)
   defp local(_), do: []
 
   defp read(panes) do
+    {targets, skipped} =
+      panes
+      |> Enum.group_by(&String.downcase(&1["block"]))
+      |> Enum.reduce({%{}, %{}}, fn
+        {b, [%{"block" => b, "harness" => h}]}, {targets, skipped} when is_binary(h) ->
+          if Regex.match?(@block, b), do: {Map.put(targets, b, h), skipped}, else: {targets, skipped}
+        {_, [_, _ | _] = shared}, {targets, skipped} ->
+          {targets, Enum.reduce(shared, skipped, &Map.put(&2, &1["block"], unknown("shared_pane")))}
+        _, acc -> acc
+      end)
+
+    Map.merge(skipped, lookup(targets))
+  end
+
+  defp lookup(targets) when map_size(targets) == 0, do: %{}
+  defp lookup(targets) do
     with "unix:///" <> _ <- System.get_env("REX_SERVER"),
          "/" <> _ = rex <- System.find_executable("rex") do
       deadline = System.monotonic_time(:millisecond) + 275
-      panes
-      |> Enum.group_by(&String.downcase(&1["block"]))
-      |> Task.async_stream(fn
-        {b, [%{"block" => b, "harness" => h}]} ->
-          if Regex.match?(@block, b) and System.monotonic_time(:millisecond) < deadline,
-            do: {b, status(rex, b, h, deadline)}
-        _ -> nil
+      targets
+      |> Task.async_stream(fn {b, h} ->
+        if System.monotonic_time(:millisecond) < deadline,
+          do: {b, status(rex, b, h, deadline)}, else: {b, unknown("timeout")}
       end, max_concurrency: 6, ordered: false)
       |> then(fn results -> for {:ok, {b, activity}} <- results, into: %{}, do: {b, activity} end)
     else
-      _ -> %{}
+      _ -> Map.new(targets, fn {b, _} -> {b, unknown("no_rex")} end)
     end
   end
 
@@ -501,10 +514,11 @@ defmodule RexActivity do
     port = Port.open({:spawn_executable, rex}, [:binary, :exit_status, :stderr_to_stdout, args: args])
     case collect(port, deadline, "") do
       {:ok, %{"records" => records}} when is_list(records) -> activity(records, harness)
-      _ -> @unknown
+      :timeout -> unknown("timeout")
+      _ -> unknown("read_error")
     end
   rescue
-    _ in [ArgumentError, ErlangError] -> @unknown
+    _ in [ArgumentError, ErlangError] -> unknown("read_error")
   end
 
   # Rex omits the root's id. Even a task id without a slash is a child, not a root.
@@ -515,7 +529,9 @@ defmodule RexActivity do
       active = Enum.find(tree, &(&1["state"] == "blocked")) || Enum.find(tree, &(&1["state"] == "working")) || root
       state(active)
     else
-      _ -> @unknown
+      [] -> unknown("no_record")
+      false -> unknown("app_mismatch")
+      _ -> unknown("several_roots")
     end
   end
 
@@ -524,7 +540,7 @@ defmodule RexActivity do
   defp state(%{"state" => "blocked", "kind" => kind}) when kind in ~w(permission question auth),
     do: %{"state" => "blocked", "kind" => kind}
   defp state(%{"state" => state}) when state in ~w(idle working done blocked error), do: %{"state" => state}
-  defp state(_), do: @unknown
+  defp state(_), do: unknown("read_error")
 
   defp collect(port, deadline, data) do
     receive do
@@ -533,7 +549,7 @@ defmodule RexActivity do
       {^port, {:exit_status, 0}} -> JSON.decode(data)
       {^port, {:exit_status, _}} -> :error
     after
-      max(0, deadline - System.monotonic_time(:millisecond)) -> Port.close(port); :error
+      max(0, deadline - System.monotonic_time(:millisecond)) -> Port.close(port); :timeout
     end
   end
 end
