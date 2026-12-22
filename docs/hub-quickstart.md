@@ -34,7 +34,7 @@ own Erlang and Elixir with no GitHub account needed; choose a version from the
 Set `V` on the first line to that version without the leading `v`. For example:
 
 ```sh
-V=0.1.7 &&
+V=0.1.8 &&
   [ -n "$V" ] &&
   mkdir -p ~/.local/agent-hub && cd ~/.local/agent-hub &&
   curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz" &&
@@ -71,7 +71,7 @@ includes Linux arm64 and x86_64 archives. On Linux, 0.1.4 and 0.1.5 support arm6
 Run this as yourself in an empty download folder. `uname -m` selects the archive:
 
 ```sh
-V=0.1.7
+V=0.1.8
 base="$HOME/.local/agent-hub"
 case $(uname -m) in
   aarch64) arch=arm64 ;;

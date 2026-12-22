@@ -306,7 +306,7 @@ defmodule HubMcpRouted do
 
       {:ok, %{"method" => "initialize", "id" => id} = m} ->
         respond(id, %{"protocolVersion" => HubMcp.protocol_version(m),
-                      "capabilities" => %{"tools" => %{}}, "serverInfo" => %{"name" => "hub", "version" => "0.1.7"},
+                      "capabilities" => %{"tools" => %{}}, "serverInfo" => %{"name" => "hub", "version" => "0.1.8"},
                       "instructions" => instructions(state)})
         state
 
