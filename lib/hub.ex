@@ -2783,21 +2783,20 @@ defmodule Hub do
         end
       end)
 
-    case result do
-      :done -> :ok
-      :offer -> show_notes_safely(call)
-      :lost -> delivered_after_close(call.id, how)
-    end
+    if result == :lost, do: delivered_after_close(call.id, how)
+    if result != :done, do: show_notes_safely(call)
   end
 
+  # An inbox can win the delivery mark after taking its snapshot but before the
+  # push ack. Offer notes that missed that snapshot too. `show_notes` checks the
+  # current status and session, so nothing goes out on a closed request.
   defp finish_request(call, how, _cutoff) do
-    if mark_delivered(call, how) == 1 and call.to_kind == "session", do: show_notes_safely(call)
+    mark_delivered(call, how)
+    if call.to_kind == "session", do: show_notes_safely(call)
   end
 
   defp mark_delivered(call, how) do
-    count = record_delivery(call, how)
-    if count == 0, do: delivered_after_close(call.id, how)
-    count
+    if record_delivery(call, how) == 0, do: delivered_after_close(call.id, how)
   end
 
   defp record_delivery(call, how) do

@@ -29,6 +29,15 @@ defmodule Hub.NotesTest do
   defp call!(id), do: Hub.repo().get!(Call, id)
   defp shown(call_id), do: Enum.map(Hub.notes([call_id]), & &1.shown)
 
+  defp take_note(sock, note, dispatch) do
+    nid = to_string(note.id)
+    assert %{"meta" => %{"kind" => "note", "note_id" => ^nid}, "ref" => ref} = await_event(sock)
+    assert [%{id: id}] = Enum.reject(Hub.notes([note.call_id]), & &1.shown)
+    assert id == note.id
+    send_line(sock, %{"type" => "ack", "ref" => ref, "taken" => true})
+    assert :delivered = Task.await(dispatch)
+  end
+
   # Delivered, and the dispatch that delivered it (which shows the notes after) has finished.
   defp delivered(call_id) do
     eventually(fn -> call!(call_id).status == "delivered" end)
@@ -197,13 +206,29 @@ defmodule Hub.NotesTest do
       {:ok, note} = Hub.note(call.id, alice(), "during push")
       assert call!(call.id).status == "pending"
       send_line(b, %{"type" => "ack", "ref" => ref, "taken" => true})
-
-      nid = to_string(note.id)
-      assert %{"meta" => %{"kind" => "note", "note_id" => ^nid}, "ref" => ref} = await_event(b)
-      assert shown(call.id) == [true, false]
-      send_line(b, %{"type" => "ack", "ref" => ref, "taken" => true})
-      assert :delivered = Task.await(dispatch)
+      take_note(b, note, dispatch)
       assert shown(call.id) == [true, true]
+    end
+
+    for harness <- ~w(codex claude) do
+      test "a note missed by the inbox that took the request before #{harness}'s push ack" do
+        b = attach("bob", push: true, harness: unquote(harness), ack: true)
+        call = ask()
+        dispatch = Task.async(fn -> Hub.dispatch(call.id) end)
+        assert %{"meta" => %{"kind" => "request"}, "ref" => ref} = await_event(b)
+
+        # The inbox reply is already on the wire when the note arrives. Its ack
+        # marks the request delivered before the push can do so.
+        batch = Hub.inbox("bob")
+        assert [%{status: "pending"}] = batch.requests
+        assert batch.notes == []
+        {:ok, note} = Hub.note(call.id, alice(), "missed the inbox")
+        :ok = Hub.taken(batch, %{"how" => "inbox"})
+        assert call!(call.id).status == "delivered"
+        send_line(b, %{"type" => "ack", "ref" => ref, "taken" => true})
+        take_note(b, note, dispatch)
+        assert shown(call.id) == [true]
+      end
     end
 
     test "a push session gets a note on a request it has, framed as the caller's data" do
