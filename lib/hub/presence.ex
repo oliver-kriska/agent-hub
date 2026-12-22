@@ -621,12 +621,18 @@ defmodule Hub.Presence do
         if pid == self() or v[:holder] or (which != :waiting and not for?(to, number, bound)) do
           {took, bound, told}
         else
-          case offer_one(pid, event, which) do
+          # A report can move this connection while the offer waits in its mailbox.
+          # Only a waiting ask goes by call id alone.
+          target = if which == :waiting, do: :waiting, else: {:session, number}
+
+          case offer_one(pid, event, target) do
             [how] ->
-              # the number the connection counted as when it took it (a report may land
-              # between the read above and the offer)
-              number = how["session"] || number
-              how = if number, do: Map.put(how, "session", number), else: how
+              # Keep the number checked before the write, even if it changed during it.
+              number = if which == :waiting, do: how["session"] || number, else: number
+
+              how =
+                if number, do: Map.put(how, "session", number), else: Map.delete(how, "session")
+
               {[how | took], bound || number, told}
 
             {:capped, t} ->

@@ -449,14 +449,14 @@ defmodule Hub.Conn do
 
   # Sent and not confirmed: the listener ended before showing it. Nothing was marked, so it
   # stays where it was (an offer counts as not taken and is retried); its wake was not used.
-  defp unconfirmed(%{acks: acks} = state) do
+  defp unconfirmed(%{acks: acks}) do
     Enum.each(acks, fn
-      {_ref, {:offer, from, _how, meta, woke, _deadline}} ->
+      {_ref, {:offer, from, _how, _meta, woke, _deadline}} ->
         GenServer.reply(from, false)
-        give_back(state, meta, woke)
+        give_back(woke)
 
       {_ref, {:batch, batch, _how}} ->
-        give_back_batch(batch[:wake_counted])
+        give_back(batch[:wake_counted])
     end)
   end
 
@@ -562,7 +562,7 @@ defmodule Hub.Conn do
               plain: true
             )
 
-        give_back(state, meta, woke)
+        give_back(woke)
         {:noreply, along_acked(%{state | acks: acks}, ref, false)}
 
       # an `ask` to several whose result was never confirmed (`hold_answers/4`): let go
@@ -731,6 +731,18 @@ defmodule Hub.Conn do
   # arrive twice. The check comes right before the write, after the wait's own read.
   @impl true
   def handle_call({:offer, event, deadline, which}, from, %{mode: :attached} = state) do
+    if moved?(state, which),
+      do: {:reply, false, state},
+      else: offer(state, from, event, deadline, which)
+  end
+
+  def handle_call({:offer, _event, _deadline, _which}, _from, state), do: {:reply, false, state}
+
+  # Check again after any slow reads: a hook may have reported a new session meanwhile.
+  defp moved?(state, {:session, number}), do: Hub.Numbers.of(state.ep) != number
+  defp moved?(_state, _which), do: false
+
+  defp offer(state, from, event, deadline, which) do
     meta = event["meta"] || %{}
     # a held `listen` takes nothing from an offer: it looks whether to wake its conversation
     state = poke_listens(state)
@@ -794,8 +806,8 @@ defmodule Hub.Conn do
                 wait = if shared?, do: Map.put(wait, :held_beside, held_beside(state)), else: wait
                 {text, along} = Hub.Tools.wait_result(wait, event, along)
 
-                if late?(deadline) do
-                  give_back(state, meta, woke)
+                if late?(deadline) or moved?(state, which) do
+                  give_back(woke)
                   {:reply, false, state}
                 else
                   stop_timers(wait)
@@ -815,7 +827,7 @@ defmodule Hub.Conn do
                     end
 
                   sent? = result(state.sock, ref, text, false, extra) == :ok
-                  unless sent?, do: give_back(state, meta, woke)
+                  unless sent?, do: give_back(woke)
 
                   if wait.type == :any do
                     Hub.Presence.done_waiting(state.ep.name, ref)
@@ -872,8 +884,12 @@ defmodule Hub.Conn do
 
                 # the event and its lines in one write: all of them out, or the event not
                 lines = Enum.map(along, &Hub.Adapter.Session.line_event/1)
-                sent? = not late?(deadline) and write_all(state.sock, [event | lines]) == :ok
-                unless sent?, do: give_back(state, meta, woke)
+
+                sent? =
+                  not late?(deadline) and not moved?(state, which) and
+                    write_all(state.sock, [event | lines]) == :ok
+
+                unless sent?, do: give_back(woke)
                 along = if sent?, do: along, else: []
 
                 if sent? and ref, do: {:ack, ref, woke, along}, else: {:sent, sent?, along}
@@ -907,8 +923,6 @@ defmodule Hub.Conn do
         {:reply, false, state}
     end
   end
-
-  def handle_call({:offer, _event, _deadline, _which}, _from, state), do: {:reply, false, state}
 
   # The quiet lines this session has not seen (`Hub.say/2` with `quiet: true`): they wake
   # nothing, so they go along with what reaches it for another reason. A failed read sends
@@ -1014,7 +1028,7 @@ defmodule Hub.Conn do
   defp own_wake(state, _wait, meta), do: wake(state, meta)
 
   # An item other names started counts against this session's wake cap (`Hub.WakeCap`):
-  # `{:ok, token, notice}` (`token`: the wake counted, nil when none was; `notice`: what the
+  # `{:ok, counted, notice}` (`counted`: {key, token}, nil when none was; `notice`: what the
   # cap held, for the first item pushed after a hold, else nil), or `{:capped, free_in_ms}`
   # (not counted, and held), or `{:capped, free_in_ms, told}` (not counted, and held; `told`:
   # what the offer round tells the sender if no connection takes it, `Hub.Presence`). An
@@ -1035,7 +1049,7 @@ defmodule Hub.Conn do
             {:capped, free_in, told}
 
           {:ok, token, notice} ->
-            {:ok, token, notice}
+            {:ok, {key, token}, notice}
 
           # counted for this session already (another of its connections took it), or not
           # counted at all (the cap is off, the counter did not answer): free here
@@ -1045,15 +1059,13 @@ defmodule Hub.Conn do
     end
   end
 
-  # a wake counted for an item that did not go out (late, or the write failed) goes back
-  # (`Hub.WakeCap.give_back/2` ignores a nil token: nothing was counted)
-  defp give_back(state, _meta, {:ok, token, _}),
-    do: Hub.WakeCap.give_back(Hub.WakeCap.key(state.ep), token)
+  # Return it to the session that paid for the wake, even if the connection moved.
+  defp give_back({:ok, counted, _}), do: give_back(counted)
+  defp give_back({key, token}), do: Hub.WakeCap.give_back(key, token)
+  defp give_back(nil), do: :ok
 
-  defp give_back_wake(state, {:ok, token, _}),
-    do: Hub.WakeCap.give_back_wake(Hub.WakeCap.key(state.ep), token)
-
-  defp give_back_wake(_state, _woke), do: :ok
+  defp give_back_wake({:ok, {key, token}, _}), do: Hub.WakeCap.give_back_wake(key, token)
+  defp give_back_wake({:ok, nil, _}), do: :ok
 
   # The first item pushed after a hold says, before the hub's frame, what the cap held: a
   # statement of the hub's, as the batch's `wake_cap` field is for a wait. To a Codex session's
@@ -1379,12 +1391,12 @@ defmodule Hub.Conn do
         taken? =
           cond do
             late?(deadline + @send_timeout_ms + 1_000) ->
-              give_back(state, meta, woke)
+              give_back(woke)
               false
 
             refused? ->
               GenServer.reply(from, false)
-              give_back(state, meta, woke)
+              give_back(woke)
               if meta["kind"] == "answer", do: Hub.answer_refused_async(meta["call_id"], self())
               false
 
@@ -1394,7 +1406,7 @@ defmodule Hub.Conn do
               # what waits together): one turn counts one wake, so this item's goes back; only
               # the wake: the item was taken, and a held notice it carried was said in that turn
               if msg["joined"] == true and is_map(how) and how["how"] == "push",
-                do: give_back_wake(state, woke)
+                do: give_back_wake(woke)
 
               true
           end
@@ -2325,7 +2337,7 @@ defmodule Hub.Conn do
       cond do
         result(state.sock, ref, text, false) != :ok ->
           # the wake this batch counted (`Hub.Tools`) was not used
-          give_back_batch(batch[:wake_counted])
+          give_back(batch[:wake_counted])
           state
 
         ack == true ->
@@ -2337,9 +2349,6 @@ defmodule Hub.Conn do
       end
     end)
   end
-
-  defp give_back_batch({key, token}), do: Hub.WakeCap.give_back(key, token)
-  defp give_back_batch(_), do: :ok
 
   # The reply reached the client; if marking it taken fails, the requests stay listed and the
   # answers are handed out again (at least once), so only log it.

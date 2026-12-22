@@ -2359,7 +2359,10 @@ defmodule Hub do
   defp get_call(_), do: {:error, "call_id is required (a number)"}
 
   defp after_commit(%Call{} = call, opts) do
-    case Keyword.get(opts, :dispatch, :inline) do
+    # A nested transaction has not committed yet. Leave its due row for the sweep.
+    dispatch = if repo().in_transaction?(), do: :none, else: Keyword.get(opts, :dispatch, :inline)
+
+    case dispatch do
       :inline ->
         withdraw_replaced(call)
         dispatch(call.id)
@@ -2721,9 +2724,8 @@ defmodule Hub do
   defp run_dispatch(%Call{status: "pending"} = call) do
     case safely(fn -> adapter(call.to_kind).deliver_request(call) end) |> with_meta() do
       {:ok, how} ->
-        if mark(call, "pending", "delivered", delivered_set(call, how), how) == 0,
-          do: delivered_after_close(call.id),
-          else: if(call.to_kind == "session", do: notes_after(call, how))
+        if mark_delivered(call, how) == 1 and call.to_kind == "session",
+          do: notes_after(call, how)
 
         :delivered
 
@@ -2773,23 +2775,29 @@ defmodule Hub do
     end
   end
 
+  defp mark_delivered(call, how) do
+    set = [status: "delivered", delivered_at: now()]
+    count = mark(call, "pending", "delivered", set, how)
+    if count == 0, do: delivered_after_close(call.id, how)
+    count
+  end
+
   # The call closed while its request was being delivered (pushed, taken by a waiting
   # `inbox`, or listed by one). A session that just got the request was not told of a cancel
   # (its delivery was not recorded when the cancel committed): record it, so the cancel is
   # offered now and, if no connection takes it, listed by the next `inbox`.
-  defp delivered_after_close(call_id) do
+  defp delivered_after_close(call_id, how) do
     now = now()
 
-    repo().update_all(
-      from(c in Call,
+    query =
+      from c in Call,
         where: c.id == ^call_id and c.status == "cancelled" and is_nil(c.delivered_at)
-      ),
-      set: [delivered_at: now, updated_at: now]
-    )
 
-    case repo().get(Call, call_id) do
-      %Call{status: "cancelled"} = call -> notify_cancelled(call)
-      _ -> :ok
+    query = bind_session(query, how["session"])
+
+    case repo().update_all(query, set: [delivered_at: now, updated_at: now]) do
+      {1, _} -> notify_cancelled(repo().get!(Call, call_id))
+      {0, _} -> :ok
     end
   end
 
@@ -2883,39 +2891,23 @@ defmodule Hub do
     count
   end
 
-  # A request's first delivery binds it to the number of the session that took it
-  # (`Hub.Numbers`); one taken by a connection without a number stays unbound. Only where it is
-  # still unbound: a held `listen` may have claimed it since `call` was read (`agy_wake/1`).
-  defp delivered_set(call, how) do
-    set = [status: "delivered", delivered_at: now()]
-
-    case how do
-      %{"session" => number} when is_binary(number) and is_nil(call.to_session) ->
-        [{:bind_session, number} | set]
-
-      _ ->
-        set
-    end
-  end
-
   defp mark(call, status, event, set, how \\ %{}) do
-    {bind, set} = Keyword.pop(set, :bind_session)
     query = from(c in Call, where: c.id == ^call.id and c.status == ^status)
-
-    # one update: the number only where none is there (a claim's stays)
-    query =
-      if bind,
-        do:
-          from(c in query,
-            update: [set: [to_session: fragment("coalesce(?, ?)", c.to_session, ^bind)]]
-          ),
-        else: query
-
+    query = bind_session(query, how["session"])
     {count, _} = repo().update_all(query, set: set ++ [updated_at: now()])
 
     if count == 1, do: log(call.id, event, system("dispatch"), nil, how)
     count
   end
+
+  # Bind in the delivery update, even when a cancel won the race. A held `listen` may
+  # have claimed the request since it was read (`agy_wake/1`): that claim stays.
+  defp bind_session(query, number) when is_binary(number) do
+    from c in query,
+      update: [set: [to_session: fragment("coalesce(?, ?)", c.to_session, ^number)]]
+  end
+
+  defp bind_session(query, _), do: query
 
   defp retry(call, status, counter, reason) do
     attempts = Map.fetch!(call, counter) + 1
@@ -5045,10 +5037,7 @@ defmodule Hub do
   withdrawn requests are not listed again.
   """
   def taken(%{requests: requests, answers: answers} = batch, how \\ %{}) do
-    for c <- requests, c.status == "pending" do
-      if mark(c, "pending", "delivered", delivered_set(c, how), how) == 0,
-        do: delivered_after_close(c.id)
-    end
+    for c <- requests, c.status == "pending", do: mark_delivered(c, how)
 
     Enum.each(answers, &mark_answer_delivered(&1, how))
 
