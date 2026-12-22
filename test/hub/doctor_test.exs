@@ -280,8 +280,41 @@ defmodule Hub.DoctorTest do
       assert %{fix: "this hub does not restart by itself: " <> _} =
                hub_build!(ctx, hub, %{"installed" => mine, "restarts" => "by_hand"})
 
-      assert %{fix: "nothing to do for the hub (it runs the installed build); " <> _} =
+      # the hub newer, the same release of another commit, or a build that names no release
+      for hub <- [
+            "agent-hub 0.1.0-pre.31 (commit c)",
+            "agent-hub 0.1.0-pre.30 (commit z)",
+            "agent-hub checkout (commit d)"
+          ],
+          restarts <- ~w(itself by_hand) do
+        assert %{fix: "nothing to do for the hub (it runs the installed build); " <> _} =
+                 hub_build!(ctx, hub, %{"installed" => hub, "restarts" => restarts})
+      end
+    end
+
+    test "just upgraded, the hub has not read the new build yet: that first, another install after",
+         ctx do
+      hub = "agent-hub 0.1.0-pre.29 (commit a)"
+
+      another =
+        "if this line still shows after 2 minutes, this install is another one: check which `hub`"
+
+      assert %{status: :warn, found: found, fix: fix} =
                hub_build!(ctx, hub, %{"installed" => hub, "restarts" => "itself"})
+
+      assert found =~ "(the hub is older)"
+      assert fix =~ ~r/\Anothing to do right after an upgrade: /
+
+      assert fix =~
+               "restarts onto a new one by itself within about 2 minutes, or once the turns " <>
+                 "it started have ended; " <> another
+
+      # no restart is promised, and no stop is advised before the hub has read the build
+      assert %{fix: fix} = hub_build!(ctx, hub, %{"installed" => hub, "restarts" => "by_hand"})
+      assert fix =~ ~r/\Aright after an upgrade, run this again in a minute: /
+      assert fix =~ "(this hub does not restart by itself); " <> another
+      refute fix =~ "nothing to do"
+      refute fix =~ "within about 2 minutes"
     end
   end
 

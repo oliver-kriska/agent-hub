@@ -2448,7 +2448,9 @@ command line it cannot run). `hub doctor --json` prints the same as one object,
 
 Right after an upgrade `hub.build` is a `warn` until the hub runs the new build. Its fix
 line says whether the hub restarts onto it by itself (then there is nothing to do) or must
-be stopped and started.
+be stopped and started. The hub reads the installed build every 30 seconds; until it has read
+a newer release, the line says that first. If that line still shows after 2 minutes, this
+`hub doctor` is probably from another install.
 
 It judges everything against the install it runs from. From a checkout it calls a Homebrew
 setup "another install's", which is true there and nothing to fix.

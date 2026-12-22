@@ -389,10 +389,28 @@ defmodule Hub.Doctor do
   defp build_fix(_hub, %{build: mine} = opts, %{"installed" => mine}),
     do: "this hub does not restart by itself: stop it and start this install's: #{opts.start}"
 
-  defp build_fix(hub, _opts, %{"installed" => hub}),
-    do:
-      "nothing to do for the hub (it runs the installed build); this install is another one: " <>
-        "check which `hub` and `hubctl` you meant (PATH, the hooks, the MCP entries)"
+  # The hub names its own build as the installed one. With a newer release here, that is most
+  # often an upgrade it has not read yet: `Hub.Upgrade` reads BUILD every 30 s, and its report
+  # names the new build from the first read on (then the clauses above say the rest).
+  defp build_fix(hub, %{build: mine}, %{"installed" => hub} = up) do
+    case {compare(hub, mine), up["restarts"]} do
+      {:lt, "itself"} ->
+        "nothing to do right after an upgrade: the hub reads the installed build every " <>
+          "30 seconds and restarts onto a new one by itself within about 2 minutes, or once " <>
+          "the turns it started have ended; if this line still shows after 2 minutes, this " <>
+          "install is another one: " <> which_install()
+
+      {:lt, _} ->
+        "right after an upgrade, run this again in a minute: the hub reads the installed " <>
+          "build every 30 seconds, and this line then says how to restart it (this hub does " <>
+          "not restart by itself); if this line still shows after 2 minutes, this install is " <>
+          "another one: " <> which_install()
+
+      _ ->
+        "nothing to do for the hub (it runs the installed build); this install is another " <>
+          "one: " <> which_install()
+    end
+  end
 
   defp build_fix(_hub, opts, _upgrade),
     do:
@@ -405,14 +423,24 @@ defmodule Hub.Doctor do
 
   defp restart_when(_), do: "within about 2 minutes"
 
+  defp which_install,
+    do: "check which `hub` and `hubctl` you meant (PATH, the hooks, the MCP entries)"
+
   # "the hub is older" or "newer", when both builds name a release version; else nothing
   defp age(hub, mine) do
-    with {:ok, hub} <- version(hub),
-         {:ok, mine} <- version(mine),
-         order when order != :eq <- Version.compare(hub, mine) do
-      if order == :lt, do: " (the hub is older)", else: " (the hub is newer)"
-    else
+    case compare(hub, mine) do
+      :lt -> " (the hub is older)"
+      :gt -> " (the hub is newer)"
       _ -> ""
+    end
+  end
+
+  # the hub's release version against this install's; nil when a build names none
+  defp compare(hub, mine) do
+    with {:ok, hub} <- version(hub), {:ok, mine} <- version(mine) do
+      Version.compare(hub, mine)
+    else
+      _ -> nil
     end
   end
 
