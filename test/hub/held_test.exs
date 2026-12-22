@@ -586,7 +586,10 @@ defmodule Hub.HeldTest do
       body = inbox(ctx.me)
       assert [%{"call_id" => id, "answer" => "ok"}] = body["answers"]
       assert id == ctx.id
-      eventually(fn -> Hub.repo().get!(Call, ctx.id).answer_delivered_at != nil end)
+      # The connection records the hand-back after writing the inbox reply and
+      # before it handles the next request on the same socket.
+      assert status(ctx.me, id)["status"] == "answered"
+      assert Hub.repo().get!(Call, id).answer_delivered_at != nil
     end
 
     test "not dispatched or retried", ctx do
