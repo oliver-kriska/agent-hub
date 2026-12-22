@@ -1684,13 +1684,18 @@ defmodule Hub.CodexPushTest do
     Process.sleep(500)
   end
 
+  # For tests of a successful wake, allow the queue its full 20 s and time to confirm.
+  defp allow_queue_ack do
+    old = Application.get_env(:hub, :hub, [])
+    Application.put_env(:hub, :hub, Keyword.put(old, :offer_timeout_ms, 30_000))
+    on_exit(fn -> Application.put_env(:hub, :hub, old) end)
+  end
+
   # Requests from three callers, offered while the first one's `codex queue` still runs: each
   # queue takes 8 s, and the hub waits 30 s for a word, so the three joined behind it are
   # still confirmed in time
   defp three_behind(rig) do
-    old = Application.get_env(:hub, :hub, [])
-    Application.put_env(:hub, :hub, Keyword.put(old, :offer_timeout_ms, 30_000))
-    on_exit(fn -> Application.put_env(:hub, :hub, old) end)
+    allow_queue_ack()
     {_, a, _} = ask_cx("caller", "cx", "first")
     queue_pid(rig)
     ids = for n <- 2..4, do: elem(ask_cx("caller#{n}", "cx", "behind #{n}"), 1)
@@ -2488,6 +2493,7 @@ defmodule Hub.CodexPushTest do
 
   test "push asks the hub for request, answer, undelivered, not_running, held, line and note: a call not picked up wakes, a note does too",
        %{tmp_dir: dir} do
+    allow_queue_ack()
     rig = rig(dir)
     c = start_codex(rig, hook: input())
     rpc(c, 1, "initialize")
@@ -2522,13 +2528,15 @@ defmodule Hub.CodexPushTest do
 
     assert line =~ "hub: your call #{id} to agent `absent-b` has not been picked up yet."
 
-    # a note on a request this session has wakes it too, with a line of its own that points
-    # at `status`, never with the note's text
+    # The fake queue logs before it exits. Wait for the hub to record the ack before
+    # adding a note to a request the session already has.
     {sock, req, _} = ask_cx("caller", "cx", "with a note to follow")
-    await_child(fn -> length(calls(rig)) == 2 end)
+    await_child(fn -> status(req) == "delivered" and :ets.lookup(Hub.Leases, req) == [] end)
+    assert length(calls(rig)) == 2
     ref = tool(sock, "note", %{"call_id" => req, "text" => "SECRET-NOTE one more thing"})
     assert %{"is_error" => false} = await_raw(sock, ref)
-    await_child(fn -> length(calls(rig)) == 3 end)
+    await_child(fn -> match?([%{shown: true}], Hub.notes([req])) end)
+    assert length(calls(rig)) == 3
     assert %{args: [_, _, @thread, _, line]} = List.last(calls(rig))
     assert line == CodexPush.notice("note", %{"call_id" => to_string(req), "from" => "caller"})
     refute line =~ "SECRET"
