@@ -286,13 +286,13 @@ defmodule Hub.BlockLookupTest do
       [ "$4" != do ] || exit 1
       echo "$*" >> '#{log}'
       if [ "$8" = com.superlogical.terminal.process ]; then printf '%s' "$PROCESS"; exit; fi
-      [ "$RESULT" != slow ] || exec /bin/sleep 1
       printf '%s' "$RESULT"
       """)
 
       File.chmod!(rex, 0o700)
       env("PATH", tmp)
       env("REX_SERVER", "unix:///tmp/stand-in")
+      env("HUB_REX_ACTIVITY_MS", "4000")
       pane = Map.put(s("claude:x-1111", @b1), "harness", "claude")
       text = directory([ep("here", [pane]), ep("there@elsewhere", [%{pane | "block" => @b2}])])
       owner = %{"name" => "private", "pid" => 123}
@@ -347,8 +347,7 @@ defmodule Hub.BlockLookupTest do
             {[%{root | "owner" => %{owner | "pid" => 456}}, task], "stale_owner"},
             {[%{record | "effective_app" => "amp"}], "app_mismatch"},
             {[%{record | "state" => "private"}], "read_error"},
-            {"bad", "read_error"},
-            {"slow", "timeout"}
+            {"bad", "read_error"}
           ] do
         System.put_env("RESULT", if(is_list(bad), do: JSON.encode!(%{records: bad}), else: bad))
         json = RexActivity.add(text)
@@ -377,7 +376,7 @@ defmodule Hub.BlockLookupTest do
       assert File.read!(log) == before
     end
 
-    test "activity batches only named local panes and retries only missing reads within budget",
+    test "activity batches only named local panes and retries only missing reads",
          %{
            tmp_dir: tmp
          } do
@@ -389,7 +388,6 @@ defmodule Hub.BlockLookupTest do
       if [ "$4" = do ]; then
         [ "$1 $2 $3 $5 $6 $8" = '--autostart=false --timeout 250ms --json -e --args' ] || exit 1
         echo "$9" >> '#{log}'
-        [ "$BATCH" != slow ] || exec /bin/sleep 1
         printf '%s' "$BATCH"
       else
         echo "$7 $8" >> '#{log}'
@@ -400,6 +398,7 @@ defmodule Hub.BlockLookupTest do
       File.chmod!(rex, 0o700)
       env("PATH", tmp)
       env("REX_SERVER", "unix:///tmp/stand-in")
+      env("HUB_REX_ACTIVITY_MS", "4000")
       pane = fn b -> Map.put(s("amp:x-1111", b), "harness", "amp") end
       shared = pane.(String.replace(@b1, "b10c1", "b10c3"))
 
@@ -437,12 +436,37 @@ defmodule Hub.BlockLookupTest do
 
       assert [_, "#{@b2} com.superlogical.terminal.program_status"] =
                String.split(File.read!(log), "\n", trim: true)
+    end
 
-      File.write!(log, "")
-      System.put_env("BATCH", "slow")
-      [a | _] = JSON.decode!(RexActivity.add(text))["endpoints"]
-      assert Enum.map(a["sessions"], & &1["activity"]["reason"]) == ~w(timeout timeout)
-      assert %{"ids" => _} = JSON.decode!(File.read!(log))
+    test "activity gives the batch and individual reads one deadline", %{tmp_dir: tmp} do
+      rex = Path.join(tmp, "rex")
+      log = Path.join(tmp, "fallback")
+
+      File.write!(rex, """
+      #!/bin/sh
+      if [ "$4" = do ]; then
+        [ "$SLOW_READ" = batch ] || exit 1
+      else
+        echo "$7" >> '#{log}'
+      fi
+      exec /bin/sleep 1
+      """)
+
+      File.chmod!(rex, 0o700)
+      env("PATH", tmp)
+      env("REX_SERVER", "unix:///tmp/stand-in")
+      env("HUB_REX_ACTIVITY_MS", nil)
+      panes = for b <- [@b1, @b2], do: Map.put(s("amp:x-1111", b), "harness", "amp")
+      text = directory([ep("a", panes)])
+
+      for slow <- ["batch", "individual"] do
+        env("SLOW_READ", slow)
+        json = RexActivity.add(text)
+        [a] = JSON.decode!(json)["endpoints"]
+        assert Enum.map(a["sessions"], & &1["activity"]["reason"]) == ~w(timeout timeout)
+        refute AgentList.text(json) =~ "timeout"
+        if slow == "batch", do: refute(File.exists?(log))
+      end
     end
 
     test "an id matches a session's block it starts, without `block:` on either, in any case" do

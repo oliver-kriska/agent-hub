@@ -525,11 +525,19 @@ defmodule RexActivity do
     Map.merge(shared, lookup(targets))
   end
 
+  # Tests give the stand-in Rex time to start even on a loaded machine.
+  defp budget_ms do
+    case Integer.parse(System.get_env("HUB_REX_ACTIVITY_MS") || "") do
+      {ms, ""} when ms > 0 -> min(ms, 4_000)
+      _ -> 275
+    end
+  end
+
   defp lookup(targets) when map_size(targets) == 0, do: %{}
   defp lookup(targets) do
     with "unix:///" <> _ <- System.get_env("REX_SERVER"),
          "/" <> _ = rex <- System.find_executable("rex") do
-      deadline = System.monotonic_time(:millisecond) + 275
+      deadline = System.monotonic_time(:millisecond) + budget_ms()
       args = ["do", "--json", "-e", @batch, "--args", JSON.encode!(%{ids: Map.keys(targets)})]
       batch = case run(rex, args, deadline) do
         {:ok, panes} when is_map(panes) -> panes
