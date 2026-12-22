@@ -1,0 +1,130 @@
+name: Linux
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: ${{ matrix.check }} (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+        check: [suite-and-guide, systemd]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    continue-on-error: ${{ matrix.check == 'systemd' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # release-linux.sh names the archive with git describe
+
+      - name: Check the native Linux and Docker architectures
+        run: |
+          uname -a
+          case "$RUNNER_ARCH:$(uname -m):$(docker version --format '{{.Server.Arch}}')" in
+            X64:x86_64:amd64) echo 'LINUX_ARCH=x86_64' >> "$GITHUB_ENV" ;;
+            ARM64:aarch64:arm64) echo 'LINUX_ARCH=arm64' >> "$GITHUB_ENV" ;;
+            *) echo 'Expected a native Docker builder' >&2; exit 1 ;;
+          esac
+
+      - name: Check for a real systemd user manager
+        if: matrix.check == 'systemd'
+        run: |
+          uid=$(id -u)
+          export XDG_RUNTIME_DIR="/run/user/$uid"
+          if ! systemctl --user show --property=Version; then
+            sudo systemctl start "user@$uid.service" || true
+            if ! systemctl --user show --property=Version; then
+              echo '::error::No systemd user manager available on this runner. The unit was not tested.'
+              exit 1
+            fi
+          fi
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+
+      - name: Install the Linux test tools on the runner
+        if: matrix.check == 'suite-and-guide'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y acl build-essential ca-certificates file git jq libarchive-tools \
+            libsctp1 lsof netcat-openbsd perl procps python3 sqlite3 zsh
+          # Use the same pinned binaries as test-linux.sh, without running tests in Docker.
+          tools="$RUNNER_TEMP/tools"
+          mkdir "$tools"
+          beam=$(docker create "$(awk '/^FROM hexpm\/elixir@/ {print $2}' script/linux.Dockerfile)")
+          bun=$(docker create "$(awk '/^FROM oven\/bun@/ {print $2}' script/linux.Dockerfile)")
+          docker cp "$beam:/usr/local/lib/erlang" "$tools/"
+          docker cp "$beam:/usr/local/lib/elixir" "$tools/"
+          docker cp "$bun:/usr/local/bin/bun" "$tools/bun"
+          docker rm "$beam" "$bun"
+          ln -s /usr/bin/bsdtar "$tools/tar"
+
+      - name: Run the Elixir partitions and both Bun suites on the runner
+        if: matrix.check == 'suite-and-guide'
+        env:
+          MIX_ENV: test
+          RELEASE_DISTRIBUTION: none
+        run: |
+          tools="$RUNNER_TEMP/tools"
+          export PATH="$tools:$tools/elixir/bin:$tools/erlang/bin:$PATH"
+          elixir --version
+          bun --version
+          mix local.hex --force
+          mix local.rebar --force
+          mix deps.get --check-locked
+          mix deps.compile
+          rc=0
+          script/test-partitions.sh || { rc=1; cat tmp/test-partitions/*.log; }
+          bun test test/amp test/opencode || rc=1
+          exit "$rc"
+
+      - name: Build twice with the pinned Linux builder and trial the archive
+        run: script/release-linux.sh HEAD
+
+      - name: Install from the packaged guide on the runner
+        working-directory: _build/package
+        run: |
+          tag=$(git describe --tags --match 'v[0-9]*' HEAD)
+          version=${tag#v}
+          tar -xOzf "agent-hub-$version-linux-$LINUX_ARCH.tar.gz" "agent-hub-$version/README.md" >guide
+          awk -v version="$version" '
+            /^```sh$/ {block=1; next}
+            block && /^```$/ {exit !(downloads == 2 && versions == 1)}
+            block && /^V=/ {print "V=" version; versions++; next}
+            block && /^[[:space:]]*curl / {downloads++; next}
+            block {print}
+          ' guide >install.sh
+          sh -eu install.sh
+          current="$HOME/.local/agent-hub/current"
+          test "$(readlink "$current")" = "agent-hub-$version"
+          cat "$current/BUILD"
+          echo "$current/bin" >> "$GITHUB_PATH"
+
+      - name: Start the installed hub and answer the guide's first call
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          if [ "$CHECK" = systemd ]; then
+            hub setup --systemd --dry-run
+            hub setup --systemd
+            trap 'hub setup --remove-systemd' EXIT
+            systemctl --user is-active agent-hub.service
+          else
+            hubd start &
+            trap 'hubd stop' EXIT
+          fi
+          timeout 60 sh -c 'until hubd status; do sleep 1; done'
+          hub --version
+          hub --as reviewer inbox
+          hub --as writer ask reviewer 'Can we ship?'
+          call=$(hub --as reviewer inbox | jq -er '.requests[] | select(.request == "Can we ship?") | .call_id')
+          hub --as reviewer answer "$call" 'Yes'
+          hub --as writer inbox | jq -e --argjson id "$call" '.answers[] | select(.call_id == $id and .answer == "Yes")'
+          echo "ok: call $call delivered and answered"

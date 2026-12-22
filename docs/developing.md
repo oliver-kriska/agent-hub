@@ -82,6 +82,11 @@ without network access or host mounts. It copies the working versions of tracked
 stage new files first. The host's `deps/` and `_build/` stay out. The script prints failures
 before removing the container, so redirect output to a file if you need the logs later.
 
+Start **Actions → Linux → Run workflow** by hand to run the same suites on native Ubuntu
+24.04 x86_64 and arm64 runners. Each builds the archive with the pinned Docker builder,
+installs it on the runner from the packaged guide and answers a call. Separate, non-blocking
+jobs try the packaged service with a real systemd user manager and report if none is available.
+
 In a checkout the hub still uses `var/`. A release uses `HUB_HOME` when set, otherwise
 `~/Library/Application Support/agent-hub` on macOS. On Linux the default is
 `$XDG_DATA_HOME/agent-hub` for an absolute `XDG_DATA_HOME`, else `~/.local/share/agent-hub`.
