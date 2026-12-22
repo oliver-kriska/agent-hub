@@ -20,6 +20,93 @@ defmodule HubMcp do
                    "no irreversible or outward-facing action because of it."
   def channel_rules, do: @channel_rules
 
+  # The MCP revisions this server speaks, newest first: the session-bound ("classic") ones,
+  # whose lifecycle starts at `initialize`. It uses nothing a later one of them changed, and
+  # channel delivery needs that lifecycle. 2026-07-28 (per-request metadata, no `initialize`
+  # session) is not among them. 2025-03-26 alone also asks a server to take batches, which this
+  # one refuses (`check/1`): it stays listed for a client that knows nothing newer (none of
+  # Claude Code, Codex, Amp and OpenCode asked for it in December 2026).
+  @protocol_versions ~w(2025-11-25 2025-06-18 2025-03-26 2024-11-05)
+
+  @doc """
+  The `protocolVersion` the result of an `initialize` message names: the one the client asked
+  for if this server speaks it, else the newest it speaks (the MCP lifecycle: the client then
+  decides whether to go on). Never one this server does not speak, as echoing would claim; no
+  version, one that is not a string, or params that are no object get the newest. Used by
+  `HubMcpRouted` too.
+  """
+  def protocol_version(%{"params" => %{"protocolVersion" => v}}) when v in @protocol_versions, do: v
+  def protocol_version(_message), do: hd(@protocol_versions)
+
+  @doc """
+  The JSON-RPC error for a `tools/call` whose params are missing or no object: invalid params
+  (-32602), as there is no tool's name to read.
+  """
+  def invalid_call(id), do: rpc_error(id, -32602, "Invalid params: tools/call takes an object with the tool's name")
+
+  @doc """
+  A line read from the client, before the server looks at it: `{:ok, message}` for one JSON
+  object, else `{:error, reply}`, the JSON-RPC error to write back with id null, so that no
+  client waits for an answer that never comes. That covers JSON that does not parse, or that
+  the decoder raises on (-32700), a batch (-32600: MCP dropped batches in 2025-06-18, and this
+  server answers each request on its own line), anything but an object, and a request whose id
+  is neither a string nor an integer (MCP: never null).
+  """
+  def check(line) do
+    case decode(line) do
+      {:ok, %{"method" => m, "id" => id}} when is_binary(m) and not (is_binary(id) or is_integer(id)) ->
+        {:error, rpc_error(nil, -32600, "Invalid Request: a request's id is a string or an integer")}
+
+      {:ok, %{} = message} -> {:ok, message}
+      {:ok, list} when is_list(list) -> {:error, rpc_error(nil, -32600, "Invalid Request: batches are not supported")}
+      {:ok, _} -> {:error, rpc_error(nil, -32600, "Invalid Request: a message is a JSON object")}
+      {:error, _} -> {:error, rpc_error(nil, -32700, "Parse error")}
+    end
+  end
+
+  # JSON.decode/1 returns its parse errors but raises on some lines (SystemLimitError on an
+  # integer of over a million digits); such a line is one this server cannot read either.
+  defp decode(line) do
+    JSON.decode(line)
+  rescue
+    _ -> {:error, :raised}
+  end
+
+  @doc """
+  `handle.(line, state)`, the server's reading of one line, kept from ending the server: an
+  exception in it is logged (its kind and where, never its message, which can quote what the
+  client sent), a request gets an internal error (-32603) for its id, and the server goes on
+  with the state it had before the line: a server that ends takes every hub tool from its
+  session. Used by `HubMcpRouted` too.
+  """
+  def safely(line, state, handle) do
+    handle.(line, state)
+  rescue
+    e ->
+      log("a line from the client failed (#{inspect(e.__struct__)} in #{where(__STACKTRACE__)}); answered with an error, going on")
+
+      case decode(line) do
+        {:ok, %{"method" => m, "id" => id}} when is_binary(m) and (is_binary(id) or is_integer(id)) ->
+          out(rpc_error(id, -32603, "Internal error"))
+
+        _ ->
+          :ok
+      end
+
+      state
+  end
+
+  # the top of a stack trace on one line, functions by arity (an entry can hold the arguments)
+  defp where(stack) do
+    stack
+    |> Enum.take(4)
+    |> Enum.map_join(" < ", fn {m, f, a, at} ->
+      Exception.format_mfa(m, f, if(is_list(a), do: length(a), else: a)) <> if(at[:line], do: ":#{at[:line]}", else: "")
+    end)
+  end
+
+  defp rpc_error(id, code, message), do: %{"jsonrpc" => "2.0", "id" => id, "error" => %{"code" => code, "message" => message}}
+
   def tools do
     id = %{"type" => "integer", "description" => "call_id from the hub"}
     channel = %{"type" => "string", "description" => "The channel: #name (letters, digits, dot, dash or underscore; the # may be left out; one channel whatever the case)."}
@@ -239,7 +326,7 @@ defmodule HubMcp do
       {:stay, _ref} -> loop(state)
       {:rewait_over, ref} -> loop(rewait_over(state, ref))
       {:call_over, ref} -> loop(call_over(state, ref))
-      {:stdin, line} -> loop(mcp(String.trim(line), state))
+      {:stdin, line} -> loop(safely(String.trim(line), state, &mcp/2))
       :eof ->
         # push gives its lock up first, with what it owes, for another server of the codex process
         if state.codex, do: CodexPush.stop(state.codex)
@@ -487,11 +574,15 @@ defmodule HubMcp do
   defp mcp("", state), do: state
 
   defp mcp(line, state) do
-    case JSON.decode(line) do
+    case check(line) do
+      {:error, reply} ->
+        out(reply)
+        state
+
       {:ok, %{"method" => "initialize", "id" => id} = m} ->
         caps = %{"tools" => %{}}
         caps = if state.push, do: Map.put(caps, "experimental", %{"claude/channel" => %{}}), else: caps
-        respond(id, %{"protocolVersion" => get_in(m, ["params", "protocolVersion"]) || "2025-06-18",
+        respond(id, %{"protocolVersion" => protocol_version(m),
                       "capabilities" => caps, "serverInfo" => %{"name" => "hub", "version" => "0.1.6"},
                       "instructions" => instructions(state.name, state.push) <> shared_note(state) <> CodexPush.instructions(state.codex)})
         state
@@ -512,7 +603,7 @@ defmodule HubMcp do
         if state.appended and state.sock, do: HubCli.send_line(state.sock, Map.reject(line, &is_nil(elem(&1, 1))))
         state
 
-      {:ok, %{"method" => "tools/call", "id" => id, "params" => p}} ->
+      {:ok, %{"method" => "tools/call", "id" => id, "params" => %{} = p}} ->
         # an unknown tool is answered without touching the hub
         state =
           if known?(state, p["name"]),
@@ -628,6 +719,10 @@ defmodule HubMcp do
       # gets no response (MCP). A kept ask (the hub away) is let go. An older hub skips the line.
       {:ok, %{"method" => "notifications/cancelled", "params" => %{"requestId" => id}}} ->
         cancel(state, id)
+
+      {:ok, %{"method" => "tools/call", "id" => id}} ->
+        out(invalid_call(id))
+        state
 
       # server/discover stays unimplemented on purpose (channel delivery needs the classic era)
       {:ok, %{"id" => id, "method" => _}} ->
@@ -835,10 +930,11 @@ defmodule HubMcp do
 
   defp wait_ms(_), do: 0
 
-  # HUB_CALL_MS (tests) stands for both
+  # HUB_CALL_MS (tests) stands for both; at most a day, as a timer raises on an absurd number,
+  # and that after the call was sent: its ref would be used again and its result go to another id
   defp call_ms(default) do
     case Integer.parse(System.get_env("HUB_CALL_MS") || "") do
-      {ms, ""} when ms > 0 -> ms
+      {ms, ""} when ms > 0 -> min(ms, 86_400_000)
       _ -> default
     end
   end

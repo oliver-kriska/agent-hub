@@ -270,7 +270,7 @@ defmodule HubMcpRouted do
 
   defp loop(state) do
     receive do
-      {:stdin, line} -> loop(line(String.trim(line), state))
+      {:stdin, line} -> loop(HubMcp.safely(String.trim(line), state, &line/2))
       :eof -> System.halt(0)
       # the name and secret the process connection holds: the conversations attach with it,
       # also those started before it changed (refused with the old one after a `--takeover`)
@@ -299,9 +299,13 @@ defmodule HubMcpRouted do
   defp line("", state), do: state
 
   defp line(line, state) do
-    case JSON.decode(line) do
+    case HubMcp.check(line) do
+      {:error, reply} ->
+        out(reply)
+        state
+
       {:ok, %{"method" => "initialize", "id" => id} = m} ->
-        respond(id, %{"protocolVersion" => get_in(m, ["params", "protocolVersion"]) || "2025-06-18",
+        respond(id, %{"protocolVersion" => HubMcp.protocol_version(m),
                       "capabilities" => %{"tools" => %{}}, "serverInfo" => %{"name" => "hub", "version" => "0.1.6"},
                       "instructions" => instructions(state)})
         state
@@ -320,6 +324,10 @@ defmodule HubMcpRouted do
       # a call given up: its conversation's process knows it (the others ignore the id)
       {:ok, %{"method" => "notifications/cancelled"}} ->
         Enum.each(state.convs, fn {_, pid} -> send(pid, {:stdin, line}) end)
+        state
+
+      {:ok, %{"method" => "tools/call", "id" => id}} ->
+        out(HubMcp.invalid_call(id))
         state
 
       {:ok, %{"id" => id, "method" => _}} ->

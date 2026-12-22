@@ -768,6 +768,35 @@ defmodule Hub.AntigravityClientTest do
     Port.close(port)
   end
 
+  test "OpenCode's server negotiates the protocol version and answers lines it cannot read",
+       ctx do
+    port = opencode(ctx)
+
+    assert %{"protocolVersion" => "2025-11-25"} =
+             rpc(port, 2, "initialize", %{"protocolVersion" => "2026-07-28"})
+
+    send_rpc(port, 3, "tools/call", [])
+
+    receive do
+      {^port, {:data, {_, line}}} ->
+        assert %{"id" => 3, "error" => %{"code" => -32602}} = JSON.decode!(line)
+    after
+      child_wait_ms() -> flunk("no reply to 3")
+    end
+
+    Port.command(port, "not json\n")
+
+    receive do
+      {^port, {:data, {_, line}}} ->
+        assert %{"id" => nil, "error" => %{"code" => -32700}} = JSON.decode!(line)
+    after
+      child_wait_ms() -> flunk("no reply to a line that is not JSON")
+    end
+
+    assert %{} = rpc(port, 4, "ping", %{})
+    Port.close(port)
+  end
+
   test "OpenCode's other tools accept defaults without losing a zero cursor or required IDs",
        ctx do
     demo = attach("demo")
