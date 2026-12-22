@@ -283,6 +283,7 @@ defmodule Hub.BlockLookupTest do
 
       File.write!(rex, """
       #!/bin/sh
+      [ "$4" != do ] || exit 1
       echo "$*" >> '#{log}'
       if [ "$8" = com.superlogical.terminal.process ]; then printf '%s' "$PROCESS"; exit; fi
       [ "$RESULT" != slow ] || exec /bin/sleep 1
@@ -374,6 +375,74 @@ defmodule Hub.BlockLookupTest do
       env("REX_SERVER", "tcp://elsewhere")
       assert RexActivity.add(text) =~ "no_rex"
       assert File.read!(log) == before
+    end
+
+    test "activity batches only named local panes and retries only missing reads within budget",
+         %{
+           tmp_dir: tmp
+         } do
+      rex = Path.join(tmp, "rex")
+      log = Path.join(tmp, "reads")
+
+      File.write!(rex, """
+      #!/bin/sh
+      if [ "$4" = do ]; then
+        [ "$1 $2 $3 $5 $6 $8" = '--autostart=false --timeout 250ms --json -e --args' ] || exit 1
+        echo "$9" >> '#{log}'
+        [ "$BATCH" != slow ] || exec /bin/sleep 1
+        printf '%s' "$BATCH"
+      else
+        echo "$7 $8" >> '#{log}'
+        echo '{"records":[]}'
+      fi
+      """)
+
+      File.chmod!(rex, 0o700)
+      env("PATH", tmp)
+      env("REX_SERVER", "unix:///tmp/stand-in")
+      pane = fn b -> Map.put(s("amp:x-1111", b), "harness", "amp") end
+      shared = pane.(String.replace(@b1, "b10c1", "b10c3"))
+
+      text =
+        directory([
+          ep("a", [pane.(@b1), pane.(@b2)]),
+          ep("b", [shared, shared, pane.("block:bad")]),
+          ep("remote@host", [pane.(String.replace(@b1, "b10c1", "b10c4"))]),
+          ep("", [pane.(String.replace(@b1, "b10c1", "b10c5"))])
+        ])
+
+      root = %{app: "amp", state: "done", current: true, msg: "private"}
+      task = %{app: "amp", state: "blocked", kind: "auth", id: true, current: false}
+      env("BATCH", JSON.encode!(%{@b1 => [root, task], @b2 => [%{root | current: false}]}))
+      result = RexActivity.add(text)
+      refute result =~ "private"
+      assert [a, b, remote, unnamed] = JSON.decode!(result)["endpoints"]
+
+      assert Enum.map(a["sessions"], & &1["activity"]) == [
+               %{"state" => "blocked", "kind" => "auth"},
+               %{"state" => "unknown", "reason" => "stale_owner"}
+             ]
+
+      assert Enum.map(b["sessions"], & &1["activity"]["reason"]) ==
+               ~w(shared_pane shared_pane no_pane)
+
+      for e <- [remote, unnamed], do: refute(Map.has_key?(hd(e["sessions"]), "activity"))
+      assert %{"ids" => ids} = JSON.decode!(File.read!(log))
+      assert Enum.sort(ids) == [@b1, @b2]
+
+      File.write!(log, "")
+      System.put_env("BATCH", JSON.encode!(%{@b1 => "no_record"}))
+      [a | _] = JSON.decode!(RexActivity.add(text))["endpoints"]
+      assert Enum.map(a["sessions"], & &1["activity"]["reason"]) == ~w(no_record no_record)
+
+      assert [_, "#{@b2} com.superlogical.terminal.program_status"] =
+               String.split(File.read!(log), "\n", trim: true)
+
+      File.write!(log, "")
+      System.put_env("BATCH", "slow")
+      [a | _] = JSON.decode!(RexActivity.add(text))["endpoints"]
+      assert Enum.map(a["sessions"], & &1["activity"]["reason"]) == ~w(timeout timeout)
+      assert %{"ids" => _} = JSON.decode!(File.read!(log))
     end
 
     test "an id matches a session's block it starts, without `block:` on either, in any case" do

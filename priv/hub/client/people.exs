@@ -454,6 +454,44 @@ defmodule RexActivity do
   @apps %{"claude-code" => "claude", "claude" => "claude", "amp" => "amp", "codex" => "codex",
           "antigravity" => "antigravity", "opencode" => "opencode"}
   @block ~r/\Ablock:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/
+
+  # One local Rex process for the listing. Only the JSON argument varies. Resolve full
+  # ids, never enumerate panes, and keep process details and task text inside Rex.
+  @batch ~S"""
+  local attached, panes = {}, {}
+  local function read(t)
+    local sid = t.session_id
+    if not attached[sid] then
+      rex.session.attach{session_id=sid}
+      attached[sid] = true
+    end
+    local where = {session_id=sid, block_id=t.block_id}
+    local records = rex.block.call("com.superlogical.terminal", "program_status", where).records
+    if #records == 0 then return "no_record" end
+    local fg = rex.block.call("com.superlogical.terminal", "process", where).foreground
+    local result = {}
+    for i, r in ipairs(records) do
+      local o = r.owner
+      local current = o and fg and type(o.pid) == "number" and o.pid > 0 and o.pid % 1 == 0
+                      and type(o.name) == "string" and o.name ~= ""
+                      and o.pid == fg.pid and o.name == fg.name
+      result[i] = {app=r.effective_app or r.app, state=r.state, kind=r.kind,
+                   id=r.id and true, current=current or false}
+    end
+    return result
+  end
+  local ids = rex.args.ids
+  local resolved = rex.call("target.resolve", {kinds={"block"}, queries=ids})
+  for i, r in ipairs(resolved.results) do
+    local t = r.target
+    if r.status == "resolved" and t and t.kind == "block" and t.block_id == ids[i] and t.session_id then
+      local ok, result = pcall(read, t)
+      if ok then panes[ids[i]] = result end
+    end
+  end
+  return panes
+  """
+
   defp unknown(reason), do: %{"state" => "unknown", "reason" => reason}
 
   def add(text) do
@@ -464,7 +502,9 @@ defmodule RexActivity do
       rows = Enum.map(endpoints, fn e ->
         case local(e) do
           [] -> e
-          sessions -> Map.put(e, "sessions", Enum.map(sessions, &Map.put(&1, "activity", Map.get(states, &1["block"], unknown("no_pane")))))
+          sessions ->
+            rows = for s <- sessions, do: Map.put(s, "activity", Map.get(states, s["block"], unknown("no_pane")))
+            Map.put(e, "sessions", rows)
         end
       end)
       JSON.encode!(%{listing | "endpoints" => rows})
@@ -478,18 +518,11 @@ defmodule RexActivity do
   defp local(_), do: []
 
   defp read(panes) do
-    {targets, skipped} =
-      panes
-      |> Enum.group_by(&String.downcase(&1["block"]))
-      |> Enum.reduce({%{}, %{}}, fn
-        {b, [%{"block" => b, "harness" => h}]}, {targets, skipped} when is_binary(h) ->
-          if Regex.match?(@block, b), do: {Map.put(targets, b, h), skipped}, else: {targets, skipped}
-        {_, [_, _ | _] = shared}, {targets, skipped} ->
-          {targets, Enum.reduce(shared, skipped, &Map.put(&2, &1["block"], unknown("shared_pane")))}
-        _, acc -> acc
-      end)
-
-    Map.merge(skipped, lookup(targets))
+    groups = Enum.group_by(panes, &String.downcase(&1["block"]))
+    targets = for {b, [%{"block" => b, "harness" => h}]} <- groups,
+                  is_binary(h), Regex.match?(@block, b), into: %{}, do: {b, h}
+    shared = for {_, [_, _ | _] = group} <- groups, s <- group, into: %{}, do: {s["block"], unknown("shared_pane")}
+    Map.merge(shared, lookup(targets))
   end
 
   defp lookup(targets) when map_size(targets) == 0, do: %{}
@@ -497,19 +530,47 @@ defmodule RexActivity do
     with "unix:///" <> _ <- System.get_env("REX_SERVER"),
          "/" <> _ = rex <- System.find_executable("rex") do
       deadline = System.monotonic_time(:millisecond) + 275
-      targets
-      |> Task.async_stream(fn {b, h} -> {b, status(rex, b, h, deadline)} end, max_concurrency: 6, ordered: false)
-      |> then(fn results -> for {:ok, {b, activity}} <- results, into: %{}, do: {b, activity} end)
+      args = ["do", "--json", "-e", @batch, "--args", JSON.encode!(%{ids: Map.keys(targets)})]
+      batch = case run(rex, args, deadline) do
+        {:ok, panes} when is_map(panes) -> panes
+        _ -> %{}
+      end
+
+      # Older Rex versions may not support Lua or one of its methods. Retry only
+      # missing panes and spend only what's left of the original budget.
+      {found, missing} = Map.split_with(targets, fn {b, _} -> batch[b] == "no_record" or is_list(batch[b]) end)
+      states = Map.new(found, fn {b, h} -> {b, batched(batch[b], h)} end)
+      Map.merge(states, fallback(rex, missing, deadline))
     else
       _ -> Map.new(targets, fn {b, _} -> {b, unknown("no_rex")} end)
     end
   end
 
+  defp batched("no_record", _), do: unknown("no_record")
+  defp batched(records, harness) do
+    case activity(records, harness) do
+      {:ok, %{"current" => true}, state} -> state
+      {:ok, _, _} -> unknown("stale_owner")
+      unknown -> unknown
+    end
+  end
+
+  defp fallback(_rex, targets, _) when map_size(targets) == 0, do: %{}
+  defp fallback(rex, targets, deadline) do
+    if System.monotonic_time(:millisecond) < deadline do
+      targets
+      |> Task.async_stream(fn {b, h} -> {b, status(rex, b, h, deadline)} end, max_concurrency: 6, ordered: false)
+      |> then(fn results -> for {:ok, {b, activity}} <- results, into: %{}, do: {b, activity} end)
+    else
+      Map.new(targets, fn {b, _} -> {b, unknown("timeout")} end)
+    end
+  end
+
   defp status(rex, block, harness, deadline) do
     with {:ok, %{"records" => records}} when is_list(records) <- call(rex, block, "program_status", deadline),
-         {:ok, owner, activity} <- activity(records, harness),
+         {:ok, root, activity} <- activity(records, harness),
          {:ok, process} when is_map(process) <- call(rex, block, "process", deadline) do
-      if current?(owner, process["foreground"]), do: activity, else: unknown("stale_owner")
+      if current?(root["owner"], process["foreground"]), do: activity, else: unknown("stale_owner")
     else
       %{"state" => "unknown"} = unknown -> unknown
       :timeout -> unknown("timeout")
@@ -523,9 +584,13 @@ defmodule RexActivity do
   defp current?(_, _), do: false
 
   defp call(rex, block, method, deadline) do
-    args = ["--autostart=false", "--timeout", "250ms", "api", "call", "-s", block,
-            "com.superlogical.terminal." <> method, JSON.encode!(%{block_id: block, args: %{}})]
+    args = ["api", "call", "-s", block, "com.superlogical.terminal." <> method, JSON.encode!(%{block_id: block, args: %{}})]
+    run(rex, args, deadline)
+  end
+
+  defp run(rex, args, deadline) do
     if System.monotonic_time(:millisecond) < deadline do
+      args = ["--autostart=false", "--timeout", "250ms" | args]
       port = Port.open({:spawn_executable, rex}, [:binary, :exit_status, :stderr_to_stdout, args: args])
       collect(port, deadline, "")
     else
@@ -540,8 +605,9 @@ defmodule RexActivity do
     with [root] <- Enum.filter(records, &(is_map(&1) and not Map.has_key?(&1, "id"))),
          true <- is_binary(harness) and app(root) == harness do
       tree = for %{} = r <- records, app(r) == harness, do: r
-      active = Enum.find(tree, &(&1["state"] == "blocked")) || Enum.find(tree, &(&1["state"] == "working")) || root
-      {:ok, root["owner"], state(active)}
+      active = Enum.find(tree, &(&1["state"] == "blocked")) ||
+               Enum.find(tree, &(&1["state"] == "working")) || root
+      {:ok, root, state(active)}
     else
       [] -> unknown("no_record")
       false -> unknown("app_mismatch")
