@@ -191,8 +191,13 @@ defmodule HubDoctor do
   #
   # Which one: `HubControl.find/4`.
 
+  @allowed_opts [:json, :socket, :as]
+
+  @doc false
+  def allowed_opts, do: @allowed_opts
+
   def run(socket, opts) do
-    if other = Enum.find(Keyword.keys(opts), &(&1 not in [:json, :socket, :as])) do
+    if other = Enum.find(Keyword.keys(opts), &(&1 not in @allowed_opts)) do
       HubCli.warn("doctor takes --json (and --socket, --as) only, not --#{String.replace(to_string(other), "_", "-")} " <>
                     "(`hub --help` lists the commands)")
       System.halt(2)

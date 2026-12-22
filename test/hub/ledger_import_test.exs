@@ -208,6 +208,40 @@ defmodule Hub.LedgerImportTest do
     l
   end
 
+  test "the data-folder table names the release paths and every persistent import target",
+       %{old: old, new: new, harness: harness} do
+    previous = System.get_env("HUB_HOME")
+
+    on_exit(fn ->
+      if previous, do: System.put_env("HUB_HOME", previous), else: System.delete_env("HUB_HOME")
+    end)
+
+    System.put_env("HUB_HOME", new)
+
+    config =
+      Config.Reader.read!(Path.expand("../../config/runtime.exs", __DIR__), env: :prod)[:hub]
+
+    assert Path.dirname(config[Hub.Repo][:database]) == new
+    assert Path.dirname(config[:hub_socket]) == new
+    opts = [database: config[Hub.Repo][:database], socket: config[:hub_socket]] ++ harness
+    plan = LedgerImport.plan(old, opts)
+    assert plan.refusals == []
+
+    # The import knows both the build stamp beside the ledger and the trees under hub/.
+    targets =
+      for {_, %{dest: dest} = item} <- plan,
+          do: dest <> if(Map.has_key?(item, :files), do: "/", else: "")
+
+    paths = [plan.to_db, plan.to_socket, config[:log_dir] <> "/" | targets]
+    names = Enum.map(paths, &String.replace_prefix(&1, new <> "/", ""))
+
+    # Only literal first-column paths, not per-session state or the <build> backup pattern.
+    reference = File.read!(Path.expand("../../docs/hub-reference.md", __DIR__))
+    [_, table] = Regex.run(~r/\| In the data folder \|.*?\n(.*?)\n\n/s, reference)
+    documented = for [_, name] <- Regex.scan(~r/^\| `([^`<>]+)`/m, table), do: name
+    assert Enum.sort(documented) == Enum.sort(names)
+  end
+
   test "copies the database, the secrets and the held items, and leaves the old folder as it was",
        %{old: old, new: new, home: home, opts: opts, template18: template18} do
     before = snapshot(old)

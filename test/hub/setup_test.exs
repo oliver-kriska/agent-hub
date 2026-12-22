@@ -2670,16 +2670,8 @@ defmodule Hub.SetupTest do
         |> String.split("\n")
         |> Enum.filter(&String.starts_with?(&1, "## "))
 
-      # the whole heading, or the heading before its version note ("(v0.1.0-pre.25 and later)")
       for name <- names,
-          do:
-            assert(
-              Enum.any?(
-                headings,
-                &(&1 == "## " <> name or String.starts_with?(&1, "## #{name} ("))
-              ),
-              name
-            )
+          do: assert(("## " <> name) in headings, name)
     end
 
     test "an unknown option and a usage refusal both end by naming --help" do

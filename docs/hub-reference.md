@@ -633,7 +633,7 @@ codex exec --skip-git-repo-check -s read-only -C DIR \
   before a tool call, as for any MCP server, unless you add `--allow-tools` (see "Allowing the
   hub's own tools in Claude Code and Codex").
 
-## A Codex session the hub wakes (v0.1.0-pre.4 and later)
+## A Codex session the hub wakes
 
 Register a Codex session as an endpoint, and every request to its name wakes it with one
 headless turn; its last message is the answer. From the release:
@@ -1229,7 +1229,7 @@ you opt in with `--allow-tools` (read and reply), `--allow-tools=read` or `--all
 **Through 0.1.4**, the plugin can only leave a turn-end reminder. Mail that arrives while
 the chat is idle waits until you ask it to call `hub_inbox`.
 
-## An Antigravity CLI session: mail at its next step (v0.1.0-pre.25 and later)
+## An Antigravity CLI session: mail at its next step
 
 A session of Google's Antigravity CLI (`agy`) can use the hub's tools. With the hub's hook
 it is told of its hub mail at its next model call or when its turn ends. Nothing wakes one
@@ -1336,9 +1336,9 @@ approves nothing and takes no part in tool permissions.
 **Permissions.** Antigravity asks you before a hub tool runs, as for any MCP server; what
 you allow there is yours to decide. It asks once for each tool, not for each call: "always
 allow" adds one rule, `mcp(hub/TOOL)`, to `~/.gemini/antigravity-cli/settings.json`. The hub
-has twelve tools (thirteen with `--listen`) and no rule for all tools of one server is
-documented, so that is up to twelve questions (thirteen with `--listen`), or that many rules you
-add there yourself. In a headless turn (`agy -p`) a tool that would need
+has 12 tools (13 with `--listen`). Antigravity documents no single rule for all tools of one
+server, so you may have to approve each tool or add its rule yourself.
+In a headless turn (`agy -p`) a tool that would need
 your approval is skipped, and the turn goes on without it. A script that wants the hub in
 such a turn passes its own rules for that run only, for example
 `--settings '{"permissions":{"allow":["mcp(hub/inbox)","mcp(hub/answer)"]}}'`. Know what
@@ -1648,7 +1648,8 @@ Check `hub status ID` for delivery. A block finds a name and never serves as an 
 The CLI and MCP client use `rex` on PATH with a local Unix `REX_SERVER`, without starting
 Rex. They batch `program_status` and `process` reads for the listing's unambiguous local
 panes in one `rex do` call. If Rex lacks that command or skips a pane, the client reads
-only the missing panes individually. All reads share one 275 ms budget.
+only the missing panes individually. All reads share one 275 ms budget. If the client has
+to stop a Rex helper, it waits up to another 100 ms for its exit status.
 
 The JSON shows `sessions[].activity.state` and, when known, `activity.kind`. A pane needs
 one root record matching the session's harness. If the root owner's PID and name do not
@@ -2330,7 +2331,7 @@ grep "the last day" "$HOME/Library/Application Support/agent-hub/logs/hub.log"
   touched. A start with nothing to migrate copies and removes nothing.
 - **An older version started on the same folder** leaves the `logs` folder alone.
 
-## Checking the setup: `hub doctor` (v0.1.0-pre.31 and later)
+## Checking the setup: `hub doctor`
 
 When something does not arrive, or after a setup run or an upgrade, run:
 
@@ -2377,7 +2378,8 @@ What it looks at:
   within a second, the hub's build against this install's, which names are at their wake
   cap, and which folder names were taken again more than 10 times in the last hour
   (`hub.reclaims`, a `warn`: see "Folder names taken again" under `hub stats`). With
-  `HUB_SOCKET` naming another socket it checks that one, as the client does, and says so.
+  `HUB_SOCKET` or `hub doctor --socket PATH` naming another socket it checks that one,
+  as the client does, and says so.
 - **Linux** (on Linux only). `linux.systemd` (whether `agent-hub.service` is installed, enabled
   and active), `linux.perl` (`perl` for `hubd stop`), and `linux.ps` (`ps` from `procps`).
 - **The data folder**, a `warn` line only when there is something in it to clear away

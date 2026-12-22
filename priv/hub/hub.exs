@@ -171,6 +171,40 @@ end
 defmodule HubCli do
   @tool_names ~w(agents ask inbox answer cancel note progress hold status whoami post channel)
 
+  @switches [
+    as: :string, wait: :integer, parent: :integer, failed: :boolean, harness: :string,
+    re: :integer, replaces: :integer, session: :string,
+    # `say --quiet`: a line that wakes nobody (sent as the `quiet` argument), and
+    # `say`'s alone: any other command refuses it (`main/1`), `hub mcp` too. Not the
+    # attach maps' `quiet` (no name warnings), which no command line sets
+    quiet: :boolean,
+    overdue: :integer,
+    # stats
+    days: :integer, older: :integer, attempts: :integer,
+    retry_for: :integer, deadline: :string,
+    push: :boolean, description: :string, socket: :string, takeover: :boolean,
+    # Antigravity: the server offers `listen`, the Stop hook may say to call it
+    listen: :boolean,
+    # wait-hook: run after a tool call, arms only after a delivery (`HubRearm`)
+    rearm: :boolean,
+    help: :boolean, version: :boolean,
+    # tail
+    lines: :integer, after: :integer, follow: :boolean, name: :string, call: :integer,
+    channel: :string, full: :boolean, json: :boolean, all: :boolean,
+    # `agents --block ID`: the names with a session from that Rex pane (`HubBlock`)
+    block: :string,
+    # export
+    since: :string, until: :string, in_repo: :boolean
+  ]
+
+  @aliases [n: :lines, h: :help]
+
+  @doc false
+  def switches, do: @switches
+
+  @doc false
+  def aliases, do: @aliases
+
   # `hub setup|stop|import-ledger ARGS`: this install's task with ARGS as typed
   # (`HubControl.forward/4`), before this client reads any option of its own; no name, no hub
   def main([command | args] = argv) when is_binary(command) do
@@ -182,33 +216,7 @@ defmodule HubCli do
   def main(argv), do: parsed(argv)
 
   defp parsed(argv) do
-    {opts, args, invalid} =
-      OptionParser.parse(argv,
-        strict: [as: :string, wait: :integer, parent: :integer, failed: :boolean, harness: :string,
-                 re: :integer, replaces: :integer, session: :string,
-                 # `say --quiet`: a line that wakes nobody (sent as the `quiet` argument), and
-                 # `say`'s alone: any other command refuses it (`main/1`), `hub mcp` too. Not the
-                 # attach maps' `quiet` (no name warnings), which no command line sets
-                 quiet: :boolean,
-                 overdue: :integer,
-                 # stats
-                 days: :integer, older: :integer, attempts: :integer,
-                 retry_for: :integer, deadline: :string,
-                 push: :boolean, description: :string, socket: :string, takeover: :boolean,
-                 # Antigravity: the server offers `listen`, the Stop hook may say to call it
-                 listen: :boolean,
-                 # wait-hook: run after a tool call, arms only after a delivery (`HubRearm`)
-                 rearm: :boolean,
-                 help: :boolean, version: :boolean,
-                 # tail
-                 lines: :integer, after: :integer, follow: :boolean, name: :string, call: :integer,
-                 channel: :string, full: :boolean, json: :boolean, all: :boolean,
-                 # `agents --block ID`: the names with a session from that Rex pane (`HubBlock`)
-                 block: :string,
-                 # export
-                 since: :string, until: :string, in_repo: :boolean],
-        aliases: [n: :lines, h: :help]
-      )
+    {opts, args, invalid} = OptionParser.parse(argv, strict: @switches, aliases: @aliases)
 
     # `tail '#ops'` is `tail --channel ops`
     {opts, args} =
