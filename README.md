@@ -153,8 +153,9 @@ The same request is still waiting across the restart. Answer it as above and `st
 | `hubd start` / `hubd stop` | Start or cleanly stop the hub |
 
 In Rex, `ACTIVITY` shows what a local pane reports, such as `working` or `blocked:question`.
-`unknown` means the client couldn't verify the activity. Check `hub status CALL_ID` to
-see whether a request arrived. Run `hub --help` or `hub COMMAND --help` for all options.
+A session whose background task is still running counts as `working`. `unknown` means the
+client couldn't verify the activity; `hub agents --json` gives the reason in
+`activity.reason`. Check `hub status CALL_ID` to see whether a request arrived. Run `hub --help` or `hub COMMAND --help` for all options.
 
 ## How a call works
 
