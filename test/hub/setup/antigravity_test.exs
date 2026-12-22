@@ -490,7 +490,7 @@ defmodule Hub.Setup.AntigravityTest do
       assert File.read!(Path.join(skill(ctx), "SKILL.md")) == "mine"
     end
 
-    test "once there, a plain run keeps it current, and --remove takes it away", ctx do
+    test "a plain run keeps it current and only --remove-antigravity takes it away", ctx do
       put(mcp(ctx), "")
       run(opts(ctx, %{antigravity: :add}))
 
@@ -501,11 +501,22 @@ defmodule Hub.Setup.AntigravityTest do
       assert out =~ "#{at(ctx)}/skills/hub -> #{ctx.rel}/skills/hub (replaced a link to"
       assert File.read_link(skill(ctx)) == {:ok, Path.join(ctx.rel, "skills/hub")}
 
-      run(opts(ctx, %{mode: :remove}))
+      hook = File.read!(hooks(ctx))
+
+      for dry_run <- [true, false] do
+        out = run(opts(ctx, %{mode: :remove, dry_run: dry_run}))
+        assert out =~ "hubctl hub.setup --remove-antigravity"
+        refute out =~ "hubctl hub.setup --remove-opencode"
+        refute out =~ Hub.CLI.home(skill(ctx))
+        assert File.exists?(claude_skill(ctx)) == dry_run
+        assert File.read_link!(skill(ctx)) == Path.join(ctx.rel, "skills/hub")
+        assert File.read!(hooks(ctx)) == hook
+        assert Jason.decode!(File.read!(mcp(ctx)))["mcpServers"]["hub"] == @ours
+      end
+
+      run(opts(ctx, %{antigravity: :remove}))
       refute File.exists?(skill(ctx))
-      refute File.exists?(claude_skill(ctx))
-      # the MCP server is not part of --remove
-      assert Jason.decode!(File.read!(mcp(ctx)))["mcpServers"]["hub"] == @ours
+      refute run(opts(ctx, %{mode: :remove})) =~ "hubctl hub.setup --remove-antigravity"
     end
   end
 
@@ -896,6 +907,19 @@ defmodule Hub.Setup.AntigravityTest do
       assert again =~ "the hub's MCP server is there already"
       run(opts(ctx, %{}))
       assert listen_record(ctx)["antigravity_listen"] == true
+    end
+
+    test "--remove recognises the listening entries an older removal left without a skill or record",
+         ctx do
+      run(opts(ctx, %{antigravity: :add, antigravity_listen: true}))
+      File.rm!(skill(ctx))
+      File.rm!(Path.join(ctx.tmp_dir, "data/hub-setup.json"))
+      plain = opts(ctx, %{mode: :remove})
+      assert run(plain) =~ "hubctl hub.setup --remove-antigravity"
+      File.rm!(mcp(ctx))
+      assert run(plain) =~ "hubctl hub.setup --remove-antigravity"
+      put(hooks(ctx), ~s({"hub":{"Stop":[{"command":"mine"}]}}))
+      refute run(plain) =~ "hubctl hub.setup --remove-antigravity"
     end
 
     test "on and off again: this install's entries are replaced, not refused; another entry still is",

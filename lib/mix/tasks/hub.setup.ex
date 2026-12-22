@@ -41,15 +41,15 @@ defmodule Mix.Tasks.Hub.Setup do
   - `--copy` copies instead of linking, for a tool that does not follow links. An installed
     release's hub renews the copies when it starts after an upgrade; from a checkout, run it
     again.
-  - `--remove` takes away what `hub.setup` put there: links to the skill or the plugin of a
-    release or checkout of this hub, and its copies. Anything else stays.
+  - `--remove` takes out only the Claude Code skill and Amp plugin that setup linked or
+    copied. Use `--remove-opencode` and `--remove-antigravity` for those integrations.
 
   It is a standing choice: a run that links or copies records so (and how) in the data
   directory. At hub start, new items appear, copies are kept current and recognised dangling
   links are repaired (`Hub.Setup.refresh/1`). A live link to another install or checkout
-  stays there until you explicitly run setup from the intended one. `--remove` clears the record,
-  except a `--no-rearm` choice and the record that the re-arm entries were added (the
-  hooks stay); `--remove-hooks` takes the hooks out and forgets that add.
+  stays there until you explicitly run setup from the intended one. `--remove` stops the
+  startup refresh but keeps the recorded hook, listening and permission choices.
+  `--remove-hooks` takes the Claude Code hooks out and forgets the re-arm add.
 
   Claude Code hooks (opt-in). A plain run says whether they are in Claude Code's user
   settings (`~/.claude/settings.json`, or under `CLAUDE_CONFIG_DIR`) and writes nothing
@@ -417,7 +417,8 @@ defmodule Mix.Tasks.Hub.Setup do
 
     Taking out (each alone, or with --dry-run):
       --remove-systemd          stop the hub and remove its systemd user unit (Linux archive)
-      --remove                  the links and copies of the skill and plugin that setup made
+      --remove                  only the Claude Code skill and Amp plugin that setup linked or copied;
+                                stop the startup refresh, leaving OpenCode and Antigravity in place
       --remove-hooks            Claude Code's hub hooks, and the rules setup recorded writing there
                                 (the MCP server stays; it names the line that takes it out)
       --remove-codex            the hub's table in config.toml (every approval in it, Codex's own

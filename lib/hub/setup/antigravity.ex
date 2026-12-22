@@ -140,6 +140,20 @@ defmodule Hub.Setup.Antigravity do
      state(hooks_path(opts), &hook_state(&1, opts.client, listen?(opts)))}
   end
 
+  @doc "Whether --remove-antigravity recognises a server or hook in a plain run's plan."
+  def installed?(:none), do: false
+
+  def installed?({:status, mcp, hook}) do
+    # An older --remove could clear the listening choice but leave both --listen entries.
+    owned = fn
+      {:ok, :same}, _ -> true
+      {:ok, {:other, entry}}, ours? -> ours?.(entry)
+      _, _ -> false
+    end
+
+    owned.(mcp, &ours_server?/1) or owned.(hook, &ours_hook?/1)
+  end
+
   defp state(path, fun) do
     with nil <- Hub.Setup.Hooks.link_problem(path),
          {:ok, text} <- Hub.Setup.Hooks.read(path),

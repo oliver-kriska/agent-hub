@@ -165,6 +165,54 @@ defmodule Hub.SetupTest do
       assert File.exists?(skill(ctx)) and File.exists?(plugin(ctx))
     end
 
+    test "--remove keeps OpenCode's session plugin, skill, server and recorded permissions",
+         ctx do
+      run(Map.put(ctx.install, :opencode_allow, :reply))
+      plain = %{ctx.install | mode: :remove, opencode: nil}
+      config = File.read!(ctx.json)
+      record = Hub.Setup.record(plain.data_dir)
+      assert "hub_answer" in record["opencode_allow"]["wrote"]
+
+      for dry_run <- [true, false] do
+        out = run(%{plain | dry_run: dry_run})
+        assert out =~ "hubctl hub.setup --remove-opencode"
+        refute out =~ "hubctl hub.setup --remove-antigravity"
+        refute out =~ Hub.CLI.home(ctx.inbox)
+        assert File.read_link!(ctx.inbox) == Path.join(ctx.rel, "opencode/hub-inbox.ts")
+        assert File.read_link!(ctx.native_skill) == Path.join(ctx.rel, "skills/hub")
+        assert File.read!(ctx.json) == config
+        assert File.exists?(skill(ctx)) == dry_run
+        assert File.exists?(plugin(ctx)) == dry_run
+        if dry_run, do: assert(Hub.Setup.record(plain.data_dir) == record)
+      end
+
+      assert Hub.Setup.record(plain.data_dir)["opencode_allow"] == record["opencode_allow"]
+      run(ctx.remove)
+      assert Jason.decode!(File.read!(ctx.json)) == %{}
+      refute File.exists?(ctx.inbox)
+      refute File.exists?(ctx.native_skill)
+      refute run(plain) =~ "hubctl hub.setup --remove-opencode"
+    end
+
+    test "--remove reports partial installs but not unrelated config folders", ctx do
+      plain = %{ctx.install | mode: :remove, opencode: nil}
+      File.mkdir_p!(ctx.config)
+      File.mkdir_p!(Hub.Setup.Antigravity.config_dir(ctx.home))
+      out = run(plain)
+      refute out =~ "hubctl hub.setup --remove-opencode"
+      refute out =~ "hubctl hub.setup --remove-antigravity"
+
+      run(ctx.install)
+      File.rm!(ctx.inbox)
+      File.rm!(ctx.native_skill)
+      assert run(plain) =~ "hubctl hub.setup --remove-opencode"
+
+      run(ctx.install)
+      File.rm!(ctx.json)
+      assert run(plain) =~ "hubctl hub.setup --remove-opencode"
+      assert File.exists?(ctx.inbox)
+    end
+
     test "a checkout plugin stays a symlink even with --copy", ctx do
       root = Path.join(ctx.tmp_dir, "checkout")
 
@@ -1198,6 +1246,31 @@ defmodule Hub.SetupTest do
       assert File.read!(plugin(ctx)) =~ "plugin v3"
 
       assert {:error, _} = File.read_link(skill(ctx))
+    end
+
+    test "a hub start after --remove keeps opt-in choices without restoring the plain items",
+         ctx do
+      config = Hub.Setup.Antigravity.config_dir(ctx.home)
+      File.mkdir_p!(config)
+      File.mkdir_p!(Hub.Setup.Antigravity.cli_dir(ctx.home))
+      run(opts(ctx, %{antigravity: :add, antigravity_listen: true, antigravity_allow: true}))
+      run(opts(ctx, %{mode: :copy, opencode: :add, opencode_allow: :read}))
+      data = opts(ctx).data_dir
+      before = Hub.Setup.record(data)
+      assert before["antigravity_listen"]
+      assert "listen" in before["allow_tools"]
+      assert before["opencode_allow"]["tier"] == "read"
+
+      out = run(opts(ctx, %{mode: :remove}))
+      assert out =~ "--remove-antigravity"
+      assert out =~ "--remove-opencode"
+      refresh(ctx)
+      assert Hub.Setup.record(data) == Map.drop(before, ["home", "mode"])
+      assert File.lstat(skill(ctx)) == {:error, :enoent}
+      assert File.lstat(plugin(ctx)) == {:error, :enoent}
+      assert File.read!(Path.join(config, "skills/hub/SKILL.md")) == "skill v2"
+      assert File.read!(Path.join(ctx.home, ".config/opencode/skills/hub/SKILL.md")) == "skill v2"
+      assert File.exists?(Path.join(ctx.home, ".config/opencode/plugins/hub-inbox.ts"))
     end
 
     test "--remove clears the record; a failure is a log line, never a crash", ctx do

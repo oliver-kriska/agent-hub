@@ -301,7 +301,11 @@ defmodule Hub.Setup do
           &Hub.CLI.info/1
         )
 
-        Enum.each(Hub.Setup.Antigravity.report(opts, antigravity), &Hub.CLI.info/1)
+        if opts.mode == :remove do
+          report_kept(opts, antigravity)
+        else
+          Enum.each(Hub.Setup.Antigravity.report(opts, antigravity), &Hub.CLI.info/1)
+        end
 
         # Claude Code's and Amp's: Antigravity's report names its own restart
         changed? =
@@ -1309,9 +1313,8 @@ defmodule Hub.Setup do
   @doc "Where the record of `hub.setup` lives: the hub's data directory (its socket's)."
   def data_dir, do: Path.dirname(Application.fetch_env!(:hub, :hub_socket))
 
-  # link and copy are recorded (with the home they were made in); remove clears the record,
-  # all but a `--no-rearm` (it holds until `--rearm`) and the re-arm add with its file and
-  # version (the hooks stay; `--remove-hooks` takes them)
+  # Drop mode and home so refresh cannot recreate the plain items. The hooks and opt-in
+  # integrations stay, with their recorded choices, until their own removal runs.
   defp record!(%{mode: :remove} = opts) do
     path = Path.join(opts[:data_dir] || data_dir(), @record)
 
@@ -1322,7 +1325,9 @@ defmodule Hub.Setup do
         "rearm_added",
         "claude_allow",
         "codex_allow",
-        "opencode_allow"
+        "opencode_allow",
+        "antigravity_listen",
+        "allow_tools"
       ])
 
     kept = if opts[:rearm_wanted] == false, do: Map.put(kept, "rearm", false), else: kept
@@ -1699,7 +1704,13 @@ defmodule Hub.Setup do
          ]}
       end
 
-    skill_items ++ plugin_items ++ antigravity_items(opts) ++ opencode_items(opts)
+    # OpenCode's server needs its plugin to stamp every call. Remove them together only
+    # on --remove-opencode; the Antigravity skill belongs to its own removal too.
+    plain = skill_items ++ plugin_items
+
+    if opts.mode == :remove,
+      do: plain,
+      else: plain ++ antigravity_items(opts) ++ opencode_items(opts)
   end
 
   # Like Antigravity, a plain run or refresh only renews our existing links and copies.
@@ -1722,7 +1733,7 @@ defmodule Hub.Setup do
     for {_, source, dest, patterns} = item <- items,
         opts[:opencode] != nil or File.dir?(config),
         dir = Path.basename(Path.dirname(source)),
-        opts[:opencode] == :add or opts.mode == :remove or
+        opts[:opencode] != nil or
           match?({:ours, _}, what_is_at(dest, patterns, archive(opts, dir, dest))),
         do: item
   end
@@ -1739,7 +1750,7 @@ defmodule Hub.Setup do
         n = Regex.escape(name),
         dest = Path.join([config, "skills", name]),
         patterns = [~r{\A(.+)/skills/#{n}/?\z}, ~r{\A(.+)/rel/overlays/skills/#{n}/?\z}],
-        opts[:antigravity] == :add or opts.mode == :remove or
+        opts[:antigravity] != nil or
           match?({:ours, _}, what_is_at(dest, patterns, archive(opts, "skills", dest))) do
       {"skill", Path.join([opts.link_root, skills, name]), dest, patterns}
     end
@@ -2100,6 +2111,24 @@ defmodule Hub.Setup do
     do: "amp:    not found (no ~/.config/amp, no amp on PATH): no Amp plugin, no Amp lines"
 
   defp amp_line(%{amp: found}), do: "amp:    found #{found}"
+
+  # A config directory alone doesn't mean the hub was set up. Also catch partial installs
+  # such as an OpenCode server whose plugin an older --remove took out.
+  defp report_kept(opts, antigravity) do
+    if opencode_items(opts) != [] or match?({:ok, _, _, _, :same}, OpenCode.status(opts)) do
+      Hub.CLI.info(
+        "opencode: hub setup stays. `#{opts.command} --remove-opencode` removes the hub " <>
+          "server, recorded allow rules, plugin and skill."
+      )
+    end
+
+    if antigravity_items(opts) != [] or Hub.Setup.Antigravity.installed?(antigravity) do
+      Hub.CLI.info(
+        "antigravity: hub setup stays. `#{opts.command} --remove-antigravity` removes the hub " <>
+          "server, hook, skill and all hub tool rules, including any you added by hand."
+      )
+    end
+  end
 
   # The MCP entries --remove leaves to the person. Claude Code's is named only while
   # ~/.claude.json still holds one, as `--remove-hooks` says it (`ClaudeMcp.stays_line/1`); a
