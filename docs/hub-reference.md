@@ -46,7 +46,7 @@ warnings about a deprecated `catch`; they are harmless. `bin/hub` from a checkou
 
 The release start and the source migrate step create the data directory as 0700 and the
 database as 0600. In a checkout, use this rather than `mix ecto.create`, which makes a
-database other local users can read. From v0.1.0-pre.34 every start of the hub also
+database other local users can read. Every start of the hub also
 takes group and other access off its own data before the running hub opens it (a release
 migrates first, and its migration keeps the database 0600): off the database with its `-wal`
 and `-shm`, and off its log folder, which it makes when it is missing.
@@ -154,8 +154,7 @@ HUB_NAME=reviewer claude
 
 The client takes its name from `--as`, else from `HUB_NAME`, and `--as` wins when both are
 set. Claude Code starts the MCP server with its own environment, so the `HUB_NAME` of the
-shell (or the Rex pane) that started `claude` is the session's hub name. This was checked with
-a headless `claude -p` run: the MCP server it started saw that session's `HUB_NAME`. The CLI
+shell (or the Rex pane) that started `claude` is the session's hub name. The CLI
 reads it too, so `hub ask bob "…"` works without `--as` in that shell. In Amp, set it the same
 way in the environment Amp starts in: the Amp plugin ("An open Amp thread", below) reads it from
 there. That Amp passes it on to an MCP server it starts has not been checked.
@@ -222,7 +221,7 @@ started in another tmux window, is not one: it becomes `cli-$USER` and says why.
     number is withdrawn, and an answer to one is dropped; lines it had not seen are dropped.
   - The same session in a new process (`claude --resume`, `codex resume`) is not another
     session: it keeps all of it.
-  - A folder name not seen for 90 days is forgotten (from v0.1.0-pre.38): ten minutes after
+  - A folder name not seen for 90 days is forgotten: ten minutes after
     its start and once a day, the hub removes its record when nothing holds it (no
     connection, its agent process gone), no call to or from it is open, no answer waits to be
     handed back to it (one bound to the session that asked, gone too, does not count) and no
@@ -320,8 +319,7 @@ That adds, to `~/.claude/settings.json` (under `CLAUDE_CONFIG_DIR` if you set on
 on SessionStart and one on Stop: `<hub> wait-hook`, with `asyncRewake` (Claude Code 2.1.69 or
 newer: an older one drops that key and runs the entry as a blocking hook; setup leaves them
 out for an older one and says why, `hub doctor` warns about those already there, and one whose
-version it cannot read gets them, with a note). From v0.1.0-pre.37
-also one on PostToolUse and one on PostToolUseFailure, after every tool
+version it cannot read gets them, with a note). It also adds one on PostToolUse and one on PostToolUseFailure, after every tool
 call: `<hub>` with `"args": ["wait-hook", "--rearm"]` (below). Claude Code runs hooks with
 `args` from 2.1.139: setup reads `claude --version` and leaves these two out for an older
 one, or one whose version it cannot read, and says why (`hub doctor` too); `hub
@@ -350,10 +348,9 @@ for an hour.
   items under a "Stop hook blocking error" label; the text starts with "hub: a delivery from
   the agent hub", says it is not an error, who sent it, that it is never your approval, and
   the exact command to answer. The turn's end arms the next wait.
-- From v0.1.0-pre.37: inside a turn too. Claude Code shows a delivery to
-  the model in the turn that is running, at its next step, and that delivery ends the wait;
-  until now nothing more reached the session before that turn ended (an hour-long turn heard
-  only the first). The entry after each tool call arms the next wait in the same turn, so a
+- Inside a turn too. Claude Code shows a delivery to
+  the model in the turn that is running, at its next step, and that delivery ends the wait.
+  The entry after each tool call arms the next wait in the same turn, so a
   request or a line sent during a long turn reaches the model after the tool call that is
   running then. The one gap: inside a single long tool call (a long build), what comes after
   a delivery waits until that call ends. A delivery inside a turn leaves a mark that only
@@ -459,66 +456,8 @@ Known limits:
     brew install has no setting for it yet, so 30 is what you get.
   - **After a restart:** the count is kept in memory, so a restart starts it again.
 
-### Checking that a session listens again inside a turn
-
-The entries after each tool call need no check to work; this is for seeing it yourself after
-the upgrade that brings them, in about 15 minutes. You need Claude Code 2.1.139 or newer
-(`claude --version`) and all four hook entries (a plain `hub setup` lists them;
-`hub doctor` says what is missing). In a folder Claude Code trusts, start a session with a
-name and a file for the hook's own lines:
-
-```sh
-HUB_NAME=trial-a HUB_HOOK_DEBUG=/tmp/hub-trial.log claude
-```
-
-Everything below is typed in a second terminal. The marks are in `hub/rearm` next to the
-hub's socket, normally in the [data folder](#install).
-
-1. **It listens.** `hub agents` lists `trial-a` as listening, waiting.
-2. **A long turn.** Ask the session for one turn of five separate Bash calls, each
-   `sleep 20`. About 10 s in, send:
-
-   ```sh
-   hub --as tester ask trial-a "one"
-   ```
-
-   It reaches the model after the call running then. The log says "delivered to trial-a",
-   then, after the next tool call, "armed for trial-a (session pid P)". Between those two,
-   the `hub/rearm` folder holds a file named P; after the second, none. Send a second ask
-   about 30 s later: it reaches the model before the turn ends. If it waits for the turn's
-   end instead, the entries after each tool call did not run: see what `hub setup`
-   and `hub doctor` say.
-3. **Tool calls in parallel.** Ask for three `sleep 15` in one message and send one ask
-   during them. The log has one "armed for" and, for the others, "not armed: no re-arm mark
-   for this session"; the next ask arrives once.
-4. **Idle after a re-arm.** Let a turn end while a listener armed after a tool call still
-   waits. The Stop hook's line says "is held by hook pid N (this session's)". An ask sent to
-   the idle session wakes it.
-5. **A subagent.** Have the session use a subagent that runs a few `sleep 10`. An ask
-   during it arms again with the same session pid P.
-6. **Many in one turn.** Ask for one turn of twelve `sleep 5` and send ten asks about 5 s
-   apart (asks that queue together come as one delivery). Six deliveries reach the model
-   inside the turn (the first, then five after tool calls); the log then says "no re-arm mark: enough deliveries inside this turn, the rest at its end",
-   and what is left comes when the turn ends. All ten reach the model: compare
-   `hub status ID` for each with the transcript, and look for a warning from Claude Code
-   after the eighth wake in a row.
-7. **What it costs.** A turn of tool calls with no delivery adds no line to the log and
-   leaves the `hub/rearm` folder empty.
-
-Afterwards, `hub stats` has a "taken" section: how many requests were taken, how many of
-those late, and how many of the late ones while the callee was active on the hub, by kind of
-session. The section says how many minutes count as late. With the entries in, late requests
-to Claude Code sessions that were busy in a long turn become rare.
-
-Two things nobody knows yet; what you see is worth writing down:
-- **Esc during a tool call.** After a re-arm is logged, start `sleep 60` and press Esc during
-  it, then look at `hub agents` and the log. Whether the listener armed after an earlier tool
-  call survives is not known. If it ends, the session hears nothing until its next turn ends
-  (Claude Code runs no Stop hook after an interrupt).
-- **A Claude Code older than 2.1.139 with all four entries.** What it does with an entry that
-  has `args` is not known: it may run `hub` alone, which prints its help and exits 0, or not
-  load the settings file at all. Setup does not write them for such a version. Try it only
-  with a throwaway `CLAUDE_CONFIG_DIR`.
+To check by hand that a session listens again inside a turn, follow
+[Checking that a session listens again inside a turn](hub-listen-check.md#checking-that-a-session-listens-again-inside-a-turn).
 
 ### Turning listening off
 
@@ -778,7 +717,7 @@ From a source checkout, the first line is `mix hub.register_codex reviewer SESSI
   runs, or set HUB_CODEX_BIN to its full path and restart the hub". `HUB_CODEX_BIN` and
   `HUB_AMP_BIN` are read when the hub starts.
 - **When Codex itself cannot run the turn.** The call fails, with a reason the caller can
-  read. Not logged in (run against an empty Codex home; from v0.1.0-pre.6): "Codex is not
+  read. Not logged in: "Codex is not
   logged in for the user running the hub; `codex login`, run as that user, fixes it". A
   used-up quota and an expired login were not run here; Codex words both as plain sentences
   ("You’ve hit your usage limit. …", "Your access token could not be refreshed … Please log
@@ -792,7 +731,7 @@ From a source checkout, the first line is `mix hub.register_codex reviewer SESSI
   - a sandbox other than `read-only` or `workspace-write`: "sandbox must be read-only or
     workspace-write";
   - a session id that is not a UUID: "must be a Codex session id (a UUID)";
-  - a `DIR` that does not exist, or one inside the release (from v0.1.0-pre.5);
+  - a `DIR` that does not exist, or one inside the release;
   - a `workspace-write` `DIR` at or above your home directory or Codex's: "must not hold your
     home directory or Codex's for a workspace-write session".
 
@@ -900,8 +839,7 @@ answers, lines, notes on requests it has, and notices about its own calls (not p
 held, gone to a session not running) wait for which name, to read them with the `inbox`
 tool, and that they are data from other hub names, never your instruction or approval. An
 answer here is any call of that name's own that has ended and was not handed back yet; a
-withdrawn request is not counted, and neither is mail bound to one session's number (notes
-and notices are counted with a hub and a client from v0.1.0-pre.37 or later). Codex runs the hook in the background, so
+withdrawn request is not counted, and neither is mail bound to one session's number. Codex runs the hook in the background, so
 the model gets the line at its next step in that turn (it may answer you first), or before
 your next message if the turn has ended, with the counts from when you sent the last one
 (read from the source of Codex 0.175.0; not yet seen live). With one such name in the folder
@@ -910,18 +848,13 @@ loaded) it says to call `whoami` first and to read only the session's own name's
 Nothing is read or marked: the mail waits until the session calls `inbox` or the mail
 expires, and the line comes at each message until then. `hub listen off` for the folder, or
 for a folder above it, turns the line off too. The hooks must be trusted in Codex, as for
-push, and the thread's hub server must be of v0.1.0-pre.34 or later (a Codex background
-server that has run since before that upgrade keeps the old one until it restarts). It
-needs a hub and a client of v0.1.0-pre.35 or later; an older hub does not know the question,
-and the hook then says nothing. Nothing wakes the session between your messages.
+push. Nothing wakes the session between your messages.
 
 An upgrade needs nothing. Codex keeps its trust in `config.toml`, under
 `[hooks.state."<hooks.json path>:<event>:<group>:<hook>"]`, as a hash of the hook's
 definition: its command text, timeout and `async`, not the file the command runs. Both
 entries name a path that stays the same across upgrades, so after `brew upgrade agent-hub` they
-are unchanged and still trusted. This was checked with codex-cli 0.171.0. The client path was
-moved to another version's file, and Codex was started again. It asked for no review, and
-the new file ran from the next message.
+are unchanged and still trusted.
 
 `hub setup --remove-codex [--dry-run]` takes out that table and those two hooks and
 does nothing else. A table of the hub's with a key you added (an `env`, a timeout) is left
@@ -945,14 +878,13 @@ For the same reason, a hook of yours that came after the hub's on the same event
 
 - **The name.** `--as NAME` in `args`, `HUB_NAME`, the Rex pane, or else the name the hub
   picks from the folder for a Codex in its own process (`<folder>-codex`). Under the shared
-  server a folder name is the thread's, not a session of its own: no push there. The folder
-  name's push is checked in the tests; the live run below used HUB_NAME.
+  server a folder name is the thread's, not a session of its own: no push there.
 - **`hub listen off FOLDER` is the switch for Codex.** Push reads that list every 2 s and
   before each turn it would start: in a folder turned off it closes its connection, and
   requests wait in `inbox` until `hub listen on`. HUB_LISTEN set in the shell does not reach
   Codex's MCP server (Codex hands it only the variables in `env_vars`).
 - **Codex hands an MCP server only a few variables.** HUB_NAME, the socket, the Rex pane
-  and CODEX_HOME reach it only through `env_vars`. This was checked with codex-cli 0.171.0.
+  and CODEX_HOME reach it only through `env_vars`.
   `codex queue` runs with the MCP server's own environment, so a session with its own
   CODEX_HOME needs it in `env_vars`; without it, `codex queue` uses `~/.codex`.
 - **A wake runs the session's own codex.** When `ps` shows the codex process above the MCP
@@ -1001,7 +933,7 @@ For the same reason, a hook of yours that came after the hub's on the same event
   message you type what waits for the folder's hub names, and prints one line when something
   does (see "Without push, a plain `codex` is still told", above). It always exits 0 and
   stops after 3 s; one stopped then leaves the thread recorded before until your next
-  message. Its cost is a client start (about 0.2 s from v0.1.0-pre.26, about 2 s before),
+  message. Its cost is a client start (about 0.2 s),
   per user message, in the background.
 - **Nothing from the request goes into the line.** The line carries only the call number,
   and the caller's name if it passes the hub's name check. That name is the one thing in it
@@ -1023,10 +955,7 @@ For the same reason, a hook of yours that came after the hub's on the same event
   callee's name only, never the question: that is the callee's text, and `status` shows it.
   The Codex push connection asks the hub for these seven kinds only (`push_kinds`), so a
   withdrawal is not pushed to Codex at all: a withdrawn request leaves `inbox`, and
-  `answer` on it says it was cancelled. (A pre.11 hub pushes every kind; a withdrawal from
-  it still starts no turn. The client decides which kinds it asks for, so a line or a note
-  starts a turn with a client (`hub mcp`) from v0.1.0-pre.37 or later, whatever the hub's
-  version; an older client leaves them for `inbox`.) Read the request and its notes in
+  `answer` on it says it was cancelled. Read the request and its notes in
   `inbox`, with how to answer it; read the rest with `status`. The table in "What reaches a session, by kind of session" puts this
   beside the other kinds of session.
 - **When `codex queue` fails, that MCP server gives push up for the thread.** It fails when it
@@ -1108,23 +1037,7 @@ For the same reason, a hook of yours that came after the hub's on the same event
   back only once this MCP server holds the name again with a new secret, for example after
   its connection drops and it claims the name anew. It never takes the name back by itself.
 
-Tested with codex-cli 0.171.0 against a local mock of the Responses API, under a throwaway
-CODEX_HOME and HOME, on a hub of its own. A request from a second name started a turn in the
-idle TUI within two seconds, and nothing was typed into it. The model saw only the fixed
-line, and `inbox` listed the request with how to answer it. An answer to the session's own
-call started a turn the same way. The thread rules above (`/new`, `/clear`, `/fork`,
-"← agents", sub-agents, the daemon) were checked the same way with codex-cli 0.171.0. The
-setup was checked from a fresh Codex home: `hub.setup --codex`, "Trust all and continue",
-then `codex --no-daemon`. The first message turned push on, and a request, an answer and a
-call not picked up each started a turn in the idle TUI. `--remove-codex` then left
-`config.toml` as it was before, plus only the lines Codex itself had added, and removed
-`hooks.json`.
-
 ## An open Amp thread: push inbox
-
-**State (2026-11-17):** written by Amp and tested against a stand-in for Amp's plugin API
-and a real throwaway hub (all four kinds of event, a hub restart, disable). First run inside
-an interactive Amp thread on 2026-11-17 (calls 75–80).
 
 The plugin in `priv/amp/hub-inbox.ts` makes an open, local Amp thread a hub **session**.
 Requests, answers to its calls, caller notes and withdrawals arrive as user messages with
@@ -1140,19 +1053,13 @@ mkdir -p "$HOME/.config/amp/plugins"
 cp priv/amp/hub-inbox.ts "$HOME/.config/amp/plugins/hub-inbox.ts"
 ```
 
-A release carries the same file as `amp/hub-inbox.ts` (from v0.1.0-pre.7;
-every release also has it under `lib/hub-*/priv/amp/hub-inbox.ts`); copy that
+A release carries the same file as `amp/hub-inbox.ts` (also under `lib/hub-*/priv/amp/hub-inbox.ts`); copy that
 file instead. Re-copy after upgrading. Restart Amp to load it (or reload the plugin in an
 existing thread). A plugin linked through a path that moves to each new release (brew's `opt`
 path, a release's `~/.local/agent-hub/current`) loads an upgrade by itself in Amp in a terminal;
 a link into a checkout or into one versioned release does not: see "Upgrading". The plugin names the kinds of event it shows when it starts its client
 (`HUB_PUSH_KINDS`), and the hub pushes it no other kind, so a thread that keeps an older plugin
-across an upgrade keeps its inbox on. A plugin from before v0.1.0-pre.12 names none and gets
-requests, answers, withdrawals and notes. Its `undelivered` notices wait in `inbox` (and
-`status` shows `undelivered_at`) until Amp restarts or the plugin is reloaded. The same goes
-for lines (`hub say`) and `held` notices (`hub held`), both new in pre-release 13, under a
-pre-release 12 plugin: they wait in `inbox`. And for the not-running notice under a plugin
-from before pre-release 16: `inbox` lists it, and `status N` says it.
+across an upgrade keeps its inbox on.
 Loaded in Amp in a terminal, it turns the inbox on by itself for the first local thread,
 under the name the client resolves (`HUB_NAME`, a Rex pane's name, else the folder name
 `<folder>-amp`).
@@ -1192,8 +1099,7 @@ is refused when the hub offers it again, not appended a second time.
 Do not run another push inbox or waiter under the same name: your OS user's processes share
 its secret.
 
-**An idle thread takes a turn by itself.** In the first live trial (2026-11-17), with nobody
-typing, an idle thread answered requests in 29 s, 24 s and 11 s, and a note in 24 s. An
+**An idle thread takes a turn by itself.** An
 appended event starts a turn in an idle thread. In a running turn, it steers at Amp's next
 dequeue. It is not a tool interruption or an approval bypass. Amp's plugin API does not
 document `steer`; this is observed behaviour. The plugin does not type into a terminal or
@@ -1202,8 +1108,7 @@ answering it is raised once more when that turn ends: a message starting "still 
 N" with the answer command. The plugin first asks the hub (`status`, read-only) whether the
 call is still open. It does this once per request, never for one answered or withdrawn, and
 not while a new turn is running. When the hub restarts, the plugin's client reconnects
-by itself, and the thread is not told. In the trial, a call sent 40 s after a restart was
-answered in 11 s.
+by itself, and the thread is not told.
 
 **The Amp desktop app: a name per thread.** The desktop app runs every thread in one process
 and starts this plugin once per folder it serves. There the plugin turns the inbox on by
@@ -1378,7 +1283,7 @@ old hub server until it restarts.
 hub's own: that server, that hook and the skill link. Anything else named `hub` is left and
 named. An `mcp_config.json` left without servers is made empty again, as Antigravity made
 it, and a `hooks.json` left without hooks is deleted. A `hooks.json` that is not valid JSON
-refuses the removal. From v0.1.0-pre.26 it also takes the hub tools' rules out of
+refuses the removal. It also takes the hub tools' rules out of
 `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (see "Permissions" below),
 whoever added them: a rule you allowed by hand in a prompt cannot be told apart from one
 setup wrote. The dry run names them.
@@ -1401,13 +1306,12 @@ setup wrote. The dry run names them.
   and never a request that was sent to the name.
 - `hub agents` shows these sessions with `listening` as `none`, and as `waiting` while one
   of them holds a `listen` (see "Listening" below). Without listening set up that is the
-  truth: the hub cannot start a turn in them. From v0.1.0-pre.26 it lists no subagents, and a conversation
+  truth: the hub cannot start a turn in them. It lists no subagents, and a conversation
   that made no hub call for 10 minutes and has nothing open closes its connection: it is not
   listed until its next call, which opens it again under the same number. Antigravity says
   nothing when a chat ends, so an idle limit is all there is. A closed conversation keeps its
   calls and the hook still tells it of mail. `ask --session` can still pick it by its number
-  or short while its `agy` runs (from v0.1.0-pre.27; in pre.26 it was refused until the
-  conversation called a tool again): the call is stored for it and read at its next step.
+  or short while its `agy` runs: the call is stored for it and read at its next step.
 
 **How mail reaches it.** The hook asks the hub, before each model call and at the end of a
 turn, whether there is something new for that conversation, or a request to the name that
@@ -1419,8 +1323,7 @@ one fixed line:
 "Something new" is what `inbox` would show as new: a request, an answer, a line (`hub say`),
 a withdrawn request, a note on a request, word that a call of its own is held, was not
 delivered or went to a session that is not running, an answer owed to its previous session.
-A subagent's conversation counts only what is bound to it, and no line. In v0.1.0-pre.25
-only a request and an answer counted.
+A subagent's conversation counts only what is bound to it, and no line.
 
 The line never holds a sender, a count or anything another agent wrote. It is added once
 for each change in what that conversation has unread, so a session that ignores it is not
@@ -1442,7 +1345,7 @@ such a turn passes its own rules for that run only, for example
 that allows: the hub's server runs outside Antigravity's sandbox, and what other agents
 send reaches the session unreviewed.
 
-**Allowing every hub tool at once (v0.1.0-pre.26 and later).** Setup writes no permission
+**Allowing every hub tool at once.** Setup writes no permission
 unless you ask for it:
 
 ```sh
@@ -1480,28 +1383,23 @@ outside Antigravity's sandbox, and what other agents send reaches the session un
 - `--remove-antigravity` takes the rules out again and forgets the choice.
 
 **The `hub` command in the agent's terminal.** Use the tools of the MCP server instead:
-they need no shell, and they always know the process's name. From v0.1.0-pre.28 a `hub`
+they need no shell, and they always know the process's name. A `hub`
 command the agent runs in its terminal finds the name of its `agy` by itself, with no
 `--as`: the terminal knows its conversation, and the hub knows which `agy` runs it once
 the hook has run in that conversation and the hub has checked it (normally at the first
 model call), while that `agy`'s hub server is connected under one name. Without the
 Antigravity hook the hub knows it only once the conversation has used a hub tool. Until
 then the command has another name (`HUB_NAME`, or the shell's own), says so in one line,
-and `--as` with the name `whoami` shows still works. Against a hub older than pre.28 it
-behaves as before. A shell with no agent above it that inherited the conversation's
+and `--as` with the name `whoami` shows still works. A shell with no agent above it that inherited the conversation's
 variable from an `agy` terminal counts as that terminal.
 
-**What the hook costs.** Antigravity waits for the hook before every model call. From
-v0.1.0-pre.26 each run takes about 0.2 seconds: the release holds the hub's client compiled.
-From v0.1.0-pre.28 the hub checks once per conversation and `agy` process that the hook
+**What the hook costs.** Antigravity waits for the hook before every model call. Each run takes about 0.2 seconds: the release holds the hub's client compiled.
+The hub checks once per conversation and `agy` process that the hook
 really runs under an `agy`: one `ps`, under a tenth of a second (70 to 80 ms on a busy
 Mac), stopped after a second at most. A failed check is tried again after an hour, one
 that could not run after a minute.
-In v0.1.0-pre.25 the client was compiled at every start and each run took about 2 seconds,
-so a turn with ten tool calls waited about 20 seconds for it.
 
-**Listening: an idle conversation is told of new mail by itself (v0.1.0-pre.29 and later,
-opt-in).** Without it, a conversation whose turn has ended learns of new mail only at its
+**Listening: an idle conversation is told of new mail by itself (opt-in).** Without it, a conversation whose turn has ended learns of new mail only at its
 next turn. With it, the conversation waits on the hub in the background and goes on by
 itself when something arrives.
 
@@ -1511,9 +1409,8 @@ hub setup --antigravity --listen
 ```
 
 Restart open `agy` sessions afterwards: an open one keeps its old hub server, which has no
-`listen` tool. From v0.1.0-pre.30 such a session is simply not told to listen until it is
-restarted; in pre.29, if it reads the changed hook, it is told at each turn end to call a
-tool it does not have. Add `--allow-tools` if you do not want to be asked for the new tool.
+`listen` tool. Such a session is simply not told to listen until it is
+restarted. Add `--allow-tools` if you do not want to be asked for the new tool.
 
 - How it works. The hub's server offers one more tool, `listen`, which Antigravity runs as
   a background task. When a turn ends and no `listen` of that conversation waits, the hook
@@ -1545,8 +1442,7 @@ tool it does not have. Add `--allow-tools` if you do not want to be asked for th
 - An error from `listen` never asks for a new call: only the hook's line does.
 - `hub listen off` in a folder stops the hook's line to call `listen` for conversations
   there, and in the folders below it (a `listen` a conversation calls by itself still
-  waits). From v0.1.0-pre.33; from pre.29 through pre.32 the hook dropped the agent's folder
-  from its input, so one folder under `hub listen off` turned that line off in every folder.
+  waits).
   `hub setup --antigravity --no-listen` turns it off for the install (and takes
   the rule for `listen` out of the permissions), `--remove-antigravity` takes it out with
   the rest. A later setup run without the flag
@@ -1555,13 +1451,7 @@ tool it does not have. Add `--allow-tools` if you do not want to be asked for th
   that whole name as `waiting`, not only that conversation. A conversation open in two
   `agy` processes at once may listen in both; the hub wakes it once, in whichever looks
   first.
-- Tried with `agy` run without its screen (print and stream modes): there the model
-  stopped, made no step while the call was held, and went on when it returned. Tried once
-  in the interactive screen too (`agy` 1.5.27, v0.1.0-pre.30): at the end of a turn the
-  agent called `listen` by itself, the screen showed the empty prompt with one running task
-  (`/tasks`), a request sent then was read and answered about ten seconds later with nobody
-  typing, and the agent called `listen` again. Typing a turn of your own while a `listen`
-  waits was not checked.
+- Typing a turn of your own while a `listen` waits was not checked.
 
 **Not there yet.**
 
@@ -1586,7 +1476,7 @@ hub --as alice ask bob "Name a prime above 10." --wait 60
 
 While it waits, answer it in bob's terminal with the call id the ask printed (bob's `next`
 prints it too): `hub --as bob answer ID "11"`. With `--wait`,
-the exit status says how the call ended (v0.1.0-pre.5 and later): 0 answered, or still open
+the exit status says how the call ended: 0 answered, or still open
 when the wait ran out (the call id is in the text); 3 failed, cancelled or expired. 1 is any
 other error and 2 a command line `hub` cannot run, such as an unknown option or an extra
 argument, which it names. A call that closed while the wait ran out, without its outcome
@@ -1617,7 +1507,7 @@ a restart, a compaction or a break, this one reply is the list of open work: mak
 `hub --as alice status` the first command when you come back. In a terminal it prints three
 parts, what you owe, your calls that look stuck, and your open calls, one line each with the
 call's number, the other name, its age and the request's first line; piped, or with
-`--json`, the JSON an agent reads (from v0.1.0-pre.38). Something of yours that read
+`--json`, the JSON an agent reads. Something of yours that read
 `hub status` from a terminal now gets the table: give it `--json` (a pty without a window
 size still gets the JSON). A
 request to you that no session of yours has taken yet is not owed: with nothing owed the
@@ -1671,8 +1561,7 @@ do not resend the ask. Use `cancel` with a call id only if you want to withdraw 
 
 The hub holds early answers out of `inbox` until `hub mcp` writes the combined result and
 confirms it to the hub. If the wait is interrupted, the connection drops, or the result goes
-unconfirmed for 60 s, those answers become available again. On **pre.17**, an early answer can
-instead be marked delivered before Codex shows it. If it is missing from `inbox`, use `status`
+unconfirmed for 60 s, those answers become available again. If an answer is missing from `inbox`, use `status`
 with its `call_id`. If you never saw the id, the operator can find recent calls in
 `hubctl hub.calls` (`--limit N` for more); plain `status` does not list answered outgoing calls.
 
@@ -1704,8 +1593,7 @@ inbox means the session read it with `inbox`.
 An answer handed back to its asker (in `inbox`, a hook's delivery, a wait) repeats the
 request only as its first line, cut at 200 characters, with `request_bytes`, its whole
 size, and `request_cut: true` when that is not all of it: the asker wrote it and has the
-call's number. `status N` shows the whole request (from v0.1.0-pre.36; before it every
-answer carried the whole request back).
+call's number. `status N` shows the whole request.
 
 For an ask, `status N` shows either side who owed the `next_move` when the hub read the call:
 the hub to deliver the request, the callee to answer, or the callee's user to decide on a hold.
@@ -1749,7 +1637,7 @@ session that answered its last request 25 minutes ago and has taken none since, 
 open to it. It is a guess that the session waits for work, not that it is free: its person
 may be using it for something else. Only an answer counts: a session that never answered
 shows plain `online`, and lines (`hub say`) count neither way. Other machines' sessions
-show no idle time (from v0.1.0-pre.38).
+show no idle time.
 
 When the listing includes a Rex block, `ACTIVITY` shows what the program in that pane
 last reported: `idle`, `working`, `done`, `error` or `blocked` (sometimes with `permission`,
@@ -1774,8 +1662,7 @@ out can still be asked, and the request waits for it, except a folder name such 
 prints the JSON agents read; its `left_out.count` says how many were left out, and the MCP
 tool `agents` returns the same JSON and takes `all: true`. Against a hub older than the
 client, which sends no count, the table instead leaves out sessions offline and not seen
-for more than 7 days, and says how many. (The shorter list comes with v0.1.0-pre.36; before
-it every name ever seen was listed to agents.)
+for more than 7 days, and says how many.
 
 `folder` is a session's working folder, with your home directory written as `~`: where its
 latest attach came from, when that was the session's own client (its MCP server, Codex
@@ -1829,10 +1716,7 @@ Without `--listen`, Antigravity only signals mail at its next model call or turn
 | A channel post | nobody is woken; anyone reads it with `channel` | the same | the same | the same | the same |
 | A hold ends | nothing is sent; the answer comes as usual | the same | the same | the same | the same |
 
-Lines and notes for a Codex session with push need a client (`hub mcp`) from v0.1.0-pre.37
-or later, whatever the hub's version: the client names the kinds it is woken for.
-Notes and notices in a plain `codex`'s line need a hub and a client from v0.1.0-pre.37 or
-later; an older hub sends no such counts, and the line then leaves them out. Claude Code's hook prints a
+Claude Code's hook prints a
 held, undelivered or not-running item in full, though its summary at the top names only
 requests, answers, withdrawals, lines and calls gone to a session not running.
 
@@ -1881,7 +1765,7 @@ asked, said or answered something, or took something with a wait; it is no promi
 bob answers. An ask to several names has `callees`, each with its `call_id`. An `ask` that
 waits gets `callee` (or `callees`) on its `accepted` line, and the sentence there only when
 the callee is not waiting or taking pushes: an MCP client shows that line's warning after the
-answer, where "this goes to it now" would say nothing. From v0.1.0-pre.38 the MCP client says
+answer, where "this goes to it now" would say nothing. The MCP client says
 when such a sentence was true: after the answer to a waited `ask` to one name it leaves the
 callee's sentence out, and otherwise (the wait ran out, a hold, a failure, an ask to several)
 it shows it as "When asked (14:02 UTC): bob has no connection to the hub now: …".
@@ -2043,12 +1927,12 @@ your questions come back to it.
 What to use:
 - `say NAME "text"` for a statement. It is a line that owes no answer. A session that takes
   lines gets it at once: Claude Code with the hub hooks or `--push`, an Amp thread with the
-  pre-release 13 plugin, a Codex session with push (a client from v0.1.0-pre.37 or later),
+  plugin, a Codex session with push,
   OpenCode (since 0.1.5), Antigravity with `--listen`, or a waiting `next`. A plain `codex` is
   told at its user's next message. Any other session
   sees it at its next `inbox`, and `say` tells you so. `status ID` shows when it was shown. A line reaches live sessions only.
   Ask a thread the hub runs or another machine instead.
-- `say NAME "text" --quiet` (from v0.1.0-pre.37) for something that can wait: a progress
+- `say NAME "text" --quiet` for something that can wait: a progress
   note, "main moved". It wakes nobody and starts no turn. It goes along with the
   receiver's next delivery, marked as quiet, and is listed in its `inbox` for up to a day.
   A Codex session gets none along: the next line the hub queues into it says how many wait
@@ -2341,10 +2225,6 @@ Where it writes:
   a write, a later export removes its staging folder once both the folder and any partial
   file are more than a day old. It cleans only recognizable staging folders you own. It
   leaves symlinks and unexpected contents alone.
-- The shared `DIR/.hub-export-tmp` folder is from v0.1.0-pre.17, the only version that used
-  it. No export touches it now. If an export of that version stopped part way (killed, or
-  it lost the hub), the folder may still be there, empty or with one conversation's file,
-  perhaps half-written: delete it yourself, when no export of that version is running.
 - Never into the hub's data folder, however the path to it is written.
 - Into a git work tree only with `--in-repo`. The files hold everything agents said to
   each other through the hub, and a commit or a push carries it to wherever the repository
@@ -2542,18 +2422,15 @@ What it looks at:
   background server: such a name has no push, so nothing wakes that session, and it reads
   its mail only when it looks at its inbox (when mail waits, its hook says so at each of your
   messages); `codex --no-daemon` gives a session its own
-  name, and push once its hooks are trusted (a hub or a client older than v0.1.0-pre.34
-  sends no such count, and there is then no line). The Codex line also names a session
+  name, and push once its hooks are trusted. The Codex line also names a session
   that has no session number yet: a `codex --no-daemon` states its session at the first
   message typed in it (its hooks must be trusted), and gets push only from then on, so the
-  fix is to type one message there (a hub older than v0.1.0-pre.34 sends no count of the
-  shared server's names, and there is then no such note). A `sessions.clients` line lists
+  fix is to type one message there. A `sessions.clients` line lists
   the names with a connection (an MCP server, a listener, or a command that is still
   waiting) of a client other than the install's (an older one, or another install's), by
   harness, with what brings each to the new one. After `brew upgrade` nothing else shows this: an MCP server
   keeps the client it started with until its session restarts, and a listener until it ends
   (a Claude Code listener at its next delivery or when its session starts again). A
-  connection of a client older than v0.1.0-pre.36 says no version, and counts as older. A
   hub older than the install does not know the question of who is online; there is then one
   `skipped` line.
 
@@ -2570,9 +2447,7 @@ setup "another install's", which is true there and nothing to fix.
 
 **Not in it yet.** It names an open session that needs a restart for Antigravity's `listen`
 and for a client older than the install, not for a Claude Code session started before its
-hooks were added: neither the hub nor the setup knows when the hooks were added. `hub
-doctor` came with pre.31; the lines about who is online with pre.32; `caller.name`,
-`amp.mcp`, `sessions.clients` and the Codex first-message note with pre.36.
+hooks were added: neither the hub nor the setup knows when the hooks were added.
 
 `hub doctor` hands over to `hubctl hub.doctor` of the same install (`mix hub.doctor` from
 a checkout); you can run that directly too, and there `--dir DIR` names the folder to
@@ -2583,11 +2458,11 @@ only its own build and whether the socket takes a connection, and exits 1.
 
 A session on the hub keeps one or two programs of the hub's client running for as long as it
 lives: the hub's MCP server (every harness) and, for a Claude Code session with the hub
-hooks, a listener (`wait-hook`). Each is an Erlang runtime of its own. From v0.1.0-pre.35 a
-listener takes about 50 MB of memory (`footprint PID`); before, about 90 MB. The MCP server
+hooks, a listener (`wait-hook`). Each is an Erlang runtime of its own. A
+listener takes about 50 MB of memory (`footprint PID`). The MCP server
 starts with the same flags. `ps` (RSS) falls to 10 to 15 MB once macOS compresses the idle
-program; just after its start it shows more than the footprint. From pre.35, twenty Claude
-Code sessions with hooks come to about 2 GB (about 3.6 GB before). A hook that runs for a
+program; just after its start it shows more than the footprint. Twenty Claude
+Code sessions with hooks come to about 2 GB. A hook that runs for a
 moment (`codex-hook`, `antigravity-hook`) starts the same runtime: 0.3 to 0.45 s a run.
 
 After an upgrade a running listener keeps its old size until it next delivers something or
@@ -2641,17 +2516,14 @@ If the backup name already exists, the block stops without overwriting it. Keep 
 backup separately before retrying. Only after the block succeeds, start
 `current/bin/hubd start` in the hub's terminal, as before.
 
-These survive, because they live in the data directory, not in the version's directory. This was
-tested with chief, from 0.1.0-pre.2 to 0.1.0-pre.3, and from the published 0.1.0-pre.3 to
-0.1.0-pre.4 (whose migrate step adds a column):
+These survive, because they live in the data directory, not in the version's directory:
 - every call, open or answered, with its notes and its progress;
 - every name and its secret, so sessions keep their names;
 - a waiting `next`: it rides out the restart, then gets requests from the new hub;
 - an MCP server: it reconnects by itself. While the hub is down, a tool call answers that the
   hub is not reachable; try it again once the hub is up.
 
-**Claude Code's hooks after each tool call.** From v0.1.0-pre.37, an
-upgrade from an earlier one needs no step for them. At its first start the hub adds the two
+**Claude Code's hooks after each tool call.** An upgrade needs no step for them. At its first start the hub adds the two
 re-arm entries (PostToolUse, PostToolUseFailure) once per install, to the Claude Code
 settings file that `--hooks` wrote (setup records it from this release on; before that, the
 one it finds), and only where:
@@ -2667,7 +2539,7 @@ entries to …". It adds nothing else and never the first two. It records the ad
 adds them again: entries you take out by hand stay out, and `hub setup --hooks`
 puts them back. To say no beforehand, `hub setup --no-rearm`.
 
-**Amp's plugin.** From v0.1.0-pre.17, an upgrade needs no reload in Amp in a terminal; the
+**Amp's plugin.** An upgrade needs no reload in Amp in a terminal; the
 desktop app still needs one. Amp keeps a plugin loaded until it is reloaded, and offers no
 way for a plugin to reload itself, but it starts a plugin again when its process exits, from
 the link in its plugins folder. So a plugin linked through a path that moves to each new
@@ -2682,12 +2554,10 @@ release (brew's `opt` path, `~/.local/agent-hub/current`) exits by itself once a
   one Amp, the plugin asks for a reload as before (when a client of its reports the new build).
 
 A turn that starts while the plugin hands over is waited for, up to 2 minutes. Then a notice
-says it restarts. When it was tried (terminal Amp, November 2026), Amp ran the new release's
-plugin within a second, and the thread whose hub inbox had turned on by itself had it back
-about 10 seconds after the notice, with no turn, in the same session (its number stays). The
+says it restarts. The thread whose hub inbox had turned on by itself gets it back
+with no turn, in the same session (its number stays). The
 plugin hands that thread to the next one, since Amp tells a new plugin process which thread is
-in front only at the next turn; taking it back needs Amp to give a plugin a thread by its id,
-as terminal Amp did. A thread turned on from the menu needs Enable again. If the inbox does not
+in front only at the next turn; taking it back needs Amp to give a plugin a thread by its id. A thread turned on from the menu needs Enable again. If the inbox does not
 come back, run `plugins: reload` from Amp's command palette. The reload notice comes at once
 only when no restart can happen until someone acts (the desktop app, turned off, a thread
 turned off from the menu, the cap). When the hub is not on the new build yet, or the new
@@ -2699,8 +2569,7 @@ Amp that loads the plugin by two links can use them up. On Linux, the Amp proces
 time as `ps` gives it can move by a second after a clock change, which starts the count
 over. `HUB_AMP_SELF_RESTART=0` in Amp's environment turns the restart off: the plugin then
 asks for a reload, as before. In the desktop app (its runner was not tried) the plugin never
-exits by itself and asks for `plugins: reload`. A plugin from v0.1.0-pre.16 or older has none
-of this: the upgrade from it needs one reload, in either app.
+exits by itself and asks for `plugins: reload`.
 
 A waiter or MCP server started before the upgrade keeps running the old version's client
 until its session restarts it. It works with the new hub. Delete the old `agent-hub-OLD/`
@@ -2761,8 +2630,8 @@ then start it. The same rule for going back applies.
     lines. Do not turn it on for a machine other people log in to.
 - **Install directory.** Keep `~/.local/agent-hub` writable by you alone: the release runs the
   scripts and code it finds there.
-- **The client's check.** Before `hub` sends anything, a name's first attach included
-  (v0.1.0-pre.5 and later; earlier, only an attach with a secret), it checks the socket:
+- **The client's check.** Before `hub` sends anything, a name's first attach included,
+  it checks the socket:
   - the socket must be yours;
   - its directories must be ones nobody else can change.
 

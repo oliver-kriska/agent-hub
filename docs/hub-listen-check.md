@@ -92,3 +92,64 @@ Code 2.1.330. Until the fix is in a release: do not use `/restart` in a session 
 hear the hub; exit and start it again. A deaf session shows as `"listening":"none"` while idle.
 A pane restarted by its terminal, `/exit` and a new `claude`, and `claude --resume` are new
 processes and are not affected.
+
+## Checking that a session listens again inside a turn
+
+The entries after each tool call need no check to work; this is for seeing it yourself after
+the upgrade that brings them, in about 15 minutes. You need Claude Code 2.1.139 or newer
+(`claude --version`) and all four hook entries (a plain `hub setup` lists them;
+`hub doctor` says what is missing). In a folder Claude Code trusts, start a session with a
+name and a file for the hook's own lines:
+
+```sh
+HUB_NAME=trial-a HUB_HOOK_DEBUG=/tmp/hub-trial.log claude
+```
+
+Everything below is typed in a second terminal. The marks are in `hub/rearm` next to the
+hub's socket, normally in the [data folder](hub-reference.md#install).
+
+1. **It listens.** `hub agents` lists `trial-a` as listening, waiting.
+2. **A long turn.** Ask the session for one turn of five separate Bash calls, each
+   `sleep 20`. About 10 s in, send:
+
+   ```sh
+   hub --as tester ask trial-a "one"
+   ```
+
+   It reaches the model after the call running then. The log says "delivered to trial-a",
+   then, after the next tool call, "armed for trial-a (session pid P)". Between those two,
+   the `hub/rearm` folder holds a file named P; after the second, none. Send a second ask
+   about 30 s later: it reaches the model before the turn ends. If it waits for the turn's
+   end instead, the entries after each tool call did not run: see what `hub setup`
+   and `hub doctor` say.
+3. **Tool calls in parallel.** Ask for three `sleep 15` in one message and send one ask
+   during them. The log has one "armed for" and, for the others, "not armed: no re-arm mark
+   for this session"; the next ask arrives once.
+4. **Idle after a re-arm.** Let a turn end while a listener armed after a tool call still
+   waits. The Stop hook's line says "is held by hook pid N (this session's)". An ask sent to
+   the idle session wakes it.
+5. **A subagent.** Have the session use a subagent that runs a few `sleep 10`. An ask
+   during it arms again with the same session pid P.
+6. **Many in one turn.** Ask for one turn of twelve `sleep 5` and send ten asks about 5 s
+   apart (asks that queue together come as one delivery). Six deliveries reach the model
+   inside the turn (the first, then five after tool calls); the log then says "no re-arm mark: enough deliveries inside this turn, the rest at its end",
+   and what is left comes when the turn ends. All ten reach the model: compare
+   `hub status ID` for each with the transcript, and look for a warning from Claude Code
+   after the eighth wake in a row.
+7. **What it costs.** A turn of tool calls with no delivery adds no line to the log and
+   leaves the `hub/rearm` folder empty.
+
+Afterwards, `hub stats` has a "taken" section: how many requests were taken, how many of
+those late, and how many of the late ones while the callee was active on the hub, by kind of
+session. The section says how many minutes count as late. With the entries in, late requests
+to Claude Code sessions that were busy in a long turn become rare.
+
+Two things nobody knows yet; what you see is worth writing down:
+- **Esc during a tool call.** After a re-arm is logged, start `sleep 60` and press Esc during
+  it, then look at `hub agents` and the log. Whether the listener armed after an earlier tool
+  call survives is not known. If it ends, the session hears nothing until its next turn ends
+  (Claude Code runs no Stop hook after an interrupt).
+- **A Claude Code older than 2.1.139 with all four entries.** What it does with an entry that
+  has `args` is not known: it may run `hub` alone, which prints its help and exits 0, or not
+  load the settings file at all. Setup does not write them for such a version. Try it only
+  with a throwaway `CLAUDE_CONFIG_DIR`.
