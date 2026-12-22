@@ -4,7 +4,7 @@
 # files are checked once all of them are compiled. Each file is compiled from its text under
 # the name `:as` gives its folder (the release keeps the relative "priv/hub", the tests the
 # file's own folder), so __DIR__, warnings and stack traces read as they did with one file.
-# Uses only the Elixir standard library.
+# Uses only what Elixir and OTP bring.
 defmodule HubClientCompile do
   @run "HubCli.run_or_gone(fn -> HubCli.main(System.argv()) end)"
 
@@ -141,7 +141,9 @@ defmodule HubClientCompile do
     kept =
       for driver <- drivers do
         case File.read(driver <> ".diagnostics") do
-          {:ok, data} -> :erlang.binary_to_term(data)
+          # written by the driver above, in a folder only this user can write (`in_tmp/1`);
+          # :safe all the same: no new atoms or external funs from it
+          {:ok, data} -> :erlang.binary_to_term(data, [:safe])
           # a driver that did not get as far as writing it: what it found is not known
           {:error, _} -> {[], "the compile of #{driver} did not finish"}
         end
@@ -193,17 +195,27 @@ defmodule HubClientCompile do
 
   defp diagnostic(d), do: "#{d.file}:#{inspect(d.position)}: #{d.message}"
 
+  # A new folder of this user's own, never one that was there: under a shared tmp (Linux's
+  # /tmp) a folder another user made first at a guessable name would let that user swap the
+  # driver files this build compiles. A random part, `File.mkdir/1` (which fails on a folder
+  # that exists, where `mkdir_p` takes it) and 0700 before anything is written in it. Under a
+  # umask that lets others write (000) they could for the moment before the chmod: anything
+  # found in the folder after it stops the build.
   defp in_tmp(fun) do
     tmp =
       Path.join(
         System.tmp_dir!(),
-        "hubclient-#{System.pid()}-#{System.unique_integer([:positive])}"
+        "hubclient-#{System.pid()}-#{Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false)}"
       )
 
-    File.rm_rf!(tmp)
-    File.mkdir_p!(tmp)
+    case File.mkdir(tmp) do
+      :ok -> :ok
+      {:error, why} -> raise File.Error, reason: why, action: "make directory", path: tmp
+    end
 
     try do
+      File.chmod!(tmp, 0o700)
+      if File.ls!(tmp) != [], do: raise("#{tmp} was written to by someone else as it was made")
       fun.(tmp)
     after
       File.rm_rf!(tmp)

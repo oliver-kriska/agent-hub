@@ -58,6 +58,29 @@ defmodule Hub.HubClientBuildTest do
     assert Enum.any?(usage, &String.contains?(&1, "hub.exs [--as NAME] inbox"))
   end
 
+  test "the step compiles in a new folder of its own, 0700, and leaves none behind",
+       %{tmp_dir: tmp} do
+    hub = Path.join([tmp, "lib", "hub-9.9.9", "priv", "hub"])
+    tmpdir = Path.join(tmp, "t")
+    seen = Path.join(tmp, "seen")
+    File.mkdir_p!(hub)
+    File.mkdir_p!(tmpdir)
+
+    # run as the script is compiled: what the step's folder is called, and its mode
+    look = """
+    File.write!(#{inspect(seen)}, for d <- Path.wildcard(#{inspect(tmpdir)} <> "/hubclient-*") do
+      [Path.basename(d), " ", Integer.to_string(Bitwise.band(File.stat!(d).mode, 0o777), 8), 10]
+    end)
+    """
+
+    copy_client(hub, look <> File.read!(@hub_exs))
+    assert {_, 0} = run_step(tmp, [{"TMPDIR", tmpdir}])
+
+    # the pid alone could be guessed, and the folder made first by another user
+    assert File.read!(seen) =~ ~r/\Ahubclient-\d+-[\w-]{16} 700\n\z/
+    assert Path.wildcard(tmpdir <> "/hubclient-*") == []
+  end
+
   test "a warning in the script fails the step and leaves no ebin", %{tmp_dir: tmp} do
     hub = Path.join([tmp, "lib", "hub-9.9.9", "priv", "hub"])
     File.mkdir_p!(hub)
@@ -698,7 +721,7 @@ defmodule Hub.HubClientBuildTest do
   end
 
   # mix.exs's last release step, in a VM of its own: it compiles the client in the VM it runs in.
-  defp run_step(tmp) do
+  defp run_step(tmp, env \\ []) do
     code = """
     {:ok, _} = Application.ensure_all_started(:mix)
     Code.compile_file(#{inspect(Path.join(@root, "mix.exs"))})
@@ -707,6 +730,6 @@ defmodule Hub.HubClientBuildTest do
     ^release = step.(release)
     """
 
-    System.cmd("elixir", ["-e", code], cd: tmp, stderr_to_stdout: true)
+    System.cmd("elixir", ["-e", code], cd: tmp, env: env, stderr_to_stdout: true)
   end
 end
