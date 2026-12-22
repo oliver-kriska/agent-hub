@@ -509,9 +509,9 @@ defmodule Hub.ReleaseTrialTest do
   defp chief_archive(ctx, opts \\ []),
     do: older(ctx, [old_install: true, migrations: [1, 2, 900]] ++ opts)
 
-  defp trial(ctx, args, env \\ []) do
+  defp trial(ctx, args, env \\ [], shell_args \\ []) do
     {out, code} =
-      System.cmd("sh", [Path.expand("script/release-trial.sh") | args],
+      System.cmd("sh", shell_args ++ [Path.expand("script/release-trial.sh") | args],
         env:
           [
             {"HUB_TRIAL_BASE", ctx.base},
@@ -715,21 +715,21 @@ defmodule Hub.ReleaseTrialTest do
 
   test "stopped by TERM while it waits for the hub: everything stopped, folder removed, 143",
        ctx do
-    tar = archive(ctx, start_pre: "sleep 30")
-    run = Task.async(fn -> trial(ctx, [tar]) end)
+    # exec keeps this PID. A command-line search can also find short-lived subshells.
+    pidfile = Path.join(ctx.tmp, "trial.pid")
+    shell = ["-c", ~S(echo $$ >"$0"; exec sh "$@"), pidfile]
+    tar = archive(ctx, start_pre: ~S(: >"$d/started"; while sleep 1; do :; done))
+    run = Task.async(fn -> trial(ctx, [tar], [], shell) end)
 
-    # the stand-in start is there: the trial waits for its socket
-    pid =
-      Enum.find_value(1..100, fn _ ->
-        Process.sleep(100)
+    # The trial installed its traps and started the stand-in, which has no socket yet.
+    Hub.Test.Helpers.eventually(
+      fn ->
+        Path.wildcard(Path.join(ctx.base, "release-trial.*/data/started")) != []
+      end,
+      1_500
+    )
 
-        case System.cmd("pgrep", ["-f", "script/release-trial.sh " <> tar]) do
-          {pids, 0} -> pids |> String.split() |> List.first()
-          _ -> nil
-        end
-      end)
-
-    Process.sleep(1_000)
+    pid = pidfile |> File.read!() |> String.trim()
     {_, 0} = System.cmd("kill", ["-TERM", pid])
     {code, out} = Task.await(run, 30_000)
     assert code == 143, out
