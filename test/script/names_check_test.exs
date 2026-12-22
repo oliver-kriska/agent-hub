@@ -49,7 +49,7 @@ defmodule Script.NamesCheckTest do
     git(repo, ["add", "-A"])
   end
 
-  defp check(repo, args \\ [], env \\ []) do
+  defp check(repo, args, env \\ []) do
     System.cmd("sh", [@script | args],
       cd: repo,
       env:
@@ -156,7 +156,8 @@ defmodule Script.NamesCheckTest do
        %{repo: repo, dir: dir} do
     put(repo, %{"a.md" => "Zelda\n"})
     bad = Path.join(dir, "bad")
-    File.write!(bad, "ok\n\\bZelda\\b\n*Zelda\n(^|Zelda)\nZelda\r\n")
+    # An unclosed bracket fails on macOS awk, mawk and gawk. Some accept a leading *.
+    File.write!(bad, "ok\n\\bZelda\\b\n[Zelda\n(^|Zelda)\nZelda\r\n")
     assert {out, 2} = check(repo, [bad])
 
     assert out =~

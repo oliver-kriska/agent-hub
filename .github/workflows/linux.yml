@@ -67,6 +67,7 @@ jobs:
           ln -s /usr/bin/bsdtar "$tools/tar"
 
       - name: Run the Elixir partitions and both Bun suites on the runner
+        id: suite
         if: matrix.check == 'suite-and-guide'
         env:
           MIX_ENV: test
@@ -85,10 +86,15 @@ jobs:
           bun test test/amp test/opencode || rc=1
           exit "$rc"
 
+      # A failed suite still fails its job, but the archive can be tried independently.
       - name: Build twice with the pinned Linux builder and trial the archive
+        id: archive
+        if: ${{ !cancelled() && (success() || steps.suite.outcome == 'failure') }}
         run: script/release-linux.sh HEAD
 
       - name: Install from the packaged guide on the runner
+        id: install
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
         working-directory: _build/package
         run: |
           tag=$(git describe --tags --match 'v[0-9]*' HEAD)
@@ -108,6 +114,7 @@ jobs:
           echo "$current/bin" >> "$GITHUB_PATH"
 
       - name: Start the installed hub and answer the guide's first call
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           CHECK: ${{ matrix.check }}
         run: |
