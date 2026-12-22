@@ -1,10 +1,12 @@
 # agent-hub on Linux (experimental)
 
 One hub connects coding agents on your machine by name. It keeps calls and answers in
-SQLite and listens on a private Unix socket. We tested installation and upgrades in
-Debian 12 and Ubuntu 22.04 and 24.04 arm64 containers. We built and tried x86_64
-under emulation only. We checked the systemd unit offline and used stand-ins for
-clients. These tests don't cover login or logout.
+SQLite and listens on a private Unix socket. On Ubuntu 24.04 machines, x86_64 and
+arm64, a hand-started workflow runs the test suite, builds this archive, installs it
+from this guide and starts the hub as a systemd user service. We also tested
+installation and upgrades in Debian 12 and Ubuntu 22.04 and 24.04 arm64 containers.
+The released x86_64 archive is built under emulation. Clients are tested with
+stand-ins. These tests don't cover login, logout or real agent clients.
 
 ## Install as your own user
 

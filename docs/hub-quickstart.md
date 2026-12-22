@@ -58,10 +58,12 @@ directory, `~/Library/Application Support/agent-hub`, by default.
 
 ### Linux archive
 
-**Experimental.** We tested installation and upgrades in Debian 12, Ubuntu 22.04 and
-Ubuntu 24.04 arm64 containers. We built and tried x86_64 under emulation only.
-We checked the systemd user unit offline and client setup with stand-ins. These
-tests don't cover login, logout or real agent clients.
+**Experimental.** On Ubuntu 24.04 machines, x86_64 and arm64, a hand-started workflow
+runs the test suite, builds the archive, installs it from this guide and starts the hub
+as a systemd user service. We also tested installation and upgrades in Debian 12,
+Ubuntu 22.04 and Ubuntu 24.04 arm64 containers. The released x86_64 archive is built
+under emulation. Client setup is tested with stand-ins. These tests don't cover login,
+logout or real agent clients.
 
 A minimal Linux system needs a UTF-8 locale, `libc6`, `libgcc-s1`, `libstdc++6`, `libtinfo6`,
 `perl` (for `hubd stop`, on Linux 5.3+ with pidfd support), and `procps` (for `ps` session

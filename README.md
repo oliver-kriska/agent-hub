@@ -17,7 +17,7 @@ https://github.com/user-attachments/assets/de9e1a58-0faa-4965-b69d-18d1b7c27be4
 **Apple Silicon · macOS 15 or later · v0.1.8**
 &nbsp; [Install](#install-on-a-mac) · [Start](#start-the-hub) · [Try it in a shell](#try-it-in-a-shell) · [Connect agents](#connect-your-agents) · [Commands](#commands-at-a-glance)
 
-[Linux archives](docs/hub-quickstart.md#linux-archive) are **experimental**. Starting with 0.1.6, each release includes arm64 and x86_64. The Linux downloads for 0.1.4 and 0.1.5 are arm64 only. We tested arm64 in Debian 12 and Ubuntu 22.04/24.04 containers. We built and tried x86_64 under emulation only.
+[Linux archives](docs/hub-quickstart.md#linux-archive) are **experimental**. Starting with 0.1.6, each release includes arm64 and x86_64. The Linux downloads for 0.1.4 and 0.1.5 are arm64 only. On Ubuntu 24.04 machines, x86_64 and arm64, a hand-started workflow runs the test suite, builds the archive, installs it from the packaged guide and starts the hub as a systemd user service. We also test arm64 in Debian 12 and Ubuntu 22.04/24.04 containers. The released x86_64 archive is still built under emulation. No agent client has been tried on Linux yet.
 
 You can also call a session in another folder. For example, the agent building your
 frontend can ask the one changing the API what `DELETE /posts/:id` returns. Wait for
