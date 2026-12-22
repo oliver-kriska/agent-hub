@@ -222,18 +222,45 @@ defmodule Hub.Doctor do
 
       [
         check("linux.systemd", status, found, fix),
-        tool("perl", Hub.AgentProc.system_tool("perl"), "hubd stop", "perl"),
-        tool("ps", Hub.AgentProc.ps(), "session detection", "procps")
+        linux_perl(Hub.AgentProc.system_tool("perl")),
+        linux_ps(Hub.AgentProc.ps())
       ]
     else
       []
     end
   end
 
-  defp tool(name, path, purpose, package) do
+  # Debian's perl-base has the executable but not syscall.ph. Load what Hub.Stop uses
+  # under the same taint checks, without making either syscall.
+  @perl_probe ~S"""
+  use Socket qw(AF_UNIX SOCK_STREAM SOL_SOCKET SO_PEERCRED sockaddr_un);
+  require 'syscall.ph';
+  &SYS_pidfd_open();
+  &SYS_pidfd_send_signal();
+  """
+
+  @doc false
+  def linux_perl(path) do
+    case System.cmd(path, ["-T", "-e", @perl_probe], stderr_to_stdout: true) do
+      {_, 0} ->
+        check("linux.perl", :ok, path, nil)
+
+      _ ->
+        check(
+          "linux.perl",
+          :warn,
+          "hubd stop needs Socket and syscall.ph with pidfd support",
+          "install perl (on Debian/Ubuntu, perl-base alone is not enough)"
+        )
+    end
+  rescue
+    ErlangError -> check("linux.perl", :warn, "perl missing for hubd stop", "install perl")
+  end
+
+  defp linux_ps(path) do
     if System.find_executable(path),
-      do: check("linux.#{name}", :ok, path, nil),
-      else: check("linux.#{name}", :warn, "#{name} missing for #{purpose}", "install #{package}")
+      do: check("linux.ps", :ok, path, nil),
+      else: check("linux.ps", :warn, "ps missing for session detection", "install procps")
   end
 
   # the home as `~`, in every line
