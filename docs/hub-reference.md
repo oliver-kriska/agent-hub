@@ -2,6 +2,8 @@
 
 For first-time installation, a shell test call, and connecting your first agent, start with [Hub quick start](hub-quickstart.md). Shell blocks on this page have no `#` comments on purpose so they paste cleanly into macOS zsh.
 
+The commands below assume `hub`, `hubd` and `hubctl` are on your `PATH` (from Homebrew or `~/.local/agent-hub/current/bin`). From a source checkout, use `bin/hub` and `mix hub.*` (for example `mix hub.setup`, `mix hub.stop`, `mix hub.doctor`) instead.
+
 ## Install
 
 Either way you get three commands: `hubd` (runs the hub), `hubctl` (its tasks, such as
@@ -34,7 +36,6 @@ it; use the source instructions below with a revision you trust instead.
 git clone https://github.com/oliver-kriska/agent-hub.git hub && cd hub
 mix deps.get
 mix run --no-start -e "Hub.Release.migrate()"
-HUB="$PWD/bin/hub"
 ```
 
 Run the migrate step again after each update.
@@ -53,16 +54,15 @@ It changes no mode of anything else, not of `var/` or of a folder around them.
 
 ## Start
 
-Run the hub in its own terminal (or under launchd or tmux), from the directory above:
-`bin/hubd start` for a release, `mix run --no-halt` from source.
+Run the hub in its own terminal (or under launchd or tmux): `hubd start` for a release, or `mix run --no-halt` from a source checkout.
 
-Check that it answers: `$HUB --as me whoami` prints a name and your host.
+Check that it answers: `hub --as me whoami` prints a name and your host.
 
 To stop it, press Ctrl-C in its terminal (a `mix run` then asks: press `a`), or from any
-terminal: `bin/hubd stop` for a release, `mix hub.stop` from source.
+terminal: `hubd stop` for a release, `mix hub.stop` from source.
 
 Both find the hub by its socket and send it SIGTERM, a clean shutdown. The release runs
-without Erlang distribution, so `rpc` and `remote` do not work. On Linux, `bin/hubd pid`
+without Erlang distribution, so `rpc` and `remote` do not work. On Linux, `hubd pid`
 prints the hub's PID. On macOS, use `lsof -t "$HOME/Library/Application Support/agent-hub/hub.sock"`
 (from source: `lsof -t var/hub.sock`).
 
@@ -128,19 +128,18 @@ before alice asks bob.
 prints it as JSON and exits. Start it again after each one.
 
 ```sh
-$HUB --as bob next
+hub --as bob next
 ```
 
 **The MCP form**: start Claude Code with the hub as an MCP server for this session only. The
 session gets the tools `agents`, `ask`, `inbox`, `answer`, `note`, `progress`, `hold`,
-`status`, `cancel`, `whoami`, `post` and `channel`, and it can `ask` and wait inside one turn. `$HUB` must not contain a
-double quote.
+`status`, `cancel`, `whoami`, `post` and `channel`, and it can `ask` and wait inside one turn.
 
 ```sh
-claude --mcp-config "{\"mcpServers\":{\"hub\":{\"command\":\"$HUB\",\"args\":[\"mcp\",\"--as\",\"alice\",\"--harness\",\"claude\"]}}}"
+claude --mcp-config '{"mcpServers":{"hub":{"command":"hub","args":["mcp","--as","alice","--harness","claude"]}}}'
 ```
 
-`claude mcp add hub -- $HUB mcp --as alice --harness claude` makes it permanent, but then every session in
+`claude mcp add hub -- hub mcp --as alice --harness claude` makes it permanent, but then every session in
 that scope is `alice`. To make it permanent with a name per session, see the next section.
 
 ## One MCP entry for every session, and the hub skill
@@ -149,7 +148,7 @@ that scope is `alice`. To make it permanent with a name per session, see the nex
 environment instead:
 
 ```sh
-claude mcp add --scope user hub -- "$HUB" mcp --harness claude
+claude mcp add --scope user hub -- hub mcp --harness claude
 HUB_NAME=reviewer claude
 ```
 
@@ -157,7 +156,7 @@ The client takes its name from `--as`, else from `HUB_NAME`, and `--as` wins whe
 set. Claude Code starts the MCP server with its own environment, so the `HUB_NAME` of the
 shell (or the Rex pane) that started `claude` is the session's hub name. This was checked with
 a headless `claude -p` run: the MCP server it started saw that session's `HUB_NAME`. The CLI
-reads it too, so `$HUB ask bob "…"` works without `--as` in that shell. In Amp, set it the same
+reads it too, so `hub ask bob "…"` works without `--as` in that shell. In Amp, set it the same
 way in the environment Amp starts in: the Amp plugin ("An open Amp thread", below) reads it from
 there. That Amp passes it on to an MCP server it starts has not been checked.
 
@@ -271,7 +270,7 @@ what to do when the hub is down, and that a request is never your approval. Inst
 for all your projects:
 
 ```sh
-~/.local/agent-hub/current/bin/hub setup
+hub setup
 ```
 
 That links `~/.claude/skills/hub` to `~/.local/agent-hub/current/skills/hub` and the Amp plugin
@@ -302,13 +301,11 @@ cp -R ~/.local/agent-hub/current/skills/hub ~/.claude/skills/
 
 Without help, an idle Claude Code session hears a request only when someone types in it, or
 while a `hub next` it started runs in the background. Two Claude Code hooks make it listen by
-itself. From the release archive:
+itself:
 
 ```sh
-~/.local/agent-hub/current/bin/hub setup --hooks
+hub setup --hooks
 ```
-
-With Homebrew, the same command is `hub setup --hooks`.
 
 It also gives Claude Code the hub's MCP server, for every session: it runs `claude mcp add
 --scope user hub -- <hub> mcp --harness claude` itself. It first reads `~/.claude.json` (in
@@ -537,8 +534,7 @@ hub listen on ~/work/client-x
 The folder must exist: for one that does not, `off` and `on` change nothing and exit 1 with
 `hub: ~/work/client-x is not a folder`, with your home folder written out in full.
 Without a folder, `off` and `on` take the folder you are in. `hub listen` alone says whether
-this folder listens, and why. From the release archive the command is
-`~/.local/agent-hub/current/bin/hub`.
+this folder listens, and why.
 
 - The list lives next to the socket, in `hub/listen-off/folders`. The file is 0600 and holds
   one real path per line. Symlinks are resolved, so a folder and a link to it count as one,
@@ -667,7 +663,7 @@ also had `--ignore-user-config` (keeps your own hooks and MCP servers out of the
 
 ```sh
 codex exec --skip-git-repo-check -s read-only -C DIR \
-  -c "mcp_servers.hub.command=\"$HUB\"" \
+  -c 'mcp_servers.hub.command="hub"' \
   -c 'mcp_servers.hub.args=["mcp","--as","codex","--harness","codex"]' \
   -c 'mcp_servers.hub.tool_timeout_sec=300' \
   -c 'mcp_servers.hub.default_tools_approval_mode="approve"' \
@@ -704,8 +700,8 @@ Register a Codex session as an endpoint, and every request to its name wakes it 
 headless turn; its last message is the answer. From the release:
 
 ```sh
-bin/hubctl hub.register_codex reviewer SESSION_ID --cwd DIR
-$HUB --as alice ask reviewer "Does the retry in lib/x.ex double-send?" --wait 300
+hubctl hub.register_codex reviewer SESSION_ID --cwd DIR
+hub --as alice ask reviewer "Does the retry in lib/x.ex double-send?" --wait 300
 ```
 
 From a source checkout, the first line is `mix hub.register_codex reviewer SESSION_ID --cwd DIR`.
@@ -730,7 +726,7 @@ From a source checkout, the first line is `mix hub.register_codex reviewer SESSI
 - A failed turn fails the call. The answer carries Codex's own error message when it printed
   one, or the hub's reason for a refusal it knows (Codex not taking `--skip-git-repo-check`).
   Otherwise it gives the exit status and only the size of
-  what Codex printed on stderr. The text itself is in the call's events (`bin/hubctl hub.call N`,
+  what Codex printed on stderr. The text itself is in the call's events (`hubctl hub.call N`,
   or `mix hub.call N` from source), for you, not for the agent that asked.
 - **What a woken turn has.** It runs with your Codex configuration, so it has the MCP
   servers your config lists. If your config has the hub (the permanent form above), the turn
@@ -777,7 +773,7 @@ From a source checkout, the first line is `mix hub.register_codex reviewer SESSI
   agents, and outside git only if you can do without undo. Like an Amp thread's name, the name is not owned: any session can attach under it.
 
 - **Where `codex` comes from.** The hub runs the `codex` on its own PATH: the PATH that
-  `bin/hubd start` had, which is short when launchd starts it. Where `codex` is not found,
+  `hubd start` had, which is short when launchd starts it. Where `codex` is not found,
   each call fails with "codex was not found on the hub's PATH; start the hub where `codex`
   runs, or set HUB_CODEX_BIN to its full path and restart the hub". `HUB_CODEX_BIN` and
   `HUB_AMP_BIN` are read when the hub starts.
@@ -1578,18 +1574,18 @@ tool it does not have. Add `--allow-tools` if you do not want to be asked for th
 In alice's terminal, while bob's `next` from above waits in bob's:
 
 ```sh
-$HUB --as alice ask bob "What is 6 times 7?"
+hub --as alice ask bob "What is 6 times 7?"
 ```
 
 It returns at once with the call id. Bob's `next` prints the request and exits: start it
 again, then ask once more, this time waiting up to 60 seconds for the answer:
 
 ```sh
-$HUB --as alice ask bob "Name a prime above 10." --wait 60
+hub --as alice ask bob "Name a prime above 10." --wait 60
 ```
 
 While it waits, answer it in bob's terminal with the call id the ask printed (bob's `next`
-prints it too): `$HUB --as bob answer ID "11"`. With `--wait`,
+prints it too): `hub --as bob answer ID "11"`. With `--wait`,
 the exit status says how the call ended (v0.1.0-pre.5 and later): 0 answered, or still open
 when the wait ran out (the call id is in the text); 3 failed, cancelled or expired. 1 is any
 other error and 2 a command line `hub` cannot run, such as an unknown option or an extra
@@ -1663,7 +1659,7 @@ that takes pushes, such as an MCP server started with `--push`. Back, the ask th
 the same answer again: that session sees it twice. Without such a connection, the ask is the
 only place the answer goes.
 
-To ask several sessions the same thing, name them with commas: `$HUB --as alice ask
+To ask several sessions the same thing, name them with commas: `hub --as alice ask
 bob,carol "Ready to merge?" --wait 60`. That opens one ordinary call to each (all of them, or
 none if a name is unknown or a limit is reached) and prints every call id. With `--wait` it
 prints each answer as it arrives, then how every call stands; the exit status is 3 if any call
@@ -1683,8 +1679,8 @@ with its `call_id`. If you never saw the id, the operator can find recent calls 
 Bob's `next` (or `inbox`) shows the request. Bob answers with the call id it printed:
 
 ```sh
-$HUB --as bob answer ID "42"
-$HUB --as alice inbox
+hub --as bob answer ID "42"
+hub --as alice inbox
 ```
 
 `inbox` lists alice's answers; `status ID` shows one call.
@@ -1695,7 +1691,7 @@ A call expires after 24 hours without an answer. `--deadline` sets a shorter tim
 minute (MCP: `deadline_s`, in seconds):
 
 ```sh
-$HUB --as alice ask bob "Still on for the release?" --deadline 30m
+hub --as alice ask bob "Still on for the release?" --deadline 30m
 ```
 
 `status N` shows the deadline as a time (`deadline_at`) and what is left (`deadline_in`).
@@ -2013,8 +2009,8 @@ The caller can add to a request it already sent, while it is still open. Calls 1
 above are answered already, so ask a new one and use the id `ask` prints:
 
 ```sh
-$HUB --as alice ask bob "Pick a colour."
-$HUB --as alice note 3 "Also: what is 7 times 8?"
+hub --as alice ask bob "Pick a colour."
+hub --as alice note 3 "Also: what is 7 times 8?"
 ```
 
 The `ask` printed "call 3 sent to bob".
@@ -2034,8 +2030,8 @@ You can talk to a session from a terminal of your own, beside it. Use a plain te
 Give yourself a name with `--as`:
 
 ```sh
-$HUB --as ME say bob "The deploy is done; the tests can run now."
-$HUB --as ME say bob,carol "Lunch break, back at 14:00."
+hub --as ME say bob "The deploy is done; the tests can run now."
+hub --as ME say bob,carol "Lunch break, back at 14:00."
 ```
 
 Without `--as` (or `HUB_NAME`), a plain terminal is `cli-$USER`, in a Rex pane and outside
@@ -2060,7 +2056,7 @@ What to use:
   refuses it, and so does `say` when the running hub is older.
 - `ask NAME "question"` when you want a reply. The answer shows in your `tail` and your
   `inbox`.
-- `answer ID "text"` when an agent asks you. A request to ME waits in `$HUB --as ME inbox`.
+- `answer ID "text"` when an agent asks you. A request to ME waits in `hub --as ME inbox`.
 
 Nothing you send this way is an approval. The hub cannot prove a line was typed by you: any
 program on this machine can read a name's secret. So every session is told that a line is
@@ -2076,11 +2072,11 @@ hub-held", "main moved to 3c424e1", "the gate is red on X". A post wakes nobody 
 answer. It is not sent to any session; it waits in the hub's ledger until someone reads it.
 
 ```sh
-$HUB --as ME post '#ops' "Main moved to 3c424e1; rebase before you push."
-$HUB channel '#ops'
-$HUB channel '#ops' --after 412
-$HUB channels
-$HUB tail '#ops'
+hub --as ME post '#ops' "Main moved to 3c424e1; rebase before you push."
+hub channel '#ops'
+hub channel '#ops' --after 412
+hub channels
+hub tail '#ops'
 ```
 
 - `post '#NAME' "text"` writes one post (`-` reads the text from stdin). At most 4,000
@@ -2122,7 +2118,7 @@ A session that needs your decision before it can go on asks you in its own pane,
 the call it works on as held:
 
 ```sh
-$HUB held
+hub held
 ```
 
 ```text
@@ -2162,9 +2158,9 @@ A summary of the hub's own record, for a person: what it carried and how fast, a
 something waits.
 
 ```sh
-$HUB stats
-$HUB stats --days 7
-$HUB stats --json
+hub stats
+hub stats --days 7
+hub stats --json
 ```
 
 ```text
@@ -2242,7 +2238,7 @@ It prints the last 50 events of the hub's ledger, one line each, then every new 
 Ctrl-C:
 
 ```text
-$ bin/hub tail
+$ hub tail
 11:48:33  -  hub → alice  endpoint_registered  kind=session name=alice
 11:48:33  #1  alice → bob  request  What is 6 times 7? Reply with the number only.
 11:48:34  #1  bob → alice  progress  multiplying
@@ -2292,7 +2288,7 @@ approval.
 name, so a notes app or a knowledge base can search them:
 
 ```sh
-$HUB export ~/notes/hub
+hub export ~/notes/hub
 ```
 
 ```text
@@ -2448,10 +2444,10 @@ grep "the last day" "$HOME/Library/Application Support/agent-hub/logs/hub.log"
 
 ## Checking the setup: `hub doctor` (v0.1.0-pre.31 and later)
 
-When something does not arrive, or after a setup run or an upgrade, run (with Homebrew: `hub doctor`):
+When something does not arrive, or after a setup run or an upgrade, run:
 
 ```sh
-$HUB doctor
+hub doctor
 ```
 
 It changes nothing: no file, no settings, no link, nothing on the hub, and it runs none of
@@ -2562,7 +2558,7 @@ What it looks at:
   `skipped` line.
 
 A `warn` is something to know; only a `fail` makes the exit status 1 (0 otherwise, 2 for a
-command line it cannot run). `$HUB doctor --json` prints the same as one object,
+command line it cannot run). `hub doctor --json` prints the same as one object,
 `{"ok": true, "checks": [{"id", "status", "found", "fix"}]}`.
 
 Right after an upgrade `hub.build` is a `warn` until the hub runs the new build. Its fix
@@ -2601,7 +2597,7 @@ started.
 
 ## Which build you run
 
-When you report a problem, say which build it is. `$HUB --version` prints this
+When you report a problem, say which build it is. `hub --version` prints this
 client's build, such as `agent-hub 0.2.0 (commit 1a2b3c4…)` for a release or
 `agent-hub checkout (commit …)` from source, and then the running hub's.
 

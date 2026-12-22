@@ -28,9 +28,9 @@ brew install oliver-kriska/agent-hub/agent-hub
 
 ### Mac archive
 
-**1. Install.** You need an Apple Silicon Mac with macOS 15 or newer. The release brings its
-own Erlang and Elixir; no GitHub account is needed. For the archive, choose
-a version from the [releases page](https://github.com/oliver-kriska/agent-hub/releases).
+**1. Install.** On an Apple Silicon Mac with macOS 15 or newer, the release archive brings its
+own Erlang and Elixir with no GitHub account needed; choose a version from the
+[releases page](https://github.com/oliver-kriska/agent-hub/releases).
 Set `V` on the first line to that version without the leading `v`. For example:
 
 ```sh
@@ -41,20 +41,20 @@ V=0.1.6 &&
   curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agent-hub-$V-macos-arm64.tar.gz.sha256" &&
   shasum -a 256 -c "agent-hub-$V-macos-arm64.tar.gz.sha256" &&
   tar xzf "agent-hub-$V-macos-arm64.tar.gz" &&
-  ln -sfn "agent-hub-$V" current && cd current &&
-  HUB="$HOME/.local/agent-hub/current/bin/hub"
+  ln -sfn "agent-hub-$V" current && cd current
 ```
 
 Continue only if the checksum printed `OK` and the whole block succeeded.
 
-No variable needs to be set in any terminal. The hub and every client use the same data
-directory, `~/Library/Application Support/agent-hub`, by default.
-
-To use bare `hub`, `hubd` and `hubctl` in your terminals, put `current/bin` on your PATH (add this line to `~/.zshrc` so new terminals inherit it):
+The commands on this page are written as `hub`, `hubd` and `hubctl`, so put `current/bin` on
+your PATH. Run this line now, and add it to `~/.zshrc` so that new terminals have it:
 
 ```sh
 export PATH="$HOME/.local/agent-hub/current/bin:$PATH"
 ```
+
+No other variable needs to be set in any terminal. The hub and every client use the same data
+directory, `~/Library/Application Support/agent-hub`, by default.
 
 ### Linux archive
 
@@ -107,7 +107,6 @@ hub setup --systemd
 Try `hubd status` and `hub doctor` once it starts. The default data folder is
 `~/.local/share/agent-hub` or `$XDG_DATA_HOME/agent-hub` if absolute. The service
 uses the user manager's environment. Make sure it and your clients use the same folder.
-For the examples below, set `HUB="$HOME/.local/agent-hub/current/bin/hub"`.
 
 The service normally stops after your last logout. `loginctl enable-linger "$USER"`
 keeps **all** your user services available across logouts. Setup never runs it.
@@ -124,11 +123,11 @@ and the client sections in [Hub reference](hub-reference.md).
 **2. Start the hub** in a terminal of its own, and leave it running:
 
 ```sh
-~/.local/agent-hub/current/bin/hubd start
+hubd start
 ```
 
 Ctrl-C in that terminal stops it, and so does
-`~/.local/agent-hub/current/bin/hubd stop` from any terminal. Start it again after you log in.
+`hubd stop` from any terminal. Start it again after you log in.
 
 With Homebrew, run `brew services start agent-hub` instead of `hubd start` (choose one, not both). On Linux with systemd, `hub setup --systemd` above already started it.
 
@@ -159,13 +158,13 @@ hub --as demo-builder inbox
 ## Claude Code and Codex: the first steps
 
 This part is for a Mac with Claude Code and Codex, and nothing else. Amp, Rex and the shell
-client come later on this page, and you can skip them.
+client are in [Hub reference](hub-reference.md), and you can skip them.
 
 **3. Set up Claude Code and Codex, once.** The first line shows what the second would write:
 
 ```sh
-~/.local/agent-hub/current/bin/hub setup --hooks --codex --dry-run
-~/.local/agent-hub/current/bin/hub setup --hooks --codex
+hub setup --hooks --codex --dry-run
+hub setup --hooks --codex
 ```
 
 The setup adds four hook entries and the hub's MCP server to Claude Code (two hooks keep a
@@ -180,7 +179,7 @@ To let a session read its hub mail and answer without asking you, add `--allow-t
 lines (`=read` for less, `=all` for more); see [Allowing the hub's own tools](hub-reference.md#allowing-the-hubs-own-tools-in-claude-code-and-codex-opt-in) for what
 that allows and what it does not.
 
-`~/.local/agent-hub/current/bin/hub setup --help` lists every option, the combinations
+`hub setup --help` lists every option, the combinations
 it refuses, and what each `--allow-tools` level allows; it reads and changes nothing.
 `hub setup` runs this install's `hubctl hub.setup` with the arguments as typed, so
 `hubctl hub.setup` works the same. Each `hubctl hub.*` task answers `--help` the same way,
@@ -212,7 +211,7 @@ the session gets no push.
 A `claude` started without `HUB_NAME` listens under its folder's name, such as
 `myproject-claude`, and a second one in the same folder under `myproject-claude-2`. Each open
 session keeps one small background process for this: about 50 MB from v0.1.0-pre.35 (see
-[What a session costs](hub-reference.md#what-a-session-costs)), next to no CPU while it waits. `~/.local/agent-hub/current/bin/hub listen off`
+[What a session costs](hub-reference.md#what-a-session-costs)), next to no CPU while it waits. `hub listen off`
 turns listening off in the folder you are in and the folders below it (see [Turning listening off](hub-reference.md#turning-listening-off)).
 
 **5. A first call.** Push to Codex starts with your first message after you trusted its
@@ -231,7 +230,7 @@ when it arrives.
 The other way works the same: in the Claude Code session, ask it to ask the Codex session
 through the hub, by its folder name (`myproject-codex`; `hub agents` lists it). The request starts a turn in the Codex session, and the answer comes back to Claude Code.
 
-`~/.local/agent-hub/current/bin/hub agents` lists who is on the hub, and whether each one
+`hub agents` lists who is on the hub, and whether each one
 listens. The hub's `whoami` tool says it for the session that calls it. [Hub reference](hub-reference.md) explains each step, client, hook, and command in detail.
 
 For Amp (`hub setup`), OpenCode (`hub setup --opencode`), or Antigravity (`hub setup --antigravity`), see [What setup changes and how to undo it](hub-reference.md#what-setup-changes-and-how-to-undo-it).
