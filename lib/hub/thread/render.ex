@@ -267,22 +267,33 @@ defmodule Hub.Thread.Render do
         {:error, "rsvg-convert not found (brew install librsvg); use --svg PATH instead"}
 
       exe ->
-        dir = System.tmp_dir!()
-        base = Path.join(dir, "hub-thread-#{System.unique_integer([:positive])}")
+        dir =
+          Path.join(
+            System.tmp_dir!(),
+            "hub-thread-" <> Base.url_encode64(:crypto.strong_rand_bytes(12))
+          )
+
+        File.mkdir!(dir)
 
         try do
-          File.write!(base <> ".svg", svg)
+          File.chmod!(dir, 0o700)
+          # A permissive umask may have allowed a file to be planted before chmod.
+          if File.ls!(dir) != [],
+            do: raise("#{dir} was written to by someone else as it was made")
 
-          case System.cmd(exe, ["-z", "2", "-o", base <> ".png", base <> ".svg"],
+          input = Path.join(dir, "thread.svg")
+          output = Path.join(dir, "thread.png")
+          File.write!(input, svg, [:exclusive])
+
+          case System.cmd(exe, ["-z", "2", "-o", output, input],
                  stderr_to_stdout: true,
                  env: Hub.ChildEnv.cmd_env()
                ) do
-            {_, 0} -> {:ok, File.read!(base <> ".png")}
+            {_, 0} -> {:ok, File.read!(output)}
             {out, code} -> {:error, "rsvg-convert exited #{code}: #{String.trim(out)}"}
           end
         after
-          File.rm(base <> ".svg")
-          File.rm(base <> ".png")
+          File.rm_rf!(dir)
         end
     end
   end

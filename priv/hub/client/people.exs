@@ -1392,7 +1392,7 @@ defmodule HubExport do
         _ -> "unknown-time"
       end
 
-    "#{stamp}-call-#{c["call_id"]}-#{safe(c["from"])}-to-#{safe(c["to"])}.md"
+    "#{stamp}-call-#{safe(c["call_id"])}-#{safe(c["from"])}-to-#{safe(c["to"])}.md"
   end
 
   @doc "A thread as Markdown: frontmatter, then each call's events in order."

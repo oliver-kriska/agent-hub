@@ -89,8 +89,15 @@ defmodule Hub.ChildEnvTest do
   end
 
   test "rsvg-convert (hub thread render)", %{log: log} do
-    assert {:ok, _png} = Hub.Thread.Render.png("<svg xmlns='http://www.w3.org/2000/svg'/>")
+    assert {:ok, png} = Hub.Thread.Render.png("<svg xmlns='http://www.w3.org/2000/svg'/>")
     assert_clean(File.read!(log))
+
+    [output, input, mode] = String.split(png, "\n", parts: 3)
+    dir = Path.dirname(input)
+    assert Path.dirname(output) == dir
+    assert Path.dirname(dir) == Path.expand(System.tmp_dir!())
+    assert String.starts_with?(mode, "drwx------")
+    refute File.exists?(dir)
   end
 
   defp assert_clean(env_dump) do

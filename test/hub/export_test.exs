@@ -666,6 +666,26 @@ defmodule Hub.ExportTest do
       Task.await(hub)
     end
 
+    test "a call id from the hub cannot add path components to a thread file", %{dir: dir} do
+      File.mkdir_p!(Path.join(dir, "sock"))
+      File.chmod!(dir, 0o700)
+      File.chmod!(Path.join(dir, "sock"), 0o700)
+      socket = Path.join([dir, "sock", "hub.sock"])
+      out_dir = Path.join(dir, "out")
+      call = %{"call_id" => "../x", "from" => "a", "to" => "b"}
+
+      hub =
+        fake_hub(socket, [
+          %{"threads" => [%{"root" => "../x", "calls" => ["../x"]}]},
+          %{"calls" => [call]},
+          %{"posts" => []}
+        ])
+
+      assert {_, 0} = hub_at(socket, ["export", out_dir])
+      Task.await(hub)
+      assert files(out_dir) == ["unknown-time-call-_.._x-a-to-b.md"]
+    end
+
     test "a line break in a name, kind, status or channel makes no heading", %{dir: dir} do
       File.mkdir_p!(Path.join(dir, "sock"))
       File.chmod!(dir, 0o700)
