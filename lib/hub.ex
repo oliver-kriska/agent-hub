@@ -2858,10 +2858,7 @@ defmodule Hub do
   # try again in a minute, and do not count it as an attempt.
   defp wait_for_caller(call, reason) do
     {count, _} =
-      repo().update_all(
-        from(c in Call,
-          where: c.id == ^call.id and c.status == ^call.status and is_nil(c.answer_delivered_at)
-        ),
+      repo().update_all(awaiting_delivery(call, call.status),
         set: [
           next_attempt_at: DateTime.add(now(), 60, :second),
           last_error: to_text(reason),
@@ -2925,12 +2922,16 @@ defmodule Hub do
   defp with_meta(:ok), do: {:ok, %{}}
   defp with_meta(result), do: result
 
+  # Inbox can hand back an answer while a dispatch is still waiting for a connection.
+  # Unlike request delivery, this doesn't change the status. Don't retry or give up on it.
+  defp awaiting_delivery(call, status) do
+    from c in Call,
+      where: c.id == ^call.id and c.status == ^status and is_nil(c.answer_delivered_at)
+  end
+
   defp mark_answer_delivered(call, how) do
     {count, _} =
-      repo().update_all(
-        from(c in Call,
-          where: c.id == ^call.id and c.status == ^call.status and is_nil(c.answer_delivered_at)
-        ),
+      repo().update_all(awaiting_delivery(call, call.status),
         set: [answer_delivered_at: now(), next_attempt_at: nil, updated_at: now()]
       )
 
@@ -2939,8 +2940,7 @@ defmodule Hub do
   end
 
   defp mark(call, status, event, set, how \\ %{}) do
-    query = from(c in Call, where: c.id == ^call.id and c.status == ^status)
-    query = bind_session(query, how["session"])
+    query = bind_session(awaiting_delivery(call, status), how["session"])
     {count, _} = repo().update_all(query, set: set ++ [updated_at: now()])
 
     if count == 1, do: log(call.id, event, system("dispatch"), nil, how)
@@ -2964,8 +2964,7 @@ defmodule Hub do
     item = if counter == :attempts, do: "request", else: "answer"
 
     {count, _} =
-      repo().update_all(
-        from(c in Call, where: c.id == ^call.id and c.status == ^status),
+      repo().update_all(awaiting_delivery(call, status),
         set: [
           {counter, attempts},
           next_attempt_at: DateTime.add(now(), delay, :second),

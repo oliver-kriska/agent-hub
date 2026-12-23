@@ -135,15 +135,14 @@ defmodule Hub.TimelineTest do
     assert Task.await(second) == :delivered
     {:ok, _} = Hub.answer(c.id, "bob", "private answer", dispatch: :none)
 
-    {_, 0} = cli(["inbox"])
-
-    eventually(fn -> Repo.get!(Hub.Call, c.id).answer_delivered_at != nil end)
-    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
-
-    eventually(fn ->
-      Enum.any?(Hub.events(c.id), &(&1.kind == "offered" and &1.meta["item"] == "answer"))
+    # Make inbox win here. Otherwise its own attach can schedule an answer retry first.
+    Hub.holding([c.id], fn ->
+      {_, 0} = cli(["inbox"])
+      eventually(fn -> Repo.get!(Hub.Call, c.id).answer_delivered_at != nil end)
     end)
 
+    await_dispatches()
+    eventually(fn -> Enum.any?(Hub.events(c.id), &(&1.meta["item"] == "answer")) end)
     events = Hub.events(c.id)
     steps = status(bob, c.id)
 
@@ -172,6 +171,61 @@ defmodule Hub.TimelineTest do
     refute Map.has_key?(JSON.decode!(plain), "timeline")
     assert JSON.decode!(plain)["answer"] == "private answer"
     assert Hub.events(c.id) == events
+  end
+
+  test "a plain attach can schedule an answer retry before inbox takes it" do
+    bob = attach("bob")
+    c = ask()
+    {:ok, _} = Hub.answer(c.id, "bob", "private answer", dispatch: :none)
+
+    # Let the attach's wake finish both rounds. There is no push or waiting ask.
+    alice = attach("alice")
+    await_dispatches()
+    assert %{answer_attempts: 1, next_attempt_at: %DateTime{}} = Repo.get!(Hub.Call, c.id)
+    {_, false} = call_tool(alice, "inbox", %{})
+    {_, false} = call_tool(alice, "whoami", %{})
+    await_dispatches()
+
+    assert [
+             %{"kind" => "answered"},
+             %{"kind" => "retry", "item" => "answer", "delay_s" => 10, "reason" => "not_taken"},
+             %{"kind" => "offered", "item" => "answer", "via" => "inbox"},
+             %{"kind" => "answer_delivered"}
+           ] = Enum.take(status(bob, c.id), -4)
+  end
+
+  for attempts <- [0, 50] do
+    test "inbox wins over a late refusal after #{attempts} answer attempts" do
+      bob = attach("bob")
+      c = ask()
+      {:ok, _} = Hub.answer(c.id, "bob", "private answer", dispatch: :none)
+
+      Repo.update_all(from(a in Hub.Call, where: a.id == ^c.id),
+        set: [answer_attempts: unquote(attempts)]
+      )
+
+      # A second connection delays its reply until the inbox has marked the answer.
+      Hub.Presence.register("alice", false, [])
+      alice = attach("alice")
+      assert_receive {:"$gen_call", from, {:offer, _, _, :waiting}}, 5_000
+      GenServer.reply(from, false)
+      assert_receive {:"$gen_call", from, {:offer, _, _, {:session, _}}}, 5_000
+      {_, false} = call_tool(alice, "inbox", %{})
+      {_, false} = call_tool(alice, "whoami", %{})
+      GenServer.reply(from, false)
+      await_dispatches()
+
+      assert %{
+               answer_delivered_at: %DateTime{},
+               next_attempt_at: nil,
+               answer_attempts: unquote(attempts),
+               last_error: nil
+             } =
+               Repo.get!(Hub.Call, c.id)
+
+      assert Enum.map(status(bob, c.id), & &1["kind"]) ==
+               ~w(queued answered offered answer_delivered)
+    end
   end
 
   test "no listener, then a hook takes the request and the callee reports failure" do
