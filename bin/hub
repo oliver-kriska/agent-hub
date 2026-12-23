@@ -8,10 +8,17 @@
 # client finds it (HUB_SOCKET, HUB_HOME, else this checkout's var/).
 if [ "${1:-}" = wait-hook ] && [ "${2:-}" = --rearm ]; then
   rearm_home=${HUB_HOME:-}
+  # shellcheck disable=SC2088 # Match a literal ~ in HUB_HOME, as in the release launcher.
   case $rearm_home in "~") rearm_home=${HOME:-} ;; "~/"*) rearm_home=${HOME:-}/${rearm_home#"~/"} ;; esac
   rearm_socket="${HUB_SOCKET:-${rearm_home:+$rearm_home/hub.sock}}"
   [ -n "$rearm_socket" ] || rearm_socket="${0%/*}/../var/hub.sock"
   case $rearm_socket in */*) rearm_dir=${rearm_socket%/*} ;; *) rearm_dir=. ;; esac
   [ -e "$rearm_dir/hub/rearm/$PPID" ] || exit 0
 fi
-ERL_CRASH_DUMP_SECONDS=0 ELIXIR_ERL_OPTIONS="+Bd +P 65536 +Q 16384 +S 2:2${ELIXIR_ERL_OPTIONS:+ $ELIXIR_ERL_OPTIONS}" exec elixir "$(cd "$(dirname "$0")/.." && pwd)/priv/hub/hub.exs" "$@"
+client="$(cd "$(dirname "$0")/.." && pwd)/priv/hub/hub.exs"
+# HubCli drops our allocator setting before starting any children.
+unset HUB_MALLOC_SET
+if [ -z "${MallocSpaceEfficient+x}" ] && [ "${HUB_MALLOC:-}" != default ] && [ "$(PATH=/usr/bin:/bin uname -s)" = Darwin ]; then
+  export MallocSpaceEfficient=1 HUB_MALLOC_SET=1
+fi
+ERL_CRASH_DUMP_SECONDS=0 ELIXIR_ERL_OPTIONS="+Bd +P 65536 +Q 16384 +S 2:2${ELIXIR_ERL_OPTIONS:+ $ELIXIR_ERL_OPTIONS}" exec elixir "$client" "$@"

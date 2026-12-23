@@ -19,6 +19,8 @@ defmodule Hub.ChildEnv do
       hub or test release an agent starts must not take them as its own. Every variable of
       ours that `rel/env.sh.eex` exports or hands its inner run is denied
       (`test/hub/child_env_test.exs` reads the script).
+    * `HUB_MALLOC_SET`: marks the launcher's own allocator setting, cleared at boot.
+      A caller's own `MallocSpaceEfficient` passes through.
 
   Extend `@deny_prefixes` / `@deny_names`; every launcher picks the change up.
 
@@ -34,7 +36,8 @@ defmodule Hub.ChildEnv do
     "HUB_STABLE_ROOT",
     "HUB_RESTARTABLE",
     "HUB_HANDOVER",
-    "HUB_INNER_RUN"
+    "HUB_INNER_RUN",
+    "HUB_MALLOC_SET"
   ]
 
   @doc "Whether a variable must not reach a child."

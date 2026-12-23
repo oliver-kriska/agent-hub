@@ -264,6 +264,75 @@ defmodule Hub.HubClientBuildTest do
     assert {"131072 16384 2\n", 0} = run.("+P 131072")
   end
 
+  test "the client and daemon launchers default to a smaller allocator only on macOS", %{
+    tmp_dir: tmp
+  } do
+    root = release_tree(tmp)
+    probe = ~S(echo "${MallocSpaceEfficient-unset}:${HUB_MALLOC_SET-unset}")
+    exec = Path.join(root, "erts-17.0.5/bin/erlexec")
+    File.write!(exec, "#!/bin/sh\n#{probe}\n")
+    File.ln_s!(exec, Path.join(root, "elixir"))
+    default = if :os.type() == {:unix, :darwin}, do: "1:1", else: "unset:unset"
+
+    for {preset, switch, expected} <- [
+          {nil, nil, default},
+          {nil, "default", "unset:unset"},
+          {"0", nil, "0:unset"},
+          {"1", nil, "1:unset"},
+          {"", nil, ":unset"}
+        ] do
+      # A port's :env drops an empty value; env passes it on as written.
+      env = ["-i", "HOME=#{tmp}", "PATH=#{root}:/usr/bin:/bin", "HUB_MALLOC_SET=1"]
+      env = if preset, do: env ++ ["MallocSpaceEfficient=#{preset}"], else: env
+      env = if switch, do: env ++ ["HUB_MALLOC=#{switch}"], else: env
+
+      for hub <- [Path.join(@root, "bin/hub"), Path.join(root, "bin/hub")] do
+        assert System.cmd("/usr/bin/env", env ++ [hub, "--version"]) == {expected <> "\n", 0}
+      end
+
+      for command <- ~w(start eval daemon start_iex daemon_iex status) do
+        vars = [
+          "RELEASE_COMMAND=#{command}",
+          "REL_VSN_DIR=#{root}",
+          "RELEASE_ROOT=#{root}",
+          "RELEASE_COOKIE=test",
+          "ERL_CRASH_DUMP=/dev/null",
+          "HUB_AUTO_RESTART=0"
+        ]
+
+        args = ["/bin/sh", "-ec", ". rel/env.sh.eex; exec elixir"]
+        assert System.cmd("/usr/bin/env", env ++ vars ++ args, cd: @root) == {expected <> "\n", 0}
+      end
+    end
+  end
+
+  test "children of the client and daemon inherit only the caller's allocator setting", %{
+    tmp_dir: tmp
+  } do
+    client = Path.join(Path.dirname(Hub.Test.Helpers.client()), "ebin")
+
+    probe = ~S"""
+    child = fn ->
+      {out, 0} = System.cmd("/bin/sh", ["-c", ~S(echo "${MallocSpaceEfficient-unset}:${HUB_MALLOC_SET-unset}")])
+      IO.write(out)
+    end
+    for marked <- [true, false] do
+      System.put_env("MallocSpaceEfficient", "1")
+      if marked, do: System.put_env("HUB_MALLOC_SET", "1")
+      HubCli.run_or_gone(child)
+
+      System.put_env("MallocSpaceEfficient", "1")
+      if marked, do: System.put_env("HUB_MALLOC_SET", "1")
+      Config.Reader.read!("config/runtime.exs", env: :prod)
+      child.()
+    end
+    """
+
+    env = [{"HUB_HOME", tmp}, {"HOME", tmp}]
+    {out, 0} = System.cmd("elixir", ["-pa", client, "-e", probe], cd: @root, env: env)
+    assert String.split(out) == ~w(unset:unset unset:unset 1:unset 1:unset)
+  end
+
   test "bin/hub starts the release's runtime itself, with the line bin/hubd eval would run",
        %{tmp_dir: tmp} do
     root = release_tree(tmp)

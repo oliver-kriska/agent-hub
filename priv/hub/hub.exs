@@ -345,6 +345,12 @@ defmodule HubCli do
   raised again as it was.
   """
   def run_or_gone(fun) do
+    # A checkout starts with elixir, without the release's runtime.exs.
+    if System.get_env("HUB_MALLOC_SET") == "1" do
+      System.delete_env("MallocSpaceEfficient")
+      System.delete_env("HUB_MALLOC_SET")
+    end
+
     HubParts.load()
     fun.()
   catch

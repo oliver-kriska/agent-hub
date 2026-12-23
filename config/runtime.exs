@@ -1,5 +1,12 @@
 import Config
 
+# Darwin's allocator has already read this at exec. Only undo the launcher's default,
+# never a setting the caller supplied. This runs for both release boot scripts.
+if System.get_env("HUB_MALLOC_SET") == "1" do
+  System.delete_env("MallocSpaceEfficient")
+  System.delete_env("HUB_MALLOC_SET")
+end
+
 # How often other names may wake one listening session, per rolling hour (`Hub.WakeCap`;
 # 0: off). Unset: the default in lib/hub/wake_cap.ex. Not in tests, which set their own.
 with wakes when wakes not in [nil, ""] <- System.get_env("HUB_MAX_WAKES_PER_HOUR"),

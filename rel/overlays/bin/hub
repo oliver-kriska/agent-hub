@@ -118,7 +118,7 @@ script='
 # config/runtime.exs take this install as a release only when it is :code.root_dir(), which
 # ROOTDIR makes it) and RELEASE_SYS_CONFIG (the config provider looks it up), both this
 # install's own whatever the environment holds (a client started under another release
-# inherits that one's). Shell builtins only; anything not as expected before the exec (a file
+# inherits that one's). Anything not as expected before the exec (a file
 # missing, a sys.config that bin/hubd would copy first) goes the long way, as before.
 direct() {
   erts='' vsn='' runtime=
@@ -131,6 +131,11 @@ direct() {
   [ "$runtime" = "%% RUNTIME_CONFIG=false" ] || return 1
   ROOTDIR="$root" BINDIR="$bindir" EMU=beam PROGNAME=erl RELEASE_ROOT="$root" RELEASE_SYS_CONFIG="$rel/sys"
   export ROOTDIR BINDIR EMU PROGNAME RELEASE_ROOT RELEASE_SYS_CONFIG
+  # The fallback goes through hubd's env.sh. runtime.exs clears our setting in either case.
+  unset HUB_MALLOC_SET
+  if [ -z "${MallocSpaceEfficient+x}" ] && [ "${HUB_MALLOC:-}" != default ] && [ "$(PATH=/usr/bin:/bin uname -s)" = Darwin ]; then
+    export MallocSpaceEfficient=1 HUB_MALLOC_SET=1
+  fi
   # unquoted, as the elixir script has it: the options are words
   exec "$bindir/erlexec" -noshell $ELIXIR_ERL_OPTIONS -s elixir start_cli -config "$rel/sys" \
     -boot "$rel/start_clean" -boot_var RELEASE_LIB "$root/lib" -args_file "$rel/vm.args" \

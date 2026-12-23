@@ -56,6 +56,10 @@ It changes no mode of anything else, not of `var/` or of a folder around them.
 
 Run the hub in its own terminal (or under launchd or tmux): `hubd start` for a release, or `mix run --no-halt` from a source checkout.
 
+On macOS only, `hub` and `hubd` use `MallocSpaceEfficient=1` to save memory unless you already
+set it or opt out with `HUB_MALLOC=default`. Apple's `malloc` man page doesn't list this setting;
+if a future macOS ignores it, only the memory savings go away.
+
 Check that it answers: `hub --as me whoami` prints a name and your host.
 
 To stop it, press Ctrl-C in its terminal (a `mix run` then asks: press `a`), or from any
