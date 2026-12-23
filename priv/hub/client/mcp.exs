@@ -587,7 +587,7 @@ defmodule HubMcp do
         caps = %{"tools" => %{}}
         caps = if state.push, do: Map.put(caps, "experimental", %{"claude/channel" => %{}}), else: caps
         respond(id, %{"protocolVersion" => protocol_version(m),
-                      "capabilities" => caps, "serverInfo" => %{"name" => "hub", "version" => "0.1.9"},
+                      "capabilities" => caps, "serverInfo" => %{"name" => "hub", "version" => "0.1.10"},
                       "instructions" => instructions(state.name, state.push) <> shared_note(state) <> CodexPush.instructions(state.codex)})
         state
 
