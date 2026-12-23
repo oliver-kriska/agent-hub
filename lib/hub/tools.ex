@@ -1028,6 +1028,9 @@ defmodule Hub.Tools do
       args["call_id"] not in [nil, ""] ->
         call_status(args, ep)
 
+      args["timeline"] == true ->
+        {:reply, "timeline needs a call_id", true}
+
       minutes = overdue_minutes(args["overdue_minutes"]) ->
         view = ep.name |> open_calls() |> Map.merge(owed(ep, minutes))
         {:reply, Jason.encode!(view), false}
@@ -1242,8 +1245,12 @@ defmodule Hub.Tools do
 
   defp call_status(args, ep) do
     id = int(args["call_id"])
+    timeline? = args["timeline"] == true
 
     case Hub.call_id?(id) && Hub.repo().get(Call, id) do
+      %Call{from_name: from, to_name: to} = c when ep.name in [from, to] and timeline? ->
+        {:reply, Jason.encode!(%{call_id: id, timeline: Hub.Timeline.read(c)}), false}
+
       %Call{status: "said", from_name: from, to_name: to} = c when ep.name in [from, to] ->
         shown = Hub.line_shown_at(c)
 

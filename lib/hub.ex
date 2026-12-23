@@ -21,7 +21,7 @@ defmodule Hub do
   require Logger
 
   alias Ecto.Multi
-  alias Hub.{Call, Endpoint, Event}
+  alias Hub.{Call, Endpoint, Event, Timeline}
 
   @name_format ~r/\A[A-Za-z0-9][A-Za-z0-9._-]{0,63}\z/
   def name_format, do: @name_format
@@ -1084,7 +1084,7 @@ defmodule Hub do
         "request",
         sender(from),
         body,
-        %{to: target.name, to_kind: target.kind, hop: hop, parent_call_id: parent}
+        %{to: target.name, to_kind: target.kind, hop: hop, parent_call_id: parent, timeline: true}
         |> Map.merge(re_meta(call))
       )
 
@@ -1925,7 +1925,7 @@ defmodule Hub do
         event = Hub.Adapter.Session.note_event(call, note)
 
         if Hub.Presence.offer(call.to_name, event, call.to_session || :any) > 0 do
-          notes_shown([note], "dispatch")
+          notes_shown([note], "dispatch", "note")
           {:cont, :ok}
         else
           {:halt, :ok}
@@ -1983,8 +1983,11 @@ defmodule Hub do
     end
   end
 
-  defp notes_shown(notes, component) do
-    Enum.each(notes, &log(&1.call_id, "note_shown", system(component), nil, %{note_id: &1.id}))
+  defp notes_shown(notes, component, with_item) do
+    Enum.each(
+      notes,
+      &log(&1.call_id, "note_shown", system(component), nil, %{note_id: &1.id, with: with_item})
+    )
   end
 
   # Delivered calls to push connections with a note not shown a minute after it was written
@@ -2111,7 +2114,7 @@ defmodule Hub do
         })
 
       quiet? = attrs[:quiet] == true
-      meta = %{to: target.name, hop: hop}
+      meta = %{to: target.name, hop: hop, timeline: true}
       meta = if quiet?, do: Map.put(meta, :quiet, true), else: meta
       insert_event(repo, line.id, "line", sender(from), body, meta)
       {:ok, %{line | quiet: quiet?}}
@@ -2791,7 +2794,7 @@ defmodule Hub do
           {bundled, later} =
             notes([call.id]) |> Enum.reject(& &1.shown) |> Enum.split_while(&(&1.id <= cutoff))
 
-          notes_shown(bundled, "dispatch")
+          notes_shown(bundled, "dispatch", "request")
           if later == [], do: :done, else: :offer
         else
           :lost
@@ -2854,16 +2857,19 @@ defmodule Hub do
   # The caller is there but not ready for it yet (an answer held by its caller's waiting ask):
   # try again in a minute, and do not count it as an attempt.
   defp wait_for_caller(call, reason) do
-    repo().update_all(
-      from(c in Call,
-        where: c.id == ^call.id and c.status == ^call.status and is_nil(c.answer_delivered_at)
-      ),
-      set: [
-        next_attempt_at: DateTime.add(now(), 60, :second),
-        last_error: to_text(reason),
-        updated_at: now()
-      ]
-    )
+    {count, _} =
+      repo().update_all(
+        from(c in Call,
+          where: c.id == ^call.id and c.status == ^call.status and is_nil(c.answer_delivered_at)
+        ),
+        set: [
+          next_attempt_at: DateTime.add(now(), 60, :second),
+          last_error: to_text(reason),
+          updated_at: now()
+        ]
+      )
+
+    if count == 1, do: Timeline.retry(call.id, "answer", 60, "held_by_wait")
   end
 
   @doc """
@@ -2897,7 +2903,12 @@ defmodule Hub do
             ]
           )
 
-        if count == 1, do: log(call_id, "answer_not_taken", system("dispatch"), to_text(reason))
+        if count == 1 do
+          log(call_id, "answer_not_taken", system("dispatch"), to_text(reason))
+
+          if next, do: Timeline.retry(call_id, "answer", backoff(attempts), "turn_failed")
+        end
+
         count == 1
 
       _ ->
@@ -2949,17 +2960,21 @@ defmodule Hub do
     attempts = Map.fetch!(call, counter) + 1
     # a request to a session nobody takes backs off further; an endpoint the hub runs (a turn
     # that failed for now) and an answer keep `backoff/1`
-    delay = retry_delay(call, counter, attempts)
+    {delay, why} = retry_plan(call, counter, attempts)
+    item = if counter == :attempts, do: "request", else: "answer"
 
-    repo().update_all(
-      from(c in Call, where: c.id == ^call.id and c.status == ^status),
-      set: [
-        {counter, attempts},
-        next_attempt_at: DateTime.add(now(), delay, :second),
-        last_error: to_text(reason),
-        updated_at: now()
-      ]
-    )
+    {count, _} =
+      repo().update_all(
+        from(c in Call, where: c.id == ^call.id and c.status == ^status),
+        set: [
+          {counter, attempts},
+          next_attempt_at: DateTime.add(now(), delay, :second),
+          last_error: to_text(reason),
+          updated_at: now()
+        ]
+      )
+
+    if count == 1, do: Timeline.retry(call.id, item, delay, why)
   end
 
   defp backoff(attempts), do: min(5 * Integer.pow(2, min(attempts, 7)), 600)
@@ -2983,20 +2998,28 @@ defmodule Hub do
   # `request_backoff/1`: about 39 tries in a day, not 144. Answers and endpoints the hub runs
   # keep `backoff/1`. A request bound to a session: what listens in that session
   # (`Hub.Presence.listening_in/2`), not the name's.
-  def retry_delay(%{to_kind: "session", to_name: name} = call, :attempts, attempts) do
+  def retry_delay(call, counter, attempts), do: elem(retry_plan(call, counter, attempts), 0)
+
+  defp retry_plan(%{to_kind: "session", to_name: name} = call, :attempts, attempts) do
     cond do
       Hub.Presence.listening_in(name, Map.get(call, :to_session)) == "none" ->
-        request_backoff(attempts)
+        {request_backoff(attempts), "no_listener"}
 
       asked_within?(call, listening_retry_short_s()) ->
-        backoff(attempts)
+        {backoff(attempts), "not_taken"}
 
       true ->
-        request_backoff(attempts)
+        {request_backoff(attempts), "not_taken"}
     end
   end
 
-  def retry_delay(_call, _counter, attempts), do: backoff(attempts)
+  defp retry_plan(call, counter, attempts) do
+    case if(counter == :attempts, do: call.to_kind, else: call.from_kind) do
+      "session" -> {backoff(attempts), "not_taken"}
+      "peer" -> {backoff(attempts), "peer_unavailable"}
+      _ -> {backoff(attempts), "dispatch_error"}
+    end
+  end
 
   # a call built without its ask time (not from the ledger) counts as just asked
   defp asked_within?(%{inserted_at: %DateTime{} = at}, s), do: DateTime.diff(now(), at) < s
@@ -5099,7 +5122,7 @@ defmodule Hub do
       log(c.id, "previous_listed", system("inbox"), nil, %{session: c.from_session})
     end)
 
-    notes_shown(for(n <- Map.get(batch, :notes, []), not n.shown, do: n), "inbox")
+    notes_shown(for(n <- Map.get(batch, :notes, []), not n.shown, do: n), "inbox", "inbox")
 
     :ok
   end

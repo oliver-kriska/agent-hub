@@ -1591,6 +1591,14 @@ hook), …"; a request delivered before the hub recorded how, or one the hub han
 it runs itself, says "delivered, …". Pushed or waiting means a listener had it at once; listed in an
 inbox means the session read it with `inbox`.
 
+Either side can run `hub status N --timeline` to see when this hub queued the call,
+offered it, received an acknowledgement, scheduled a retry and handed back the answer.
+Match an offer to its outcome by `#` id. A client that needs no acknowledgement says so;
+an acknowledgement confirms the handoff, not that the agent started a turn. Note ids show
+which notes went with the request and which followed separately. `--json` gives the same
+steps under `timeline`. Neither form includes message text or looks up another hub's history.
+Older calls say once when earlier steps were not recorded.
+
 An answer handed back to its asker (in `inbox`, a hook's delivery, a wait) repeats the
 request only as its first line, cut at 200 characters, with `request_bytes`, its whole
 size, and `request_cut: true` when that is not all of it: the asker wrote it and has the

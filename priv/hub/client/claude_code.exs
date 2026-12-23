@@ -1603,6 +1603,7 @@ defmodule WaitHook do
       register: true,
       takeover: false,
       number: HubNumber.wire(found),
+      hook: true,
       role: "listener"
     }
 

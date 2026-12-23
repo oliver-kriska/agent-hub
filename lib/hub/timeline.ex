@@ -1,0 +1,205 @@
+defmodule Hub.Timeline do
+  @moduledoc "The local delivery history of one call, without any of its text."
+  import Ecto.Query
+  require Logger
+
+  # A socket write isn't necessarily a delivery. Never put a database wait between
+  # the write and the client's ack (or between that ack and the dispatcher's reply).
+  # Stamp here, before handing the small, text-free rows to a task. The socket ref
+  # belongs to the client and may be reused, so give each offer its own local id.
+  def offered(%{"kind" => item, "call_id" => id} = meta, via, ack) do
+    with id when is_integer(id) <- number(id) do
+      info =
+        if item == "note",
+          do: %{item: item, note_id: number(meta["note_id"])},
+          else: %{item: item}
+
+      offers([{id, info}], via, ack, DateTime.utc_now())
+    else
+      _ -> []
+    end
+  end
+
+  def offered(_, _, _), do: []
+
+  defp number(id) when is_binary(id) do
+    with {n, ""} <- Integer.parse(id), true <- Hub.call_id?(n), do: n, else: (_ -> nil)
+  end
+
+  defp number(_), do: nil
+
+  def batch(batch, via, ack, at \\ DateTime.utc_now()) do
+    # An inbox also repeats open requests. Only new mail is an offer.
+    notes = Enum.reject(batch[:notes] || [], & &1.shown) |> Enum.group_by(& &1.call_id, & &1.id)
+
+    requests =
+      for c <- batch.requests, c.status == "pending" or Map.has_key?(notes, c.id) do
+        item = if c.status == "pending", do: "request", else: "note"
+        {c.id, if(notes[c.id], do: %{item: item, note_ids: notes[c.id]}, else: %{item: item})}
+      end
+
+    other =
+      for {key, item} <- [
+            answers: "answer",
+            cancelled: "cancelled",
+            undelivered: "undelivered",
+            lines: "line",
+            held: "held",
+            not_running: "not_running"
+          ],
+          c <- Map.get(batch, key, []),
+          do: {c.id, %{item: item}}
+
+    offers(requests ++ other, via, ack, at)
+  end
+
+  defp offers(items, via, ack, at) do
+    rows =
+      for {id, item} <- items do
+        offer = Base.url_encode64(:crypto.strong_rand_bytes(6), padding: false)
+        {id, "offered", Map.merge(item, %{offer: offer, via: via, ack: ack})}
+      end
+
+    record(rows, at)
+    for {id, _, meta} <- rows, do: {id, meta.offer}
+  end
+
+  def finish(offers, result, shown \\ nil) do
+    record(
+      for {id, offer} <- offers do
+        case if(is_list(shown) and id not in shown, do: "not_shown", else: result) do
+          :ack -> {id, "acknowledged", %{offer: offer}}
+          :joined -> {id, "acknowledged", %{offer: offer, joined: true}}
+          reason -> {id, "unconfirmed", %{offer: offer, reason: reason}}
+        end
+      end
+    )
+  end
+
+  defp record(rows, at \\ DateTime.utc_now())
+  defp record([], _at), do: :ok
+
+  defp record(rows, at) do
+    # A mix task dispatches without the hub tree, so has no socket deadline or supervisor.
+    if Process.whereis(Hub.TaskSup),
+      do: Task.Supervisor.start_child(Hub.TaskSup, fn -> insert(rows, at) end),
+      else: insert(rows, at)
+  catch
+    :exit, _ -> :ok
+  end
+
+  defp insert(rows, at) do
+    entries =
+      for {id, kind, meta} <- rows do
+        %{
+          call_id: id,
+          kind: kind,
+          sender_kind: "hub",
+          sender_principal: "dispatch",
+          sender_via: Hub.host(),
+          meta: meta,
+          inserted_at: at
+        }
+      end
+
+    Hub.repo().insert_all(Hub.Event, entries)
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.warning("hub: could not record delivery history: #{inspect(e.__struct__)}")
+  end
+
+  # Only the dispatcher knows which retries were scheduled. Never copy last_error:
+  # even a transport error can include the input or the other side's answer.
+  def retry(id, item, delay, reason) do
+    record([{id, "retry", %{item: item, reason: reason, delay_s: delay}}])
+  end
+
+  # The allowlist is also the boundary for imported ledgers. Never return a raw
+  # event, arbitrary metadata, a session id, or the number of a related call.
+  @steps ~w(delivered answered cancelled answer_delivered answer_dropped answer_refused
+            answer_undeliverable answer_not_taken not_delivered held held_shown resumed progress
+            wake_capped not_running not_running_shown undelivered undelivered_again undelivered_last
+            undelivered_shown undelivered_again_shown undelivered_last_shown
+            cancel_shown line_shown line_dropped amp_thread_busy codex_thread_busy amp_turn_failed
+            codex_turn_failed amp_turn_orphaned codex_turn_orphaned answer_turn_failed)
+
+  def read(call) do
+    events =
+      Hub.repo().all(
+        from e in Hub.Event,
+          where: e.call_id == ^call.id,
+          order_by: [e.inserted_at, e.id],
+          select: {e.id, e.kind, e.inserted_at, e.meta}
+      )
+
+    steps =
+      for {id, kind, at, meta} <- events,
+          step = step(kind, id, meta || %{}, call),
+          do: Map.put(step, :at, at)
+
+    if Enum.any?(events, fn {_, k, _, m} -> k in ["request", "line"] and m["timeline"] == true end),
+       do: steps,
+       else: [%{kind: "earlier_steps_not_recorded"} | steps]
+  end
+
+  defp step(kind, _, _, _) when kind in ~w(request line), do: %{kind: "queued"}
+  defp step("note", id, _, _), do: %{kind: "note", note_id: id}
+  defp step("expired", _, _, _), do: %{kind: "expired", reason: "deadline"}
+
+  defp step("failed", _, _, call) do
+    reason =
+      cond do
+        call.answer_from == "hub" -> "not_delivered"
+        call.to_kind == "peer" -> "peer_failed"
+        call.to_kind in ["amp_thread", "codex_thread"] -> "turn_failed"
+        true -> "callee_failed"
+      end
+
+    %{kind: "failed", reason: reason}
+  end
+
+  defp step(kind, _, m, _) when kind in ~w(offered acknowledged unconfirmed retry note_shown) do
+    Map.filter(m, fn
+      {"item", v} ->
+        v in ~w(request note answer held line cancelled undelivered not_running)
+
+      {"with", v} ->
+        v in ~w(request note inbox)
+
+      {"via", v} ->
+        v in ~w(push listener hook inbox)
+
+      {"offer", v} ->
+        is_binary(v) and Regex.match?(~r/\A[A-Za-z0-9_-]{8}\z/, v)
+
+      {k, v} when k in ~w(ack joined) ->
+        is_boolean(v)
+
+      {k, v} when k in ~w(note_id delay_s) ->
+        is_integer(v)
+
+      {"note_ids", v} ->
+        is_list(v) and Enum.all?(v, &is_integer/1)
+
+      {"reason", v} ->
+        v in ~w(closed timeout refused not_shown held_by_wait no_listener not_taken peer_unavailable dispatch_error turn_failed)
+
+      _ ->
+        false
+    end)
+    |> Map.put(:kind, kind)
+  end
+
+  defp step(kind, _, %{"hook" => true}, _) when kind in ~w(delivered answer_delivered),
+    do: %{kind: kind, via: "hook"}
+
+  defp step(kind, _, m, _) when kind in @steps do
+    case m["how"] do
+      how when how in ~w(push inbox) -> %{kind: kind, via: how}
+      "waiting" -> %{kind: kind, via: "listener"}
+      _ -> %{kind: kind}
+    end
+  end
+
+  defp step(_, _, _, _), do: nil
+end

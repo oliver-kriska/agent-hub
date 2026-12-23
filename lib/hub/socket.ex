@@ -357,6 +357,7 @@ defmodule Hub.Conn do
   """
   use GenServer, restart: :temporary
   require Logger
+  alias Hub.Timeline
 
   # Ends every refusal or error a busy database caused (see `retry_mark/2`).
   @retry "; retry in a minute"
@@ -395,6 +396,7 @@ defmodule Hub.Conn do
          push_kinds: [],
          # a push listener that confirms each event (`"ack": true` at attach)
          push_ack: false,
+         hook: false,
          read_only: false,
          authenticated: true,
          taken_over: false,
@@ -451,11 +453,13 @@ defmodule Hub.Conn do
   # stays where it was (an offer counts as not taken and is retried); its wake was not used.
   defp unconfirmed(%{acks: acks}) do
     Enum.each(acks, fn
-      {_ref, {:offer, from, _how, _meta, woke, _deadline}} ->
+      {_ref, {:offer, from, _how, meta, woke, _deadline}} ->
+        Timeline.finish(meta.offers, "closed")
         GenServer.reply(from, false)
         give_back(woke)
 
       {_ref, {:batch, batch, _how}} ->
+        Timeline.finish(batch.offers, "closed")
         give_back(batch[:wake_counted])
     end)
   end
@@ -552,6 +556,7 @@ defmodule Hub.Conn do
   def handle_info({:offer_expired, ref, token}, state) do
     case Map.pop(state.acks, ref) do
       {{:offer, ^token, how, meta, woke, _deadline}, acks} ->
+        Timeline.finish(meta.offers, "timeout")
         # the one line that shows a push word came too late: an offer held its full time (a
         # long append queue, a slow Amp); the sweep offers the item again
         if how["how"] == "push",
@@ -566,7 +571,8 @@ defmodule Hub.Conn do
         {:noreply, along_acked(%{state | acks: acks}, ref, false)}
 
       # an `ask` to several whose result was never confirmed (`hold_answers/4`): let go
-      {{:batch, %{result_token: ^token}, _} = batch, acks} ->
+      {{:batch, %{result_token: ^token, offers: offers}, _} = batch, acks} ->
+        Timeline.finish(offers, "timeout")
         release_held(%{}, %{ref => batch})
         {:noreply, %{state | acks: acks}}
 
@@ -766,6 +772,7 @@ defmodule Hub.Conn do
       {:heard, ref} ->
         line = %{"type" => meta["kind"], "ref" => ref, "text" => heard_text(event, meta, state)}
         sent? = not late?(deadline) and write(state.sock, line) == :ok
+        if sent?, do: Timeline.offered(meta, "listener", false)
         how({:reply, sent?, state}, state, "waiting")
 
       {ref, %{type: :answers}} ->
@@ -845,6 +852,7 @@ defmodule Hub.Conn do
                         new = new |> hold_offer(ref, {:offer, from, took, meta, woke, deadline})
                         {:noreply, hold_along(new, ref, along)}
                       else
+                        Timeline.offered(meta, listener(state), false)
                         reply_then_mark(from, took, new, along)
                       end
 
@@ -910,6 +918,7 @@ defmodule Hub.Conn do
             {:noreply, state}
 
           {:sent, sent?, along} ->
+            if sent?, do: Timeline.offered(meta, "push", false)
             {:reply, reply, state} = how({:reply, sent?, state}, state, "push")
             reply_then_mark(from, reply, state, along)
 
@@ -1249,6 +1258,8 @@ defmodule Hub.Conn do
     taken =
       if state.harness, do: %{"how" => how, "harness" => state.harness}, else: %{"how" => how}
 
+    taken = if state.hook, do: Map.put(taken, "hook", true), else: taken
+
     case state.ep && Hub.Numbers.of(state.ep) do
       number when is_binary(number) -> Map.put(taken, "session", number)
       _ -> taken
@@ -1281,6 +1292,11 @@ defmodule Hub.Conn do
     reg? = wait[:ack] == true and match?({:ok, _}, Registry.register(Hub.HeldAnswers, id, nil))
 
     if write(state.sock, line) == :ok do
+      offers = Timeline.offered(meta, "listener", wait[:ack] == true)
+
+      wait =
+        if wait[:ack], do: Map.put(wait, :offers, offers ++ (wait[:offers] || [])), else: wait
+
       wait = %{wait | got: Map.put(wait.got, id, meta["status"])}
       took = if wait[:ack], do: :held, else: true
 
@@ -1303,10 +1319,11 @@ defmodule Hub.Conn do
   # ref, taken at its `ack`, let go (and offered again) by `release_held/2` at an unwait, a
   # close, the next tool call after a takeover, or the 60 s timer.
   # `got` has each call's status, all `Hub.taken/2` needs to mark it.
-  defp hold_answers(state, ref, %{ack: true, got: got}, true) when map_size(got) > 0 do
+  defp hold_answers(state, ref, %{ack: true, got: got, offers: offers}, true)
+       when map_size(got) > 0 do
     answers = for {id, status} <- got, do: %Hub.Call{id: id, status: status}
     token = make_ref()
-    batch = %{requests: [], answers: answers, result_token: token}
+    batch = %{requests: [], answers: answers, result_token: token, offers: offers}
     ms = Hub.config()[:result_ack_ms] || @result_ack_ms
     Process.send_after(self(), {:offer_expired, ref, token}, ms)
 
@@ -1323,6 +1340,8 @@ defmodule Hub.Conn do
   # An `ask` to several that ended unconfirmed (`unwait`, a close): what it held goes the
   # normal way now (the hook's waiter, push, `inbox`), not at the next retry a minute later.
   defp release_held(waits, acks) do
+    for {_, %{offers: offers}} <- waits, do: Timeline.finish(offers, "closed")
+
     case held_ids(waits, acks) do
       [] ->
         :ok
@@ -1343,10 +1362,19 @@ defmodule Hub.Conn do
 
   # Held until its ack or the connection's end, and no longer than its offerer waits
   # (`Hub.Presence.offer_one/3`): a listener that never says leaves nothing behind, its wake given back.
-  defp hold_offer(state, ref, {:offer, from, _how, _meta, _woke, deadline} = offer) do
+  defp hold_offer(state, ref, {:offer, from, how, meta, woke, deadline}) do
     wait = deadline + @send_timeout_ms + 1_000 - System.monotonic_time(:millisecond)
     Process.send_after(self(), {:offer_expired, ref, from}, max(wait, 0) + 1)
-    put_in(state.acks[ref], offer)
+    via = if how["how"] == "push", do: "push", else: listener(state)
+    meta = Map.put(meta, :offers, Timeline.offered(meta, via, true))
+    put_in(state.acks[ref], {:offer, from, how, meta, woke, deadline})
+  end
+
+  defp listener(state), do: if(state.hook, do: "hook", else: "listener")
+
+  defp hold_batch(state, ref, batch, how, via) do
+    batch = Map.put(batch, :offers, Timeline.batch(batch, via, true))
+    put_in(state.acks[ref], {:batch, batch, how})
   end
 
   # per VM: a push ref from before a restart never names one of this hub's (a child passes the
@@ -1391,16 +1419,19 @@ defmodule Hub.Conn do
         taken? =
           cond do
             late?(deadline + @send_timeout_ms + 1_000) ->
+              Timeline.finish(meta.offers, "timeout")
               give_back(woke)
               false
 
             refused? ->
+              Timeline.finish(meta.offers, "refused")
               GenServer.reply(from, false)
               give_back(woke)
               if meta["kind"] == "answer", do: Hub.answer_refused_async(meta["call_id"], self())
               false
 
             true ->
+              Timeline.finish(meta.offers, if(msg["joined"] == true, do: :joined, else: :ack))
               GenServer.reply(from, how)
               # taken, and told in the turn of another item taken with it (the Codex push joins
               # what waits together): one turn counts one wake, so this item's goes back; only
@@ -1414,6 +1445,7 @@ defmodule Hub.Conn do
         along_acked(%{state | acks: acks}, ref, taken?, msg["shown"])
 
       {{:batch, batch, how}, acks} ->
+        Timeline.finish(batch.offers, :ack, msg["shown"])
         taken(shown_only(batch, msg["shown"]), how)
         Enum.each(batch.answers, &Registry.unregister(Hub.HeldAnswers, &1.id))
         %{state | acks: acks}
@@ -1520,10 +1552,10 @@ defmodule Hub.Conn do
             state
 
           msg["ack"] == true ->
-            put_in(state.acks[ref], {:batch, batch, how})
+            hold_batch(state, ref, batch, how, "listener")
 
           true ->
-            taken(batch, how)
+            taken_without_ack(batch, how, "listener")
             state
         end
 
@@ -2179,7 +2211,13 @@ defmodule Hub.Conn do
 
     # A takeover that committed between our claim and our presence found nobody to tell.
     if read_only? or Hub.Tools.holds?(ep.name, info.hash) do
-      state = %{state | push_kinds: kinds, push_ack: push? and msg["ack"] == true}
+      state = %{
+        state
+        | push_kinds: kinds,
+          push_ack: push? and msg["ack"] == true,
+          hook: msg["hook"] == true
+      }
+
       send_welcome(ep, info, state, read_only?, push?, started)
     else
       Hub.Presence.leave(ep.name)
@@ -2332,6 +2370,7 @@ defmodule Hub.Conn do
   # connection of the name may see those requests as not delivered (shown twice at most).
   defp send_inbox(state, ref, text, batch, ack) do
     pending = for c <- batch.requests, c.status == "pending", do: c.id
+    via = if Map.has_key?(batch, :wait_since), do: listener(state), else: "inbox"
 
     Hub.holding(pending, fn ->
       cond do
@@ -2341,13 +2380,20 @@ defmodule Hub.Conn do
           state
 
         ack == true ->
-          put_in(state.acks[ref], {:batch, batch, taken_how(state, "inbox")})
+          hold_batch(state, ref, batch, taken_how(state, "inbox"), via)
 
         true ->
-          taken(batch, taken_how(state, "inbox"))
+          taken_without_ack(batch, taken_how(state, "inbox"), via)
           state
       end
     end)
+  end
+
+  # Keep the delivery mark first in line for the database once the client has its reply.
+  defp taken_without_ack(batch, how, via) do
+    at = DateTime.utc_now()
+    taken(batch, how)
+    Timeline.batch(batch, via, false, at)
   end
 
   # The reply reached the client; if marking it taken fails, the requests stay listed and the

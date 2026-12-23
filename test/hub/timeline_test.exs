@@ -1,0 +1,214 @@
+defmodule Hub.TimelineTest do
+  use Hub.DataCase, async: false
+
+  import Hub.Test.Helpers
+
+  @alice %{name: "alice", kind: "session"}
+
+  defp ask do
+    {:ok, c} = Hub.call(%{from: @alice, to: "bob", body: "private request"}, dispatch: :none)
+    c
+  end
+
+  defp status(socket, id) do
+    {text, false} = call_tool(socket, "status", %{"call_id" => id, "timeline" => true})
+    refute text =~ "private"
+    assert %{"call_id" => ^id, "timeline" => steps} = JSON.decode!(text)
+    steps
+  end
+
+  defp cli(args) do
+    System.cmd("elixir", [client(), "--socket", Hub.Socket.socket_path(), "--as", "alice" | args])
+  end
+
+  test "a refused push, retry and confirmed push distinguish bundled and later notes" do
+    # Let the CLI claim the caller's name and keep its secret for the read-only commands.
+    {_, 0} = cli(["inbox"])
+
+    bob = attach("bob", push: true, ack: true, harness: "codex")
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    c = ask()
+    {:ok, early} = Hub.note(c.id, @alice, "private early")
+    first = Task.async(fn -> Hub.dispatch(c.id) end)
+    assert %{"ref" => ref} = await_event(bob)
+    send_line(bob, %{"type" => "ack", "ref" => ref, "taken" => false})
+    assert Task.await(first) == :retry
+
+    due = Repo.get!(Hub.Call, c.id).next_attempt_at
+    second = Task.async(fn -> Hub.dispatch(c.id, due) end)
+    assert %{"ref" => ref} = await_event(bob)
+    eventually(fn -> Enum.count(Hub.events(c.id), &(&1.kind == "offered")) == 2 end)
+    {:ok, late} = Hub.note(c.id, @alice, "private late")
+    send_line(bob, %{"type" => "ack", "ref" => ref})
+    assert %{"ref" => note_ref, "meta" => %{"kind" => "note"}} = await_event(bob)
+    send_line(bob, %{"type" => "ack", "ref" => note_ref})
+    assert Task.await(second) == :delivered
+    {:ok, _} = Hub.answer(c.id, "bob", "private answer", dispatch: :none)
+
+    {_, 0} = cli(["inbox"])
+
+    eventually(fn -> Repo.get!(Hub.Call, c.id).answer_delivered_at != nil end)
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+
+    events = Hub.events(c.id)
+    steps = status(bob, c.id)
+
+    assert Enum.map(steps, & &1["kind"]) ==
+             ~w(queued note offered unconfirmed retry offered note acknowledged delivered note_shown offered acknowledged note_shown answered offered answer_delivered)
+
+    assert Enum.map(steps, & &1["at"]) == Enum.sort(Enum.map(steps, & &1["at"]))
+    assert Enum.at(steps, 3)["reason"] == "refused"
+    assert Enum.at(steps, 4)["reason"] == "not_taken"
+    assert Enum.at(steps, 4)["delay_s"] == 10
+    assert Enum.at(steps, 7)["offer"] == Enum.at(steps, 5)["offer"]
+    assert for(s <- steps, s["kind"] == "offered", do: s["via"]) == ~w(push push push inbox)
+
+    assert for(s <- steps, s["kind"] == "note_shown", do: {s["note_id"], s["with"]}) ==
+             [{early.id, "request"}, {late.id, "note"}]
+
+    id = to_string(c.id)
+    assert {out, 0} = cli(["status", id, "--timeline"])
+    assert out =~ "unconfirmed"
+    assert out =~ "note #{early.id} shown with request"
+    assert out =~ "note #{late.id} shown separately"
+    refute out =~ "private"
+    assert {json, 0} = cli(["status", id, "--timeline", "--json"])
+    assert JSON.decode!(json) == %{"call_id" => c.id, "timeline" => steps}
+    assert {plain, 0} = cli(["status", id])
+    refute Map.has_key?(JSON.decode!(plain), "timeline")
+    assert JSON.decode!(plain)["answer"] == "private answer"
+    assert Hub.events(c.id) == events
+  end
+
+  test "no listener, then a hook takes the request and the callee reports failure" do
+    {:ok, bob} =
+      :gen_tcp.connect({:local, Hub.Socket.socket_path()}, 0, [
+        :binary,
+        packet: :line,
+        active: false
+      ])
+
+    send_line(bob, %{
+      "type" => "attach",
+      "name" => "bob",
+      "register" => true,
+      "role" => "listener",
+      "hook" => true
+    })
+
+    assert %{"type" => "welcome"} = recv(bob)
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    c = ask()
+    assert Hub.dispatch(c.id) == :retry
+    assert {_, false} = call_tool(bob, "inbox", %{"wait_seconds" => 10, "new_only" => true})
+    assert {_, false} = call_tool(bob, "whoami", %{})
+    {:ok, _} = Hub.answer(c.id, "bob", "private error", status: "failed", dispatch: :none)
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+
+    assert [
+             %{"kind" => "queued"},
+             %{"kind" => "retry", "reason" => "no_listener"},
+             %{"kind" => "offered", "via" => "hook", "ack" => false},
+             %{"kind" => "delivered", "via" => "hook"},
+             %{"kind" => "failed", "reason" => "callee_failed"}
+           ] = status(bob, c.id)
+  end
+
+  test "a partial inbox wait ack only confirms the notes and request shown" do
+    bob = attach("bob")
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    shown = ask()
+    missed = ask()
+    {:ok, note} = Hub.note(shown.id, @alice, "private note")
+
+    send_line(bob, %{
+      "type" => "tool",
+      "name" => "inbox",
+      "ref" => "private",
+      "args" => %{"wait_seconds" => 10},
+      "ack" => true
+    })
+
+    assert {_, false} = await_result(bob, "private")
+    send_line(bob, %{"type" => "ack", "ref" => "private", "shown" => [shown.id]})
+    eventually(fn -> Repo.get!(Hub.Call, shown.id).status == "delivered" end)
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    note_id = note.id
+
+    assert [
+             _,
+             _,
+             %{"via" => "listener", "note_ids" => [^note_id]},
+             %{"kind" => "acknowledged"},
+             %{"kind" => "delivered"},
+             %{"kind" => "note_shown"}
+           ] = status(bob, shown.id)
+
+    assert [_, %{"kind" => "offered"}, %{"kind" => "unconfirmed", "reason" => "not_shown"}] =
+             status(bob, missed.id)
+  end
+
+  test "a push connection that disconnects before its ack has not taken the call" do
+    bob = attach("bob", push: true, ack: true)
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    c = ask()
+    task = Task.async(fn -> Hub.dispatch(c.id) end)
+    assert %{"ref" => _} = await_event(bob)
+    :gen_tcp.close(bob)
+    assert Task.await(task) == :retry
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+
+    assert [
+             %{kind: "queued"},
+             %{"offer" => offer, kind: "offered"},
+             %{"offer" => offer, "reason" => "closed", kind: "unconfirmed"},
+             %{kind: "retry"}
+           ] = Hub.Timeline.read(c)
+  end
+
+  test "earlier calls keep their known steps and one gap, without free text or related ids" do
+    bob = attach("bob")
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+
+    c =
+      Repo.insert!(%Hub.Call{
+        from_name: "alice",
+        from_kind: "session",
+        to_name: "bob",
+        to_kind: "session",
+        body: "private",
+        deadline_at: DateTime.add(DateTime.utc_now(), 600)
+      })
+
+    sender = %{kind: "session", principal: "alice"}
+    Hub.log(c.id, "request", sender, "private", %{parent_call_id: 999})
+    Hub.log(c.id, "delivered", sender, nil, %{how: "waiting", session: "private"})
+    Hub.log(c.id, "held", sender, "private")
+    Hub.log(c.id, "retry", sender, "private", %{reason: "private", note_ids: ["private"]})
+    steps = status(bob, c.id)
+
+    assert Enum.map(steps, & &1["kind"]) ==
+             ~w(earlier_steps_not_recorded queued delivered held retry)
+
+    refute Enum.any?(steps, &Map.has_key?(&1, "parent_call_id"))
+  end
+
+  test "expiry, no other call, no other reader" do
+    bob = attach("bob")
+    other = attach("other")
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    c = ask()
+    {:ok, _} = Hub.note(ask().id, @alice, "private other")
+    Hub.sweep(DateTime.add(c.deadline_at, 1))
+
+    assert Enum.any?(
+             status(bob, c.id),
+             &match?(%{"kind" => "expired", "reason" => "deadline"}, &1)
+           )
+
+    refute Enum.any?(status(bob, c.id), & &1["note_id"])
+
+    assert {"no call #{c.id} of yours", true} ==
+             call_tool(other, "status", %{"call_id" => c.id, "timeline" => true})
+  end
+end

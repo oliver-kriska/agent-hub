@@ -43,7 +43,7 @@
 #                         with next_after, the cursor for the next read, after the rules text)
 #   hub.exs channels [--json]   (for people: every channel with a post, its last post and posts
 #                         in the last day; read-only, takes no name)
-#   hub.exs [--as NAME] cancel CALL_ID | status CALL_ID
+#   hub.exs [--as NAME] cancel CALL_ID | status CALL_ID [--timeline [--json]]
 #   hub.exs [--as NAME] status [--overdue MIN]   (your open calls, newest first: the one a
 #                         waiting ask sent; what you owe: requests to you neither answered nor
 #                         held; your calls with no answer, progress or hold for MIN minutes
@@ -111,7 +111,7 @@
 # there are any; a request lists its caller's "notes" and "answer_with", the command that
 # answers it}), also for an item that arrives during a wait; ask --wait prints the answer
 # as framed text (to several names: each answer as it arrives, then how every call stands);
-# status prints one call as JSON.
+# status prints one call as JSON; --timeline shows just its delivery history, without text.
 #
 # NAME is --as, else $HUB_NAME, else none to type (HubName): in a Rex pane, the name rex-agents
 # published for the pane's agent when this client runs inside it (waited for up to 12 s while a
@@ -190,7 +190,7 @@ defmodule HubCli do
     help: :boolean, version: :boolean,
     # tail
     lines: :integer, after: :integer, follow: :boolean, name: :string, call: :integer,
-    channel: :string, full: :boolean, json: :boolean, all: :boolean,
+    channel: :string, full: :boolean, json: :boolean, all: :boolean, timeline: :boolean,
     # `agents --block ID`: the names with a session from that Rex pane (`HubBlock`)
     block: :string,
     # export
@@ -263,6 +263,8 @@ defmodule HubCli do
         bad_usage("unknown or malformed option(s): " <> Enum.map_join(invalid, ", ", &invalid_text/1) <>
                     "; text that starts with - goes after --")
       why = args_error(args, opts) -> bad_usage(why)
+      opts[:timeline] == true and not match?(["status", _], args) ->
+        bad_usage("--timeline needs status CALL_ID")
       # `--quiet` is `say`'s alone: any other command would drop it and send what wakes
       opts[:quiet] != nil and not match?(["say" | _], args) ->
         bad_usage("--quiet is an option of say only (a line that wakes nobody)")
@@ -524,7 +526,7 @@ defmodule HubCli do
         ["post", channel, text] -> {"post", %{"channel" => channel, "text" => text(text)}}
         ["channel", channel] -> {"channel", %{"channel" => channel, "after" => opts[:after], "last" => opts[:lines]}}
         ["cancel", id] -> {"cancel", %{"call_id" => id}}
-        ["status", id] -> {"status", %{"call_id" => id}}
+        ["status", id] -> {"status", %{"call_id" => id, "timeline" => opts[:timeline]}}
         ["status"] -> {"status", %{"overdue_minutes" => opts[:overdue]}}
       end
 
@@ -583,6 +585,7 @@ defmodule HubCli do
       end
 
     text = older_hub(tool, text, error?, socket)
+    text = if opts[:timeline] == true and not error?, do: timeline(text, opts[:json]), else: text
 
     # --block: only the names with a session from that pane; none, one line and exit 1, so a
     # script tells a miss from a match by the code
@@ -615,6 +618,38 @@ defmodule HubCli do
     # an answer this waited for is confirmed once printed: a closed stdout raises above, and the hub keeps it
     Next.ack()
     System.halt(exit_code(error?, status))
+  end
+
+  # Older hubs ignore an unknown argument and send the whole call, including its text.
+  defp timeline(text, json?) do
+    case JSON.decode(text) do
+      {:ok, %{"call_id" => id, "timeline" => steps}} when is_list(steps) ->
+        if json?, do: JSON.encode!(%{call_id: id, timeline: steps}), else: Enum.map_join(steps, "\n", &step/1)
+
+      _ -> die("this hub does not support status --timeline; upgrade the running hub")
+    end
+  end
+
+  defp step(%{"kind" => "earlier_steps_not_recorded"}), do: "Earlier steps were not recorded."
+  defp step(s) do
+    what = case s["kind"] do
+      "note" -> "note #{s["note_id"]} added"
+      "note_shown" -> "note #{s["note_id"]} shown"
+      "offered" when is_map_key(s, "note_id") -> "offered note #{s["note_id"]}"
+      kind -> String.replace(kind, "_", " ") <> if(s["item"], do: " #{s["item"]}", else: "")
+    end
+    with_item = case s["with"] do
+      "note" -> "separately"
+      "request" -> "with request"
+      "inbox" -> "in inbox"
+      _ -> nil
+    end
+    [s["at"], what, s["via"] && "via #{s["via"]}",
+     s["offer"] && "##{s["offer"]}", if(s["ack"] == false, do: "(no ack required)"),
+     if(s["joined"], do: "joined"), s["note_ids"] && "notes #{Enum.join(s["note_ids"], ",")}", with_item,
+     s["delay_s"] && "in #{s["delay_s"]}s", s["reason"] && "(#{String.replace(s["reason"], "_", " ")})"]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" ")
   end
 
   @doc """
@@ -1196,7 +1231,7 @@ defmodule HubCli do
         "secret" => secret, "takeover" => a[:takeover] == true, "agent" => a[:agent],
         "source" => a[:source], "bound_only" => a[:bound_only], "push_kinds" => a[:push_kinds], "ack" => a[:ack],
         "folder" => place(a)[:folder], "project" => place(a)[:project], "shared" => a[:shared],
-        "block" => a[:block],
+        "block" => a[:block], "hook" => a[:hook],
         # which client build runs it, and for one that lives on (an MCP server, a listener)
         # what it is, for `hub.doctor`'s line on clients older than the install
         "role" => a[:role], "client" => client_build()}
