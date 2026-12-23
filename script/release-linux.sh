@@ -60,7 +60,7 @@ for pass in first second; do
   docker rm "$cid" >/dev/null
   rm "$tmp/cid"
 done
-cmp "$tmp/first/$name" "$tmp/second/$name"
+sh script/release-linux-compare.sh "$tmp/first/$name" "$tmp/second/$name"
 echo 'Both Linux builds are byte-identical.'
 set -- "$tmp/first/$name"
 if [ -n "$from" ]; then set -- --from "$from" "$@"; fi
