@@ -406,6 +406,11 @@ defmodule Hub.ExportTest do
       {:ok, _} = Hub.answer(id, "ex-y", "done\r\nžltý\n")
       post_id = post("ex-x", "--- a post ---", "#ops")
 
+      for kind <- ~w(offered acknowledged unconfirmed retry),
+          do: Hub.log(id, kind, %{kind: "hub", principal: "dispatch"}, nil)
+
+      Hub.Test.Helpers.eventually(fn -> Hub.Timeline.stats().pending == 0 end)
+
       calls = Hub.repo().all(from c in Call, order_by: c.id)
       events = Hub.repo().all(from e in Event, order_by: e.id)
       endpoints = Hub.repo().all(from e in Hub.Endpoint, order_by: e.id)
@@ -430,6 +435,7 @@ defmodule Hub.ExportTest do
       assert text =~ "\n`````text\n" <> body <> "\n`````\n"
       assert text =~ "\n```text\ndone\r\nžltý\n\n```\n"
       assert text =~ "· request · ex-x\n" and text =~ "· answered · ex-y\n"
+      for kind <- ~w(offered acknowledged unconfirmed retry), do: refute(text =~ "· #{kind} ·")
       # read as CommonMark reads fences: outside them, only the file's own headings and lines
       assert headings(text) == [
                "# call #{id}: ex-x to ex-y",

@@ -152,6 +152,7 @@ defmodule Hub.Export do
       Hub.repo().all(
         from e in Event,
           where: e.call_id in ^opts.ids and e.id > ^opts.after,
+          where: e.kind not in ^Hub.Timeline.diagnostic_kinds(),
           order_by: [asc: e.id],
           limit: ^(page_events() + 1)
       )

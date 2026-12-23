@@ -70,6 +70,7 @@ defmodule Hub.Test.Helpers do
 
     eventually(fn -> Registry.select(Hub.Presence, [{{:_, :_, :_}, [], [true]}]) == [] end)
     eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end, 250)
+    eventually(fn -> Hub.Timeline.stats().pending == 0 end, 250)
 
     # what sessions' waits were (`Hub.Presence.listened/2`): a name another test waited with
     # would read as one in a turn

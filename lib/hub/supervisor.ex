@@ -40,6 +40,7 @@ defmodule Hub.Supervisor do
         Hub.Presence,
         # how often other names have woken each listening session (in memory)
         Hub.WakeCap,
+        Hub.Timeline,
         {Task.Supervisor, name: Hub.TaskSup},
         # answers an `ask` to several holds until its result is shown (`Hub.held_answer?/1`)
         {Registry, keys: :unique, name: Hub.HeldAnswers},

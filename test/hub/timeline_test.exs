@@ -21,6 +21,47 @@ defmodule Hub.TimelineTest do
     System.cmd("elixir", [client(), "--socket", Hub.Socket.socket_path(), "--as", "alice" | args])
   end
 
+  test "a stalled history writer drops excess rows without blocking delivery" do
+    bob = attach("bob", push: true, ack: true)
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    c = ask()
+    busy = ask()
+    %{pending: 0, dropped: before} = Hub.Timeline.stats()
+    :sys.suspend(Hub.Timeline)
+
+    try do
+      # Reserve by row, not by message. Reject the next whole batch when it won't fit.
+      rows = List.duplicate({busy.id, "12345678"}, 255)
+      Hub.Timeline.finish(rows, :ack)
+      Hub.Timeline.finish(Enum.take(rows, 2), :ack)
+      Hub.Timeline.retry(busy.id, "request", 10, "not_taken")
+      assert Hub.Timeline.stats() == %{pending: 256, dropped: before + 2}
+
+      task = Task.async(fn -> Hub.dispatch(c.id) end)
+      assert %{"ref" => ref} = await_event(bob)
+      send_line(bob, %{"type" => "ack", "ref" => ref})
+      assert Task.await(task) == :delivered
+      assert Hub.Timeline.stats() == %{pending: 256, dropped: before + 4}
+    after
+      :sys.resume(Hub.Timeline)
+    end
+
+    eventually(fn -> Hub.Timeline.stats().pending == 0 end)
+    assert Enum.map(status(bob, c.id), & &1["kind"]) == ~w(queued delivered)
+    assert length(Hub.events(busy.id)) == 257
+  end
+
+  test "mix hub.call keeps the call ledger free of timeline diagnostics" do
+    attach("bob")
+    c = ask()
+
+    for kind <- ~w(offered acknowledged unconfirmed retry),
+        do: Hub.log(c.id, kind, %{kind: "hub", principal: "dispatch"}, nil)
+
+    assert [line] = Mix.Tasks.Hub.Call.event_lines(c.id)
+    assert line =~ "request  session/alice  private request"
+  end
+
   test "a refused push, retry and confirmed push distinguish bundled and later notes" do
     # Let the CLI claim the caller's name and keep its secret for the read-only commands.
     {_, 0} = cli(["inbox"])
@@ -49,6 +90,10 @@ defmodule Hub.TimelineTest do
 
     eventually(fn -> Repo.get!(Hub.Call, c.id).answer_delivered_at != nil end)
     eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+
+    eventually(fn ->
+      Enum.any?(Hub.events(c.id), &(&1.kind == "offered" and &1.meta["item"] == "answer"))
+    end)
 
     events = Hub.events(c.id)
     steps = status(bob, c.id)
@@ -103,7 +148,7 @@ defmodule Hub.TimelineTest do
     assert {_, false} = call_tool(bob, "inbox", %{"wait_seconds" => 10, "new_only" => true})
     assert {_, false} = call_tool(bob, "whoami", %{})
     {:ok, _} = Hub.answer(c.id, "bob", "private error", status: "failed", dispatch: :none)
-    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    eventually(fn -> Hub.Timeline.stats().pending == 0 end)
 
     assert [
              %{"kind" => "queued"},
@@ -131,8 +176,8 @@ defmodule Hub.TimelineTest do
 
     assert {_, false} = await_result(bob, "private")
     send_line(bob, %{"type" => "ack", "ref" => "private", "shown" => [shown.id]})
-    eventually(fn -> Repo.get!(Hub.Call, shown.id).status == "delivered" end)
-    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    assert {_, false} = call_tool(bob, "whoami", %{})
+    eventually(fn -> Hub.Timeline.stats().pending == 0 end)
     note_id = note.id
 
     assert [
@@ -156,7 +201,7 @@ defmodule Hub.TimelineTest do
     assert %{"ref" => _} = await_event(bob)
     :gen_tcp.close(bob)
     assert Task.await(task) == :retry
-    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    eventually(fn -> Hub.Timeline.stats().pending == 0 end)
 
     assert [
              %{kind: "queued"},

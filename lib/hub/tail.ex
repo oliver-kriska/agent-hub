@@ -79,6 +79,7 @@ defmodule Hub.Tail do
 
   defp query(%{name: name, call: call} = filter) do
     from(e in Event, as: :event, left_join: c in Call, on: c.id == e.call_id, as: :call)
+    |> where([e], e.kind not in ^Hub.Timeline.diagnostic_kinds())
     |> by_call(call)
     |> by_name(name)
     |> by_channel(filter[:channel])
@@ -128,9 +129,17 @@ defmodule Hub.Tail do
       "sender" => e.sender_principal,
       "sender_kind" => e.sender_kind,
       "text" => e.body,
-      "meta" => e.meta || %{}
+      "meta" => public_meta(e.kind, e.meta || %{})
     }
   end
+
+  defp public_meta(kind, meta) when kind in ~w(request line), do: Map.delete(meta, "timeline")
+
+  defp public_meta(kind, meta) when kind in ~w(delivered answer_delivered),
+    do: Map.delete(meta, "hook")
+
+  defp public_meta("note_shown", meta), do: Map.delete(meta, "with")
+  defp public_meta(_, meta), do: meta
 
   defp parties(%Event{sender_kind: "hub"}, %Call{} = c), do: {c.from_name, c.to_name}
   defp parties(%Event{sender_kind: "hub"} = e, nil), do: {"hub", meta_name(e.meta)}

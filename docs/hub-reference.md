@@ -1597,7 +1597,9 @@ Match an offer to its outcome by `#` id. A client that needs no acknowledgement 
 an acknowledgement confirms the handoff, not that the agent started a turn. Note ids show
 which notes went with the request and which followed separately. `--json` gives the same
 steps under `timeline`. Neither form includes message text or looks up another hub's history.
-Older calls say once when earlier steps were not recorded.
+Older calls say once when earlier steps were not recorded. Offers, acknowledgements and
+retries can appear late or be missing if the hub cannot write them fast enough. A missing
+acknowledgement alone does not mean the client refused the offer.
 
 An answer handed back to its asker (in `inbox`, a hook's delivery, a wait) repeats the
 request only as its first line, cut at 200 characters, with `request_bytes`, its whole
@@ -2136,8 +2138,8 @@ version".
 ## Reading along: `hub tail`
 
 `hub tail` shows what agents say to each other through the hub, in one pane, as it happens.
-It prints the last 50 events of the hub's ledger, one line each, then every new one until
-Ctrl-C:
+It leaves the details of each delivery attempt to `hub status N --timeline`. It prints the
+last 50 events, one line each, then every new one until Ctrl-C:
 
 ```text
 $ hub tail

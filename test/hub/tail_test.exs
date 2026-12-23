@@ -70,7 +70,7 @@ defmodule Hub.TailTest do
   # what the hub's own dispatches write after a call has settled
   defp settle do
     eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
-    Process.sleep(200)
+    eventually(fn -> Hub.Timeline.stats().pending == 0 end)
   end
 
   defp next_line(port, timeout \\ @tail_wait_ms) do
@@ -116,11 +116,21 @@ defmodule Hub.TailTest do
     ids = for i <- 1..4, do: ask!(alice, "bob-t", "question #{i}\nsecond line")
 
     settle()
+
+    for kind <- ~w(offered acknowledged unconfirmed retry),
+        do: Hub.log(List.last(ids), kind, %{kind: "hub", principal: "dispatch"}, nil)
+
     events = json_tail(["-n", "3"])
     assert length(events) == 3
     assert Enum.map(events, & &1["id"]) == Enum.sort(Enum.map(events, & &1["id"]))
-    last = Hub.repo().one(from e in Hub.Event, select: max(e.id))
+    last = Hub.repo().one(from e in Hub.Event, where: e.kind == "request", select: max(e.id))
     assert List.last(events)["id"] == last
+    assert Enum.map(events, & &1["call_id"]) == Enum.take(ids, -3)
+
+    assert Enum.all?(
+             events,
+             &(&1["kind"] == "request" and not Map.has_key?(&1["meta"], "timeline"))
+           )
 
     {out, 0} = tail(["--no-follow", "-n", "100", "--call", Integer.to_string(List.last(ids))])
     [request | _] = String.split(out, "\n", trim: true)

@@ -1,11 +1,32 @@
 defmodule Hub.Timeline do
   @moduledoc "The local delivery history of one call, without any of its text."
+  use GenServer
   import Ecto.Query
   require Logger
 
+  # Only this process writes diagnostics, so they can occupy one pool connection at most.
+  # Reserve rows before sending: a limit inside handle_cast wouldn't bound the mailbox.
+  @limit 256
+  def start_link(_), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
+
+  @impl true
+  def init(nil) do
+    :ets.new(__MODULE__, [:named_table, :public])
+    :ets.insert(__MODULE__, {:rows, 0, 0})
+    {:ok, nil}
+  end
+
+  @doc "Diagnostic rows pending (including the current write) and dropped since writer start."
+  def stats do
+    [{:rows, pending, dropped}] = :ets.lookup(__MODULE__, :rows)
+    %{pending: pending, dropped: dropped}
+  end
+
+  def diagnostic_kinds, do: ~w(offered acknowledged unconfirmed retry)
+
   # A socket write isn't necessarily a delivery. Never put a database wait between
   # the write and the client's ack (or between that ack and the dispatcher's reply).
-  # Stamp here, before handing the small, text-free rows to a task. The socket ref
+  # Stamp here, before handing the small, text-free rows to the writer. The socket ref
   # belongs to the client and may be reused, so give each offer its own local id.
   def offered(%{"kind" => item, "call_id" => id} = meta, via, ack) do
     with id when is_integer(id) <- number(id) do
@@ -64,7 +85,7 @@ defmodule Hub.Timeline do
     for {id, _, meta} <- rows, do: {id, meta.offer}
   end
 
-  def finish(offers, result, shown \\ nil) do
+  def finish(offers, result, shown \\ nil, at \\ DateTime.utc_now()) do
     record(
       for {id, offer} <- offers do
         case if(is_list(shown) and id not in shown, do: "not_shown", else: result) do
@@ -72,7 +93,8 @@ defmodule Hub.Timeline do
           :joined -> {id, "acknowledged", %{offer: offer, joined: true}}
           reason -> {id, "unconfirmed", %{offer: offer, reason: reason}}
         end
-      end
+      end,
+      at
     )
   end
 
@@ -80,12 +102,36 @@ defmodule Hub.Timeline do
   defp record([], _at), do: :ok
 
   defp record(rows, at) do
-    # A mix task dispatches without the hub tree, so has no socket deadline or supervisor.
-    if Process.whereis(Hub.TaskSup),
-      do: Task.Supervisor.start_child(Hub.TaskSup, fn -> insert(rows, at) end),
-      else: insert(rows, at)
-  catch
-    :exit, _ -> :ok
+    case :ets.whereis(__MODULE__) do
+      :undefined ->
+        # A standalone mix task has no hub tree or socket deadline.
+        if Application.get_env(:hub, :role) == :cli, do: insert(rows, at)
+
+      table ->
+        enqueue(table, rows, at)
+    end
+  end
+
+  defp enqueue(table, rows, at) do
+    n = length(rows)
+    # Use this table's owner, never a replacement writer with a fresh counter.
+    pid = :ets.info(table, :owner)
+
+    if :ets.update_counter(table, :rows, {2, n}) <= @limit do
+      GenServer.cast(pid, {rows, at})
+    else
+      :ets.update_counter(table, :rows, [{2, -n}, {3, n}])
+    end
+  rescue
+    # The writer exited between lookup and reservation. Delivery still goes ahead.
+    ArgumentError -> :ok
+  end
+
+  @impl true
+  def handle_cast({rows, at}, state) do
+    insert(rows, at)
+    :ets.update_counter(__MODULE__, :rows, {2, -length(rows)})
+    {:noreply, state}
   end
 
   defp insert(rows, at) do

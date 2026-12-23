@@ -1445,8 +1445,9 @@ defmodule Hub.Conn do
         along_acked(%{state | acks: acks}, ref, taken?, msg["shown"])
 
       {{:batch, batch, how}, acks} ->
-        Timeline.finish(batch.offers, :ack, msg["shown"])
+        at = DateTime.utc_now()
         taken(shown_only(batch, msg["shown"]), how)
+        Timeline.finish(batch.offers, :ack, msg["shown"], at)
         Enum.each(batch.answers, &Registry.unregister(Hub.HeldAnswers, &1.id))
         %{state | acks: acks}
 

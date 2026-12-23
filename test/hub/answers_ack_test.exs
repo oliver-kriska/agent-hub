@@ -56,6 +56,7 @@ defmodule Hub.AnswersAckTest do
     send_line(w, %{"type" => "ack", "ref" => "a1"})
     eventually(fn -> not unmarked?(b) and not unmarked?(c) end)
     assert acks("w") == 0
+    for id <- [b, c], do: assert_held_history(id, :ack)
   end
 
   test "a held retry never runs out of attempts: past 50 and the deadline it is held again",
@@ -153,6 +154,32 @@ defmodule Hub.AnswersAckTest do
     assert Enum.sort(events(push)) == Enum.sort([b, c])
     eventually(fn -> not unmarked?(b) and not unmarked?(c) end)
     assert acks("w") == 0
+    for id <- [b, c], do: assert_held_history(id, :timeout)
+  end
+
+  defp assert_held_history(id, outcome) do
+    eventually(fn -> Hub.Timeline.stats().pending == 0 end)
+    steps = Hub.Timeline.read(Repo.get!(Call, id))
+
+    assert [%{"offer" => ref, "ack" => true}] =
+             Enum.filter(
+               steps,
+               &(&1.kind == "offered" and &1["via"] == "listener" and &1["item"] == "answer")
+             )
+
+    case outcome do
+      :ack ->
+        assert [%{kind: "offered"}, %{kind: "acknowledged"}] =
+                 Enum.filter(steps, &(&1["offer"] == ref))
+
+        assert %{kind: "answer_delivered", via: "listener"} = List.last(steps)
+
+      :timeout ->
+        assert [%{kind: "offered"}, %{"reason" => "timeout", kind: "unconfirmed"}] =
+                 Enum.filter(steps, &(&1["offer"] == ref))
+
+        assert %{kind: "answer_delivered", via: "push"} = List.last(steps)
+    end
   end
 
   # The first result's timer must be handled while the second result with its ref is held:

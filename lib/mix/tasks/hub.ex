@@ -147,7 +147,12 @@ defmodule Mix.Tasks.Hub.Call do
     call = Hub.repo().get(Hub.Call, id) || Hub.CLI.fail!("no call #{id}")
     Hub.CLI.info(call_json(call))
 
-    for e <- Hub.events(call.id), do: Hub.CLI.info(event_line(e))
+    Enum.each(event_lines(call.id), &Hub.CLI.info/1)
+  end
+
+  @doc false
+  def event_lines(id) do
+    for e <- Hub.events(id), e.kind not in Hub.Timeline.diagnostic_kinds(), do: event_line(e)
   end
 
   # JSON escapes C0 controls but not C1 or bidi controls: the text fields go through printable.
