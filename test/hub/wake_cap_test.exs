@@ -431,7 +431,9 @@ defmodule Hub.WakeCapTest do
     ref = wait(w)
     held = send_call("b2", "held")
     offer(held)
-    assert held_ids({:name, "w"}) == MapSet.new([held.id])
+    # The offer can beat the wait's socket read. Then the wait holds the pending call
+    # when it reads the inbox, so let it do that before freeing the wake.
+    eventually(fn -> held_ids({:name, "w"}) == MapSet.new([held.id]) end)
 
     age()
     new = send_call("b3", "new")
