@@ -320,6 +320,8 @@ defmodule Hub.Tools do
     end
   end
 
+  # No description: a folder name goes from session to session, and what one sent (an Amp
+  # desktop thread's title) is shown while it is connected (`attach_view/1`), never stored.
   defp insert_auto(name, msg, agent) do
     secret = new_secret()
 
@@ -333,7 +335,6 @@ defmodule Hub.Tools do
       name: name,
       kind: "session",
       harness: msg["harness"],
-      description: msg["description"],
       cwd: folder(msg),
       project: project(msg),
       last_seen_at: DateTime.utc_now()
@@ -381,13 +382,14 @@ defmodule Hub.Tools do
         secret_hash: hash(secret),
         agent_key: agent.key,
         agent_session: agent.session,
+        # one an older hub kept, of the session before
+        description: nil,
         last_seen_at: DateTime.utc_now(),
         updated_at: DateTime.utc_now()
       ] ++
-        Enum.reject(
-          [harness: harness(ep, msg), description: msg["description"]] ++ place(ep, msg),
-          fn {_, v} -> v in [nil, ""] end
-        )
+        Enum.reject([harness: harness(ep, msg)] ++ place(ep, msg), fn {_, v} ->
+          v in [nil, ""]
+        end)
 
     Hub.repo().transaction(fn ->
       case Hub.repo().update_all(same, set: set) do
@@ -622,10 +624,19 @@ defmodule Hub.Tools do
       %{"harness" => harness(ep, msg), "description" => msg["description"]}
       |> Map.merge(Map.new(place(ep, msg), fn {k, v} -> {to_string(k), v} end))
       |> Map.reject(fn {_, v} -> v in [nil, ""] end)
+      |> Map.merge(folder_description(ep, msg))
       |> Map.put("last_seen_at", DateTime.utc_now())
 
     Endpoint.changeset(ep, attrs)
   end
+
+  # A folder name stores no description (`insert_auto/3`), and one an older hub kept goes. A
+  # takeover makes it a given name (`given/4`), which keeps what this attach sends. Sessions
+  # only: a thread a person registered over a folder name keeps the text given then.
+  defp folder_description(%Endpoint{kind: "session", name_source: "folder"}, msg),
+    do: %{"description" => if(msg["takeover"] == true, do: msg["description"])}
+
+  defp folder_description(_ep, _msg), do: %{}
 
   # The harness to store for a name already there (nil keeps it). A `cli` attach is a tool
   # the agent behind the name uses (a `hub` command in its shell, a Claude Code session's own

@@ -175,6 +175,88 @@ defmodule Hub.AgentsSessionsTest do
       assert %{description: "Draft release notes"} = listed("pt")
     end
 
+    # as the Amp desktop app's listener attaches: no name, its agent, the thread's title
+    defp desktop(thread, pid, opts) do
+      agent = %{
+        "pid" => pid,
+        "started" => @start,
+        "base" => "pf-amp",
+        "session" => "amp:" <> thread
+      }
+
+      session(nil, "amp:" <> thread, pid, [agent: agent] ++ opts)
+    end
+
+    defp pf_row, do: Hub.repo().get_by!(Hub.Endpoint, name: "pf-amp")
+
+    defp pf_ended(sock) do
+      :gen_tcp.close(sock)
+      await_attach(fn -> listed("pf-amp").online == false end)
+    end
+
+    # what a hub of 0.1.9 or before kept
+    defp pf_kept do
+      Hub.repo().update_all(from(e in Hub.Endpoint, where: e.name == "pf-amp"),
+        set: [description: "kept by an older hub"]
+      )
+    end
+
+    test "a folder name keeps no title after its session ended" do
+      sock = desktop("T-aaaa-1111", 4_100_050, description: "Fix the login redirect loop")
+      # connected: its own, from memory
+      assert %{sessions: [%{description: "Fix the login redirect loop"}]} = listed("pf-amp")
+
+      pf_ended(sock)
+      assert %{description: nil} = listed("pf-amp")
+      assert %{name_source: "folder", description: nil} = pf_row()
+
+      # the same agent again: one an older hub kept goes
+      pf_kept()
+      desktop("T-aaaa-1111", 4_100_050, description: "Fix the logout too")
+      assert %{sessions: [%{description: "Fix the logout too"}]} = listed("pf-amp")
+      assert pf_row().description == nil
+    end
+
+    test "a folder name another session took has no title of the one before" do
+      pf_ended(desktop("T-aaaa-1111", 4_100_051, description: "Fix the login redirect loop"))
+
+      # the next session sends none
+      next = desktop("T-bbbb-2222", 4_100_052, [])
+      assert %{agent_session: "amp:T-bbbb-2222", description: nil} = pf_row()
+      pf_ended(next)
+      assert %{description: nil} = listed("pf-amp")
+
+      # and one that sends its own: neither is stored
+      pf_kept()
+      desktop("T-cccc-3333", 4_100_053, description: "Draft release notes")
+      assert %{sessions: [%{description: "Draft release notes"}]} = listed("pf-amp")
+      assert %{agent_session: "amp:T-cccc-3333", description: nil} = pf_row()
+    end
+
+    test "a folder name taken over by name, or registered as a thread, keeps the text given" do
+      pf_ended(desktop("T-aaaa-1111", 4_100_054, description: "Fix the login redirect loop"))
+
+      # a given name now
+      attach("pf-amp", takeover: true, description: "reviews migrations")
+      assert %{name_source: "as", description: "reviews migrations"} = pf_row()
+
+      # a thread a person registered over a folder name
+      Hub.repo().update!(Ecto.Changeset.change(pf_row(), name_source: "folder"))
+
+      {:ok, _} =
+        Hub.register(%{
+          name: "pf-amp",
+          kind: "amp_thread",
+          address: "T-01a1a1a1-0000-7000-8000-a1a1a1a1a1f5",
+          cwd: System.tmp_dir!(),
+          description: "Text a person registered"
+        })
+
+      attach("pf-amp")
+      assert %{kind: "amp_thread", name_source: "folder"} = pf_row()
+      assert pf_row().description == "Text a person registered"
+    end
+
     test "a name with connections but no session number: no `sessions`, the count alone" do
       attach("pc", harness: "cli")
       assert %{online: true, unnumbered: 1} = row = listed("pc")

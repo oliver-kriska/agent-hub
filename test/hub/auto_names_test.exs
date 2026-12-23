@@ -241,10 +241,16 @@ defmodule Hub.AutoNamesTest do
   end
 
   test "an attach the hub cannot store is refused with the reason, not retried as a race" do
-    {_sock, r} =
-      attach_as(live_agent("bad-claude"), %{"description" => String.duplicate("x", 501)})
+    {_sock, r} = attach_as(live_agent("bad-claude"), %{"harness" => String.duplicate("x", 41)})
+    assert %{"type" => "rejected", "reason" => "attach refused: harness" <> _} = r
+  end
 
-    assert %{"type" => "rejected", "reason" => "attach refused: description" <> _} = r
+  test "a description too long to store is no reason to refuse a folder name: none is stored" do
+    {_sock, w} =
+      attach_as(live_agent("long-claude"), %{"description" => String.duplicate("x", 501)})
+
+    assert %{"type" => "welcome", "name" => "long-claude"} = w
+    assert endpoint("long-claude").description == nil
   end
 
   test "a pane's name taken over with --as: the agent it was bound to does not get it back" do

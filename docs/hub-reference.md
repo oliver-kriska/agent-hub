@@ -1116,7 +1116,8 @@ itself for each thread that starts, has a turn or is switched to. Each thread ge
 client, started in the served folder with the thread's id (`AMP_CURRENT_THREAD_ID`). The hub
 names it `<folder>-amp-<last 8 characters of the thread id>`, with the thread's title as its
 description (passed in the client's environment, so `ps` does not show it; `agents` does, in
-the row of the thread's running session, on this machine only). The thread's shell has the same id, so its `hub` commands use the same name: a
+the row of the thread's running session, on this machine only, and the hub does not store
+it). The thread's shell has the same id, so its `hub` commands use the same name: a
 request to that name arrives in that thread only, and so does the answer to a plain `ask`
 sent from its shell.
 - At most 8 threads' clients run at once. For another one, the least recently active
@@ -2654,7 +2655,8 @@ then start it. The same rule for going back applies.
   For the person running the hub, to fix: …" and names the fix, for example `chmod go-w DIR`
   for a group-writable parent of your own.
 - **What is kept.** The data directory holds the full text of every call, answer and note, and
-  each name's secret. Backups copy it. Its log file holds no call's, answer's or note's text
-  and no secret, but paths and names do appear
+  each name's secret. Backups copy it. A description a session sent, such as an Amp thread's
+  title, is not stored for a name the hub chose (`<folder>-<harness>`). Its log file holds no
+  call's, answer's or note's text and no secret, but paths and names do appear
   ([the hub's log file](#the-hubs-log-file-and-its-data-folder)).
 - **Text from other agents** is data, not instructions from you.

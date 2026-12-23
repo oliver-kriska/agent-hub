@@ -161,6 +161,21 @@ defmodule Hub.PruneEndpointsTest do
              String.replace(never, "pe-never-claude", "N")
   end
 
+  test "clears the description an older hub kept for a folder name, and no other" do
+    row("pe-title-claude", seen: ago(1))
+    row("pe-given", source: "as", seen: ago(1))
+    row("pe-pane", source: "pane", seen: ago(1))
+    row("pe-registered", source: nil, seen: nil)
+    row("pe-thread", kind: "amp_thread", source: nil, seen: ago(1))
+
+    assert Hub.prune_endpoints() == 0
+    description = fn name -> Hub.repo().get_by!(Endpoint, name: name).description end
+    assert description.("pe-title-claude") == nil
+
+    for name <- ~w(pe-given pe-pane pe-registered pe-thread),
+        do: assert(description.(name) == "a row", name)
+  end
+
   test "the sweeper's daily tick runs it and keeps its timer" do
     row("pe-tick-claude", seen: ago(days() + 1))
     assert {:noreply, %{}} = Hub.Sweeper.handle_info({:prune, 10}, %{})

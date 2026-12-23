@@ -282,10 +282,11 @@ defmodule Hub do
 
   defp sessions_field(_endpoint, _opts), do: %{}
 
-  # A name's own `description` is what its last attach sent, kept after that session ended:
-  # with `sessions` listed, each running session carries its own, so the name's is left out
-  # (it may be a gone session's title shown as if current); with only connections without a
-  # number, `sessions_field` puts in what one of those sent instead (or nil)
+  # A name's own `description` is what its last attach sent, kept after that session ended, or
+  # what a person registered (a folder name stores none, `Hub.Tools`): with `sessions` listed,
+  # each running session carries its own, so the name's is left out (it may be a gone
+  # session's title shown as if current); with only connections without a number,
+  # `sessions_field` puts in what one of those sent instead (or nil)
   defp name_description(%{sessions: _} = row), do: Map.delete(row, :description)
   defp name_description(row), do: row
 
@@ -626,8 +627,12 @@ defmodule Hub do
   Run 10 minutes after the hub's start and once a day (`Hub.Sweeper`, in a task: one `ps` per
   old row). Logs the count, and records it for
   `hub stats` (`endpoints_pruned`). Returns the count.
+
+  Also clears the description a hub of 0.1.9 or before kept for a folder name (a session's own
+  text, such as an Amp thread's title); a newer one stores none.
   """
   def prune_endpoints(now \\ DateTime.utc_now()) do
+    clear_folder_descriptions()
     before = DateTime.add(now, -@prune_after_days * 86_400, :second)
     online = MapSet.new(Hub.Presence.online_names())
 
@@ -666,6 +671,16 @@ defmodule Hub do
     end
 
     n
+  end
+
+  # not a migration: an older hub does not start on a database with one it does not know
+  defp clear_folder_descriptions do
+    repo().update_all(
+      from(e in Endpoint,
+        where: e.kind == "session" and e.name_source == "folder" and not is_nil(e.description)
+      ),
+      set: [description: nil]
+    )
   end
 
   defp prunable(before) do
