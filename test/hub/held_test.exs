@@ -647,7 +647,7 @@ defmodule Hub.HeldTest do
       bob = attach_as("ro-bob")
       id = delivered(me, bob)
       {_, false} = hold(bob, id)
-      settled()
+      await_dispatches()
       endpoints = Hub.repo().aggregate(Hub.Endpoint, :count)
       n = Hub.repo().aggregate(Event, :count)
 

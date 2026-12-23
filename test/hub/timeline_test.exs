@@ -21,6 +21,55 @@ defmodule Hub.TimelineTest do
     System.cmd("elixir", [client(), "--socket", Hub.Socket.socket_path(), "--as", "alice" | args])
   end
 
+  test "repeated failed writes drop whole batches and warn once without restarting the hub" do
+    bob = attach("bob", push: true, ack: true)
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    c = ask()
+    writer = Process.whereis(Hub.Timeline)
+    hub = Process.whereis(Hub.Supervisor)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        # Ecto rejects the second call id before SQLite sees either row.
+        for _ <- 1..10 do
+          Hub.Timeline.finish([{c.id, "12345678"}, {"private", "87654321"}], :ack)
+        end
+
+        eventually(fn -> Hub.Timeline.stats().pending == 0 end)
+      end)
+
+    assert Hub.Timeline.stats().dropped == 20
+    assert length(Regex.scan(~r/could not record delivery history/, log)) == 1
+    assert log =~ "Ecto.ChangeError"
+    refute log =~ "private"
+    assert Process.whereis(Hub.Timeline) == writer
+    assert Process.whereis(Hub.Supervisor) == hub
+
+    task = Task.async(fn -> Hub.dispatch(c.id) end)
+    assert %{"ref" => ref} = await_event(bob)
+    send_line(bob, %{"type" => "ack", "ref" => ref})
+    assert Task.await(task) == :delivered
+    eventually(fn -> Hub.Timeline.stats().pending == 0 end)
+    assert Enum.map(status(bob, c.id), & &1["kind"]) == ~w(queued offered acknowledged delivered)
+  end
+
+  test "losing the writer spends no supervisor restarts and delivery still works" do
+    hub = Process.whereis(Hub.Supervisor)
+    writer = Process.whereis(Hub.Timeline)
+    on_exit(fn -> Supervisor.start_child(hub, Hub.Timeline) end)
+    Process.exit(writer, :kill)
+    eventually(fn -> not List.keymember?(Supervisor.which_children(hub), Hub.Timeline, 0) end)
+
+    bob = attach("bob", push: true)
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    c = ask()
+    assert Hub.dispatch(c.id) == :delivered
+    assert %{"type" => "event"} = await_event(bob)
+    assert Enum.map(status(bob, c.id), & &1["kind"]) == ~w(queued delivered)
+    assert Process.whereis(Hub.Supervisor) == hub
+    refute Process.whereis(Hub.Timeline)
+  end
+
   test "a stalled history writer drops excess rows without blocking delivery" do
     bob = attach("bob", push: true, ack: true)
     eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)

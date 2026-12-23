@@ -1,6 +1,7 @@
 defmodule Hub.Timeline do
   @moduledoc "The local delivery history of one call, without any of its text."
-  use GenServer
+  # Losing diagnostics until the next start is preferable to spending the hub's restarts.
+  use GenServer, restart: :temporary
   import Ecto.Query
   require Logger
 
@@ -129,8 +130,9 @@ defmodule Hub.Timeline do
 
   @impl true
   def handle_cast({rows, at}, state) do
-    insert(rows, at)
-    :ets.update_counter(__MODULE__, :rows, {2, -length(rows)})
+    n = length(rows)
+    dropped = if insert(rows, at) == :error, do: n, else: 0
+    :ets.update_counter(__MODULE__, :rows, [{2, -n}, {3, dropped}])
     {:noreply, state}
   end
 
@@ -149,9 +151,25 @@ defmodule Hub.Timeline do
       end
 
     Hub.repo().insert_all(Hub.Event, entries)
+    :ok
   rescue
-    e in [DBConnection.ConnectionError, Exqlite.Error] ->
-      Logger.warning("hub: could not record delivery history: #{inspect(e.__struct__)}")
+    # No failure in this optional write should stop delivery, even in a standalone mix task.
+    e -> write_failed(e.__struct__)
+  catch
+    kind, _ -> write_failed(kind)
+  end
+
+  # Once a minute per writer (or standalone task). An error message can contain row values.
+  defp write_failed(kind) do
+    now = System.monotonic_time(:second)
+    last = Process.get({__MODULE__, :warned_at})
+
+    if is_nil(last) or now - last >= 60 do
+      Process.put({__MODULE__, :warned_at}, now)
+      Logger.warning("hub: could not record delivery history: #{inspect(kind)}")
+    end
+
+    :error
   end
 
   # Only the dispatcher knows which retries were scheduled. Never copy last_error:

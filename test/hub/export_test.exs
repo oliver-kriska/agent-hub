@@ -409,7 +409,7 @@ defmodule Hub.ExportTest do
       for kind <- ~w(offered acknowledged unconfirmed retry),
           do: Hub.log(id, kind, %{kind: "hub", principal: "dispatch"}, nil)
 
-      Hub.Test.Helpers.eventually(fn -> Hub.Timeline.stats().pending == 0 end)
+      Hub.Test.Helpers.await_dispatches()
 
       calls = Hub.repo().all(from c in Call, order_by: c.id)
       events = Hub.repo().all(from e in Event, order_by: e.id)

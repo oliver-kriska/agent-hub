@@ -15,9 +15,13 @@ defmodule Hub.DataCase do
     pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Hub.Repo, shared: not tags[:async])
     on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(pid) end)
 
-    # Runs before stop_owner (on_exit runs in reverse): hub connections and the tasks they
-    # started finish while the sandbox is still there. Async tests never use the hub.
-    unless tags[:async], do: on_exit(&Hub.Test.Helpers.stop_connections/0)
+    # on_exit runs in reverse: drain connections, dispatches and history, then stop the
+    # writer before returning its shared connection. Async tests never use the hub.
+    unless tags[:async] do
+      {:ok, _} = Supervisor.start_child(Hub.Supervisor, Hub.Timeline)
+      on_exit(fn -> Supervisor.terminate_child(Hub.Supervisor, Hub.Timeline) end)
+      on_exit(&Hub.Test.Helpers.stop_connections/0)
+    end
 
     tmp_dir =
       Path.join(

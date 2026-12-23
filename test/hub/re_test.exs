@@ -155,6 +155,7 @@ defmodule Hub.ReTest do
       assert %Call{to_name: "w", re_call_id: re} = Hub.repo().get_by!(Call, body: "and")
       assert re == n.id
 
+      await_dispatches()
       written = {calls(), Hub.repo().aggregate(Event, :count)}
       {reply, true} = call_tool(me, "ask", %{"to" => [], "request" => "x"})
       assert reply =~ "an endpoint name is required"

@@ -63,4 +63,7 @@ end
 # refute_receive keeps its own 100 ms: a longer one would slow every test that passes.
 # The ledger bench builds 50,000 calls: run it alone, `mix test --only ledger_bench`.
 ExUnit.start(exclude: [:ledger_bench], assert_receive_timeout: 1_000)
+# A separate writer cannot inherit a migration test's process-local dynamic repo.
+# Hub.DataCase runs it only while a shared sandbox connection is available.
+:ok = Supervisor.terminate_child(Hub.Supervisor, Hub.Timeline)
 Ecto.Adapters.SQL.Sandbox.mode(Hub.Repo, :manual)

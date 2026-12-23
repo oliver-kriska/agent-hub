@@ -2160,7 +2160,7 @@ defmodule Hub.CliTest do
     # neither `to` nor `re`: refused, nothing written. The text is the hub's own
     # (`Hub.resolve/1`), so the client sent the ask on. The deliveries of the two asks
     # above log their events from tasks: those are done before the counts.
-    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    await_dispatches()
     before = {Hub.repo().aggregate(Hub.Call, :count), Hub.repo().aggregate(Hub.Event, :count)}
     r = rpc.(5, "tools/call", %{"name" => "ask", "arguments" => %{"request" => "to whom?"}})
     assert r["result"]["isError"] == true

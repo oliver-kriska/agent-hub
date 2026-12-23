@@ -67,12 +67,6 @@ defmodule Hub.TailTest do
         do: pid
   end
 
-  # what the hub's own dispatches write after a call has settled
-  defp settle do
-    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
-    eventually(fn -> Hub.Timeline.stats().pending == 0 end)
-  end
-
   defp next_line(port, timeout \\ @tail_wait_ms) do
     receive do
       {^port, {:data, {:eol, line}}} -> line
@@ -115,7 +109,7 @@ defmodule Hub.TailTest do
     _bob = attach("bob-t")
     ids = for i <- 1..4, do: ask!(alice, "bob-t", "question #{i}\nsecond line")
 
-    settle()
+    await_dispatches()
 
     for kind <- ~w(offered acknowledged unconfirmed retry),
         do: Hub.log(List.last(ids), kind, %{kind: "hub", principal: "dispatch"}, nil)
@@ -229,7 +223,7 @@ defmodule Hub.TailTest do
     _bob = attach("bob-n")
     id = ask!(alice, "bob-n", "anyone?")
     # whatever the dispatch of the ask writes is written before the count
-    settle()
+    await_dispatches()
     before = events_count()
 
     names = fn ->

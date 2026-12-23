@@ -69,14 +69,19 @@ defmodule Hub.Test.Helpers do
     end
 
     eventually(fn -> Registry.select(Hub.Presence, [{{:_, :_, :_}, [], [true]}]) == [] end)
-    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end, 250)
-    eventually(fn -> Hub.Timeline.stats().pending == 0 end, 250)
+    await_dispatches()
 
     # what sessions' waits were (`Hub.Presence.listened/2`): a name another test waited with
     # would read as one in a turn
     # the waits, not the hub's start (`Hub.Presence.listened_since/0`)
     if :ets.whereis(Hub.Listened) != :undefined,
       do: :ets.match_delete(Hub.Listened, {{:_, :_}, :_, :_, :_, :_})
+  end
+
+  @doc "Wait for dispatches and then the history writes they queued before counting ledger rows."
+  def await_dispatches do
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end, 250)
+    eventually(fn -> Hub.Timeline.stats().pending == 0 end, 250)
   end
 
   @doc """

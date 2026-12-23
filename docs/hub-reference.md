@@ -1598,8 +1598,9 @@ an acknowledgement confirms the handoff, not that the agent started a turn. Note
 which notes went with the request and which followed separately. `--json` gives the same
 steps under `timeline`. Neither form includes message text or looks up another hub's history.
 Older calls say once when earlier steps were not recorded. Offers, acknowledgements and
-retries can appear late or be missing if the hub cannot write them fast enough. A missing
-acknowledgement alone does not mean the client refused the offer.
+retries can appear late or be missing if the hub falls behind or a write fails. If the
+history writer stops, delivery continues without those steps until the hub restarts.
+A missing acknowledgement alone does not mean the client refused the offer.
 
 An answer handed back to its asker (in `inbox`, a hook's delivery, a wait) repeats the
 request only as its first line, cut at 200 characters, with `request_bytes`, its whole
