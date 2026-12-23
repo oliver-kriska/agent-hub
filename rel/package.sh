@@ -61,7 +61,14 @@ rel=_build/prod/rel/hubd
 # Everything compiled here, deterministic: a module compiled before without it would differ
 # (and a release of an earlier version would leave its releases/<vsn> directory).
 rm -rf _build/prod
-ERL_COMPILER_OPTIONS=deterministic HUB_RELEASE_VERSION="$version" MIX_ENV=prod mix release
+mkdir -p _build/prod
+# Mac and Linux use the same private dependency tree. Its path can end up in compiled code.
+(
+  export MIX_DEPS_PATH="$PWD/_build/prod/package-deps"
+  trap 'rm -rf "$MIX_DEPS_PATH"' EXIT
+  elixir rel/package_deps.exs "$MIX_DEPS_PATH"
+  ERL_COMPILER_OPTIONS=deterministic HUB_RELEASE_VERSION="$version" MIX_ENV=prod mix release
+)
 
 # releases/start_erl.data is "<erts version> <release version>"
 built=$(cut -d' ' -f2 "$rel/releases/start_erl.data")
