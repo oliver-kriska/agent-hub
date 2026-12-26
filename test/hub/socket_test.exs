@@ -249,21 +249,44 @@ defmodule Hub.SocketTest do
     assert Bitwise.band(mode, 0o777) == 0o600
   end
 
-  test "a connection that never says hello or attach is closed" do
+  test "silent connections all close but only one log line goes out per minute" do
     put_hub_env(hello_timeout_ms: 100)
-    Logger.put_module_level(Hub.Conn, :info)
-    on_exit(fn -> Logger.delete_module_level(Hub.Conn) end)
+
+    # A reconnect test may already have let an attach time out in this VM.
+    :sys.replace_state(Hub.Socket, fn state ->
+      if state.silent_timer, do: Process.cancel_timer(state.silent_timer)
+      %{state | silent_timer: nil, silent_count: 0}
+    end)
+
+    Logger.put_module_level(Hub.Socket, :info)
+    on_exit(fn -> Logger.delete_module_level(Hub.Socket) end)
 
     log =
       ExUnit.CaptureLog.capture_log([format: "$level $message"], fn ->
-        assert {:error, :closed} = :gen_tcp.recv(raw(), 0, child_wait_ms())
+        for sock <- [raw(), raw(), raw()] do
+          assert {:error, :closed} = :gen_tcp.recv(sock, 0, child_wait_ms())
+        end
+
+        :sys.get_state(Hub.Socket)
       end)
 
     assert log =~ "info hub: closed a connection that sent no attach within 100 ms"
+    assert length(Regex.scan(~r/sent no attach/, log)) == 1
 
     if :os.type() in [{:unix, :darwin}, {:unix, :linux}] and System.pid() != "1",
       do: assert(log =~ " (client PID #{System.pid()})"),
       else: refute(log =~ " (client PID")
+
+    # Fire the minute timer without sleeping, then let the next quiet minute elapse.
+    minute = fn ->
+      %{silent_timer: ref} = :sys.get_state(Hub.Socket)
+      assert Process.cancel_timer(ref) in 1..60_000
+      send(Hub.Socket, {:timeout, ref, :silent})
+      :sys.get_state(Hub.Socket)
+    end
+
+    assert ExUnit.CaptureLog.capture_log(minute) =~ "2 more connections"
+    assert ExUnit.CaptureLog.capture_log(minute) == ""
   end
 
   test "before attach: garbage is ignored, any other message is refused" do
