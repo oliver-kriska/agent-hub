@@ -1,0 +1,4 @@
+# Flags of the VMs that connect to a running hub (bin/hubd's rpc and remote, and its stop,
+# restart and pid with Erlang distribution): vm.args.eex says why.
++fnui
+-kernel standard_io_encoding unicode

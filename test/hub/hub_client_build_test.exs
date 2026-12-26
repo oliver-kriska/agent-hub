@@ -361,7 +361,7 @@ defmodule Hub.HubClientBuildTest do
     # backslash in it, which the dry run's `echo` in macOS sh would turn into something else
     code = "\n" <> launcher_code() <> "\n"
     refute code =~ "\\"
-    flags = ~w(+Bd +P 65536 +Q 16384 +S 2:2)
+    flags = ~w(+Bd +fnui +P 65536 +Q 16384 +S 2:2)
 
     assert args ==
              ["-noshell"] ++

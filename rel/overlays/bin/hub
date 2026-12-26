@@ -60,7 +60,10 @@ export ERL_CRASH_DUMP_SECONDS
 # (`wait-hook`) and MCP server live as long as the session: about 90 MB each became about
 # 50 MB. A client runs a few dozen processes and a few ports. ELIXIR_ERL_OPTIONS from the
 # environment comes last and wins.
-ELIXIR_ERL_OPTIONS="+Bd +P 65536 +Q 16384 +S 2:2${ELIXIR_ERL_OPTIONS:+ $ELIXIR_ERL_OPTIONS}"
+# +fnui: arguments, environment and file names are UTF-8 whatever the locale, as
+# releases/VERSION/vm.args has it (rel/vm.args.eex says why). Here too for a start that reads
+# another file (RELEASE_VM_ARGS, through bin/hubd eval).
+ELIXIR_ERL_OPTIONS="+Bd +fnui +P 65536 +Q 16384 +S 2:2${ELIXIR_ERL_OPTIONS:+ $ELIXIR_ERL_OPTIONS}"
 export ELIXIR_ERL_OPTIONS
 self="$0"
 hops=0

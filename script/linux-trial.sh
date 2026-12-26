@@ -235,6 +235,17 @@ if [ "$target" = runtime ]; then
   start "$new"
   ask 'guide install with umask 002'
   answer 'guide install with umask 002'
+  # Without a locale OTP on Linux takes an argument for Latin-1, unless the launcher has the
+  # flag (+fnui, rel/vm.args.eex): the inbox then holds other characters than were sent. And
+  # hubctl prints \x{2026} for the "…" without the other flag there (standard_io_encoding).
+  locale=$LANG
+  unset LANG
+  ask 'no locale: č … 漢字'
+  shown=$("${hubd%hubd}hubctl" hub.thread "$call")
+  echo "$shown" | grep -qF 'question no locale: č … 漢字' || fail "hubctl hub.thread: $shown"
+  LANG=$locale
+  export LANG
+  answer 'no locale: č … 漢字'
   stop
   umask 022
 

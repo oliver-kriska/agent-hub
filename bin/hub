@@ -2,7 +2,8 @@
 # Agent hub CLI / MCP server. See priv/hub/hub.exs for usage.
 # No crash dump, ever: it would hold the name's secret and land in the session's directory.
 # Ctrl-C ends it at once (`tail`, a waiting `ask` or `next`): no BEAM BREAK menu.
-# Tables and schedulers sized for a client, as the release's bin/hub says.
+# Tables and schedulers sized for a client, and UTF-8 arguments, environment and file names
+# whatever the locale (+fnui), as the release's bin/hub says.
 # `wait-hook --rearm` (a Claude Code hook after every tool call) starts the client only when the
 # session's listener left its mark, as the release's bin/hub says; the socket's folder as the
 # client finds it (HUB_SOCKET, HUB_HOME, else this checkout's var/).
@@ -21,4 +22,4 @@ unset HUB_MALLOC_SET
 if [ -z "${MallocSpaceEfficient+x}" ] && [ "${HUB_MALLOC:-}" != default ] && [ "$(PATH=/usr/bin:/bin uname -s)" = Darwin ]; then
   export MallocSpaceEfficient=1 HUB_MALLOC_SET=1
 fi
-ERL_CRASH_DUMP_SECONDS=0 ELIXIR_ERL_OPTIONS="+Bd +P 65536 +Q 16384 +S 2:2${ELIXIR_ERL_OPTIONS:+ $ELIXIR_ERL_OPTIONS}" exec elixir "$client" "$@"
+ERL_CRASH_DUMP_SECONDS=0 ELIXIR_ERL_OPTIONS="+Bd +fnui +P 65536 +Q 16384 +S 2:2${ELIXIR_ERL_OPTIONS:+ $ELIXIR_ERL_OPTIONS}" exec elixir "$client" "$@"

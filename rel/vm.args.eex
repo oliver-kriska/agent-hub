@@ -1,0 +1,20 @@
+# Flags of every VM this release starts (mix release copies this file to
+# releases/VERSION/vm.args; bin/hubd's start, daemon and eval, bin/hubctl and bin/hub read it).
+#
+# File names, arguments and the environment are UTF-8 whatever the locale. Without a UTF-8
+# locale (a service manager, cron, a bare Linux) OTP on Linux takes them for Latin-1, and a "č"
+# in a request given as an argument, in a variable or in a folder's name is stored as two other
+# characters. This is what OTP does by itself on macOS, and on Linux in a UTF-8 locale.
+#
+# i: a name in a listed folder that is not UTF-8 is left out without a word. OTP's own choice
+# (w) logs a line for each, and a command's log goes to stdout, into its JSON (doctor --json,
+# the MCP server); e fails the whole listing.
+#
+# Here it comes after ELIXIR_ERL_OPTIONS and wins over it; ERL_FLAGS comes later still.
++fnui
+
+# stdin, stdout and stderr too, on every system: without the locale OTP prints \x{2026} for a
+# "…" and a control character for a "č" (its last byte), in the hub's lines on its terminal or
+# in a service's log, in hubctl's and in hubd status's. bin/hub's client also sets it itself
+# (HubCli.run_or_gone/1): a checkout's has no such file.
+-kernel standard_io_encoding unicode
