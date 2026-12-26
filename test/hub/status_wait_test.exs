@@ -274,6 +274,102 @@ defmodule Hub.StatusWaitTest do
     for {sock, ref} <- waits do
       assert %{"answer" => "shipped", "timed_out" => false} = finish_wait(sock, ref)
     end
+
+    # A closed reply frees this call's reminders for both sessions.
+    assert :ets.info(Hub.StatusReads, :size) == 0
+  end
+
+  test "at the reminder limit a wait ignores old mail and holds but hears live changes", ctx do
+    now = DateTime.utc_now()
+    for n <- 1..49_999, do: :ets.insert(Hub.StatusReads, {-n, true, now})
+    on_exit(fn -> :ets.delete(Hub.Listened, :status_reads_full) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        # The last slot goes to the plain read. It still works when new rows cannot fit.
+        refute status(ctx.alice, %{"call_id" => ctx.id})["hint"]
+        assert :ets.info(Hub.StatusReads, :size) == 50_000
+        assert status(ctx.alice, %{"call_id" => ctx.id})["hint"]
+        {_, false} = call_tool(ctx.bob, "say", %{"to" => "status-watcher", "text" => "old"})
+        await_dispatches()
+        one_wake()
+        args = %{ctx.args | "wait_seconds" => 1}
+        assert %{"timed_out" => true} = status(ctx.alice, args)
+        assert Hub.WakeCap.full([{:name, "status-watcher"}]) == %{}
+
+        {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => ctx.id, "text" => "Ship?"})
+        await_dispatches()
+        assert %{"timed_out" => true, "held" => _} = status(ctx.alice, args)
+        ref = start_wait(ctx.alice, ctx.args)
+        {_, false} = call_tool(ctx.bob, "say", %{"to" => "status-watcher", "text" => "new"})
+        assert %{"other_mail" => true, "timed_out" => false} = finish_wait(ctx.alice, ref)
+        assert :ets.info(Hub.StatusReads, :size) == 50_000
+        assert_only_answer_ends(ctx, ctx.alice, start_wait(ctx.alice, ctx.args))
+      end)
+
+    assert length(Regex.scan(~r/status reminder limit/, log)) == 1
+    assert :ets.info(Hub.StatusReads, :size) == 49_999
+  end
+
+  test "a hold ending after the last deadline check is a change, not a timeout", ctx do
+    {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => ctx.id, "text" => "Ship?"})
+    assert status(ctx.alice, ctx.args)["held"]
+    ep = Hub.repo().get_by!(Hub.Endpoint, name: "status-watcher")
+    barrier = make_ref()
+    on_exit(fn -> :telemetry.detach(barrier) end)
+
+    # With a zero budget the second hold read is the final check. Resume exactly after
+    # SQLite returned that row and before the wait reads the whole call for its reply.
+    :telemetry.attach(
+      barrier,
+      [:hub, :repo, :query],
+      fn _, _, meta, waiter ->
+        if self() == waiter and meta.source == "hub_calls" and
+             match?({:ok, %{columns: ["held_at"]}}, meta.result) and
+             Process.put(barrier, true) == true do
+          :telemetry.detach(barrier)
+          Hub.progress(ctx.id, %{name: "status-worker", kind: "session"}, "resumed")
+        end
+      end,
+      self()
+    )
+
+    assert {:reply, text, false, _} = Hub.Tools.wait_status(ctx.id, 0, ep, self())
+    assert %{"progress" => %{"text" => "resumed"}, "timed_out" => false} = JSON.decode!(text)
+  end
+
+  test "capped offers cannot postpone the row check that sees a hold end", ctx do
+    {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => ctx.id, "text" => "Ship?"})
+    assert status(ctx.alice, ctx.args)["held"]
+    await_dispatches()
+    one_wake()
+    assert {:ok, _, _} = Hub.WakeCap.take({:name, "status-watcher"}, "status-watcher")
+    ref = start_wait(ctx.alice, ctx.args)
+    [{pid, _}] = Registry.lookup(Hub.Presence, {:status, "status-watcher"})
+
+    # Keep the first signal in flight across the one-second row check. Queue a second
+    # one and then a free wake: if the clock starts over it will report other mail.
+    :sys.suspend(Hub.WakeCap)
+
+    try do
+      send(pid, {:other_mail, {"line", "81", nil}, nil})
+
+      eventually(fn ->
+        {:messages, messages} = Process.info(Process.whereis(Hub.WakeCap), :messages)
+        Enum.any?(messages, &match?({:"$gen_call", {^pid, _}, {{:signal, _, _, _}, _, _, _}}, &1))
+      end)
+
+      {:ok, _} = Hub.progress(ctx.id, %{name: "status-worker", kind: "session"}, "resumed")
+      send(pid, {:other_mail, {"line", "82", nil}, nil})
+      send(pid, {:other_mail, {"answer", "83", "answered"}, nil})
+      assert {:error, :timeout} = recv(ctx.alice, 1_010)
+    after
+      :sys.resume(Hub.WakeCap)
+    end
+
+    reply = finish_wait(ctx.alice, ref)
+    assert %{"progress" => %{"text" => "resumed"}, "timed_out" => false} = reply
+    refute reply["other_mail"]
   end
 
   test "a late answer between waits wakes again after the expiry was read", ctx do

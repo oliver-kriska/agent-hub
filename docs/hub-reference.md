@@ -1682,6 +1682,11 @@ previous session keeps its own requests, notes, lines and answers. Another liste
 waiting `ask` may already have taken the mail by the time you look. If `inbox` reports
 more mail, read the remaining pages before waiting again.
 
+The hub remembers up to 50,000 reads, holds and mail reminders across sessions. When
+that table fills, it logs one warning. A reminder that no longer fits won't end a wait
+immediately. The wait still returns on new activity or at its deadline. Reading a closed
+call frees its entries, and the hub forgets entries after a day without an update.
+
 For an ask to several names, each answer has its own call number. The CLI exits 3 for
 `failed`, `cancelled` or `expired`, 0 for an answer or a still-open call. Use `--timeline`
 separately. A hub restart ends the wait with an error and forgets which mail woke it;

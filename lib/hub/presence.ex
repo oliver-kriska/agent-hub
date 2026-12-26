@@ -281,26 +281,53 @@ defmodule Hub.Presence do
   end
 
   # CLI invocations reconnect. Keep per-call reads and mail identities (never bodies)
-  # for no longer than the session's listener history. At the soft limit a new session
-  # may get a reminder again, but the existing sessions can still update their rows.
+  # for no longer than the session's listener history. At the soft limit any session
+  # can update existing rows, but a new key must skip reminders rather than repeat them.
   @max_status_reads 50_000
   def repeated_status?(ep, id) do
+    key = {{id, ep.name, Hub.Numbers.of(ep)}, :read}
+    previous = status_seen(key)
+    remember_status(key, true)
+    previous == true
+  end
+
+  def status_seen(key) do
     guard(fn ->
-      key = {:read, ep.name, Hub.Numbers.of(ep), id}
-      previous = :ets.member(Hub.StatusReads, key)
-      remember_status(key, true)
-      previous
+      case :ets.lookup(Hub.StatusReads, key) do
+        [{_, value, _}] -> value
+        [] -> if status_full?(), do: :full
+      end
     end)
   end
 
-  def status_seen(key), do: guard(fn -> :ets.lookup_element(Hub.StatusReads, key, 2, nil) end)
-
   def remember_status(key, value) do
     guard(fn ->
-      if :ets.info(Hub.StatusReads, :size) < @max_status_reads or
-           :ets.member(Hub.StatusReads, key),
-         do: :ets.insert(Hub.StatusReads, {key, value, DateTime.utc_now()})
+      size = :ets.info(Hub.StatusReads, :size)
+
+      if size < @max_status_reads or :ets.member(Hub.StatusReads, key) do
+        :ets.insert(Hub.StatusReads, {key, value, DateTime.utc_now()})
+        if size == @max_status_reads - 1, do: status_full?()
+      end
     end)
+  end
+
+  defp status_full? do
+    full = :ets.info(Hub.StatusReads, :size) >= @max_status_reads
+
+    if full and :ets.insert_new(Hub.Listened, {:status_reads_full, true}) do
+      require Logger
+
+      Logger.warning(
+        "hub: status reminder limit reached (#{@max_status_reads}); waits skip reminders that no longer fit"
+      )
+    end
+
+    full
+  end
+
+  # The ordered key starts with the call so closing one need not scan all the others.
+  def forget_status(id) do
+    guard(fn -> :ets.match_delete(Hub.StatusReads, {{{id, :_, :_}, :_}, :_, :_}) end)
   end
 
   # -- what a session's waits were (in memory, `Hub.Listened`) ---------------------------------
@@ -314,7 +341,7 @@ defmodule Hub.Presence do
   @doc false
   def create_listened_table do
     if :ets.whereis(Hub.StatusReads) == :undefined,
-      do: :ets.new(Hub.StatusReads, [:named_table, :public, :set])
+      do: :ets.new(Hub.StatusReads, [:named_table, :public, :ordered_set])
 
     if :ets.whereis(Hub.Listened) == :undefined do
       :ets.new(Hub.Listened, [:named_table, :public, :set])
