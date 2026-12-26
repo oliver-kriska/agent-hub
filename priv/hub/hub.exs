@@ -46,7 +46,9 @@
 #                         with next_after, the cursor for the next read, after the rules text)
 #   hub.exs channels [--json]   (for people: every channel with a post, its last post and posts
 #                         in the last day; read-only, takes no name)
-#   hub.exs [--as NAME] cancel CALL_ID | status CALL_ID [--timeline [--json]]
+#   hub.exs [--as NAME] cancel CALL_ID | status CALL_ID [--wait SECONDS | --timeline [--json]]
+#                         (--wait: up to 600 seconds for an outcome, a hold or other mail;
+#                         shows timed_out and, for other mail, other_mail; takes nothing)
 #   hub.exs [--as NAME] status [--overdue MIN]   (your open calls, newest first: the one a
 #                         waiting ask sent; what you owe: requests to you neither answered nor
 #                         held; your calls with no answer, progress or hold for MIN minutes
@@ -112,7 +114,7 @@
 #   hub.exs --help | -h   (this text; after any command too)
 #   add --takeover to any command to take NAME over from the session that owns it
 #   exit status: 0 done; 1 an error (the reason on stderr); 2 a command line it cannot run;
-#   3 ask --wait whose call failed, was cancelled or expired (0 if it is still open);
+#   3 ask --wait or status --wait whose call failed, was cancelled or expired (0 if still open);
 #   with several names, 3 if any of them did; 4 next while the hub listener (a Claude Code
 #   hook) already listens for NAME: nothing on stdout, one line on stderr, do not restart it
 #
@@ -275,6 +277,10 @@ defmodule HubCli do
       why = args_error(args, opts) -> bad_usage(why)
       opts[:timeline] == true and not match?(["status", _], args) ->
         bad_usage("--timeline needs status CALL_ID")
+      opts[:wait] != nil and args == ["status"] ->
+        bad_usage("status --wait needs a CALL_ID")
+      opts[:wait] != nil and opts[:timeline] == true ->
+        bad_usage("status takes either --wait or --timeline")
       # `--quiet` is `say`'s alone: any other command would drop it and send what wakes
       opts[:quiet] != nil and not match?(["say" | _], args) ->
         bad_usage("--quiet is an option of say only (a line that wakes nobody)")
@@ -588,7 +594,7 @@ defmodule HubCli do
         ["post", channel, text] -> {"post", %{"channel" => channel, "text" => text(text)}}
         ["channel", channel] -> {"channel", %{"channel" => channel, "after" => opts[:after], "last" => opts[:lines]}}
         ["cancel", id] -> {"cancel", %{"call_id" => id}}
-        ["status", id] -> {"status", %{"call_id" => id, "timeline" => opts[:timeline]}}
+        ["status", id] -> {"status", %{"call_id" => id, "timeline" => opts[:timeline], "wait_seconds" => opts[:wait]}}
         ["status"] -> {"status", %{"overdue_minutes" => opts[:overdue]}}
       end
 
@@ -802,6 +808,11 @@ defmodule HubCli do
       do:
         "the running hub is a build that answers one call at a time (no also), so nothing was sent. Answer " <>
           "each call by itself; restarting or upgrading the hub is your user's step, not yours"
+  end
+
+  def re_refusal("status", %{"wait_seconds" => seconds}) when not is_nil(seconds) do
+    if Process.get({__MODULE__, :hub_status_wait}) != true,
+      do: "the running hub does not support status --wait (wait_seconds); ask your user to upgrade the hub"
   end
 
   def re_refusal(_tool, _args), do: nil
@@ -1417,6 +1428,7 @@ defmodule HubCli do
         # whether `say` takes `re`, and `answer` takes `also` (`re_refusal/2`)
         Process.put({__MODULE__, :hub_say_re}, w["say_re"] == true)
         Process.put({__MODULE__, :hub_answer_also}, w["answer_also"] == true)
+        Process.put({__MODULE__, :hub_status_wait}, w["status_wait"] == true)
         # whether a wait beside the session's hook listener gets its items first (`front`)
         Process.put({__MODULE__, :hub_front_wait}, w["front_wait"] == true)
         Process.put({__MODULE__, :hub_upgrade}, w["upgrade"])
@@ -1767,7 +1779,7 @@ defmodule HubCli do
     end
   end
 
-  # 1: an error; 3: `ask --wait` whose call ended without an answer (an older hub sends no
+  # 1: an error; 3: `ask --wait` or `status --wait` ended without an answer (an older hub sends no
   # status: 0 as before); 0 otherwise, also a wait that timed out with the call still open.
   @doc false
   def exit_code(true, _status), do: 1

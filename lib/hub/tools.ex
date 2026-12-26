@@ -1234,6 +1234,22 @@ defmodule Hub.Tools do
   # Without a call id: your own open calls, newest first. A caller whose `ask` still waits
   # (the number comes with its result) finds the call here, to `cancel` or `note` it. Also
   # what you owe and which of your calls look stuck (`owed/3`), read-only.
+  def handle("status", %{"wait_seconds" => seconds} = args, _ep) when not is_nil(seconds) do
+    cond do
+      args["call_id"] in [nil, ""] ->
+        {:reply, "status with wait_seconds needs a call_id", true}
+
+      args["timeline"] == true ->
+        {:reply, "status with wait_seconds cannot show a timeline", true}
+
+      not is_integer(int(seconds)) or int(seconds) < 0 ->
+        {:reply, "wait_seconds must be a non-negative whole number of seconds", true}
+
+      true ->
+        {:status_wait, args["call_id"], wait_ms(args)}
+    end
+  end
+
   def handle("status", args, ep) do
     cond do
       args["call_id"] not in [nil, ""] ->
@@ -1520,7 +1536,56 @@ defmodule Hub.Tools do
 
   defp open_call_undelivered(_call), do: nil
 
-  defp call_status(args, ep) do
+  # Run off the connection: even the inbox snapshot and final projection must not hold up
+  # a push or an ack. Register before looking so a listener taking the mail cannot hide it.
+  @doc false
+  def wait_status(raw_id, ms, ep, owner) do
+    id = int(raw_id)
+    until = System.monotonic_time(:millisecond) + ms
+    Process.monitor(owner)
+    Hub.Presence.watch_status(ep, id)
+
+    reason =
+      if ms > 0 and Hub.call_id?(id) and status_pending?(id, ep.name) do
+        inbox = Hub.inbox(ep.name, Hub.Numbers.of(ep))
+        inbox = %{inbox | requests: Enum.reject(inbox.requests, &(&1.id == id))}
+        if new?(inbox, nil), do: :other_mail, else: status_change(id, ep.name, until)
+      else
+        :immediate
+      end
+
+    unless reason == :stop, do: call_status(%{"call_id" => raw_id}, ep, reason)
+  end
+
+  defp status_pending?(id, name) do
+    Hub.repo().exists?(
+      from c in Call,
+        where: c.id == ^id and (c.from_name == ^name or c.to_name == ^name),
+        where: c.status in ^Call.open_statuses() and is_nil(c.held_at)
+    )
+  end
+
+  # A replacement, expiry or a change made outside this VM need not offer the watcher
+  # anything. Check just this row as a fallback; neither read nor take another inbox.
+  defp status_change(id, name, until) do
+    left = max(0, until - System.monotonic_time(:millisecond))
+
+    receive do
+      {:DOWN, _, :process, _, _} -> :stop
+      :stop -> :stop
+      :changed -> :changed
+      :other_mail -> :other_mail
+    after
+      min(left, 1_000) ->
+        cond do
+          left <= 1_000 -> :timeout
+          status_pending?(id, name) -> status_change(id, name, until)
+          true -> :changed
+        end
+    end
+  end
+
+  defp call_status(args, ep, reason \\ :plain) do
     id = int(args["call_id"])
     timeline? = args["timeline"] == true
 
@@ -1537,7 +1602,7 @@ defmodule Hub.Tools do
           |> Map.merge(%{kind: "line", frame: Hub.frame_line(c)})
           |> Map.merge(line_shown_view(shown, c.deadline_at, Hub.quiet_line?(c)))
 
-        {:reply, Jason.encode!(view), false}
+        status_reply(view, c, ep, reason)
 
       %Call{from_name: from, to_name: to} = c when ep.name in [from, to] ->
         notes = Hub.notes([c.id])
@@ -1568,15 +1633,37 @@ defmodule Hub.Tools do
 
         # read here by the session that has the call: its answer need not say it was not.
         # Another session of the name, or one with no number, may be somebody else reading.
-        if c.to_name == ep.name and is_binary(c.to_session) and
+        if reason == :plain and c.to_name == ep.name and is_binary(c.to_session) and
              c.to_session == Hub.Numbers.of(ep),
            do: notes |> Enum.reject(& &1.shown) |> Hub.notes_told("status")
 
-        {:reply, Jason.encode!(view), false}
+        status_reply(view, c, ep, reason)
 
       _ ->
         {:reply, "no call #{args["call_id"]} of yours", true}
     end
+  end
+
+  defp status_reply(view, c, ep, :plain) do
+    view =
+      if c.status in Call.open_statuses() and is_nil(c.held_at) and
+           Hub.Presence.repeated_status?(ep, c.id),
+         do:
+           Map.put(
+             view,
+             :hint,
+             "Instead of polling, use `hub status #{c.id} --wait 60` (MCP: `wait_seconds: 60`)."
+           ),
+         else: view
+
+    {:reply, Jason.encode!(view), false}
+  end
+
+  defp status_reply(view, c, _ep, reason) do
+    open = c.status in Call.open_statuses() and is_nil(c.held_at)
+    view = Map.put(view, :timed_out, open and reason == :timeout)
+    view = if open and reason == :other_mail, do: Map.put(view, :other_mail, true), else: view
+    {:reply, Jason.encode!(view), false, %{"status" => c.status}}
   end
 
   # ---------------------------------------------------------------- waits
@@ -3021,9 +3108,10 @@ defmodule Hub.Tools do
 
   @doc """
   Whether tool `name` with `args` may end in a wait the connection holds (`{:wait, …}`):
-  `ask` and `inbox` only with `wait_seconds`, `await` and `listen` always.
+  `ask`, `inbox` and `status` with `wait_seconds`, `await` and `listen` always.
   """
   def waits?(name, args) when name in ["await", "listen"] and is_map(args), do: true
+  def waits?("status", args) when is_map(args), do: not is_nil(args["wait_seconds"])
   def waits?(name, args) when name in ["ask", "inbox"] and is_map(args), do: wait_ms(args) > 0
   def waits?(_name, _args), do: false
 

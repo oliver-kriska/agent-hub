@@ -389,7 +389,7 @@ defmodule HubMcpRouted do
       "tell" -> ~w(re quiet)
       "answer" -> ~w(also)
       "inbox" -> ~w(wait_seconds)
-      "status" -> ~w(call_id overdue_minutes)
+      "status" -> ~w(call_id overdue_minutes wait_seconds)
       "channel" -> ~w(last)
       _ -> []
     end

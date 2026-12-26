@@ -17,8 +17,9 @@ defmodule Hub.Setup.AllowTest do
   # tool gained `block` and the instructions the sentence on a Rex block id; by plug-points,
   # whose `agents` description no longer lists the old project's agents; by usage-improvements,
   # which added the tool `tell`, `answer`'s `also`, the instructions' sentences on both, and an
-  # `agents` that lists short rows and takes `full`, `harness` and `here`
-  @texts_sha256 "870f96d5ab71b3b98e286f011bcbb689f6e0cee5234aa7d7343b8fa651bc3595"
+  # `agents` that lists short rows and takes `full`, `harness` and `here`; and by status-wait,
+  # which added `wait_seconds` to `status`.
+  @texts_sha256 "9365d5f2ee1852257e4d90130c4677e88543fe45a1933581ed8f20c3e6f64455"
 
   setup %{tmp_dir: tmp} do
     home = Path.join(tmp, "home")

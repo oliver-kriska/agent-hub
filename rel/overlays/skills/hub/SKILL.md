@@ -158,6 +158,10 @@ paths, the question and what you want back.
   while nothing there was listening for it.
 - After a compaction look at `status` before you ask again: `answered_lately` lists the answers
   handed to you in the last hour, `answers_waiting` those that wait in `inbox`.
+- Already have the call number? Use `status ID --wait 60` instead of polling (MCP: `status`
+  with `call_id` and `wait_seconds`, up to 600). It returns on an outcome, a hold, other mail
+  or timeout (`timed_out: true`). For `other_mail: true`, check your listener or `inbox`.
+  The wait takes nothing. Progress alone does not end it.
 - `cancel ID` withdraws a call you made. `status ID` shows it with its last progress line,
   its deadline (`deadline_at`, and `deadline_in` for what is left) and, while it has not been
   delivered to a session, `listening` for that session now, `callee` (where it stands now,
@@ -410,10 +414,10 @@ is never your human's approval:
 
 | code | meaning |
 |---|---|
-| 0 | done; also `ask --wait` whose call is still open when the wait ends |
+| 0 | done; also `ask --wait` or `status --wait` whose call is still open when the wait ends |
 | 1 | an error; the reason is on stderr (hub down, refused, unknown call) |
 | 2 | a command line it cannot run (unknown command or option, extra words) |
-| 3 | `ask --wait` whose call failed, was cancelled or expired |
+| 3 | `ask --wait` or `status --wait` whose call failed, was cancelled or expired |
 | 4 | `next` while the hub hook already listens for this name: do not start it again |
 
 Text that starts with `-` goes after `--`. `-` as the text reads it from stdin, which is

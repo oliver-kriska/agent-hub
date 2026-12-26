@@ -712,6 +712,28 @@ defmodule Hub.Conn do
     end
   end
 
+  # A cancelled wait's ref may already be in use again. Only its own task can finish it.
+  def handle_info({:status_result, ref, pid, reply}, state) do
+    case state.waits do
+      %{^ref => %{type: :status, pid: ^pid, monitor: mon}} ->
+        Process.demonitor(mon, [:flush])
+
+        case reply do
+          {:reply, text, error?} -> result(state.sock, ref, text, error?)
+          {:reply, text, error?, extra} -> result(state.sock, ref, text, error?, extra)
+        end
+
+        {:noreply, %{state | waits: Map.delete(state.waits, ref)}}
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({{:status_down, ref}, _, :process, pid, _}, state),
+    do:
+      handle_info({:status_result, ref, pid, {:reply, "hub error handling status", true}}, state)
+
   def handle_info({:async_result, task, ref, text, error?}, state) do
     result(state.sock, ref, text, error?)
     {mon, async} = Map.pop(state.async, task)
@@ -1227,6 +1249,11 @@ defmodule Hub.Conn do
     %{state | waits: waits}
   end
 
+  defp stop_timers(%{type: :status, pid: pid, monitor: mon}) do
+    Process.demonitor(mon, [:flush])
+    send(pid, :stop)
+  end
+
   # a wait's own timer and its cap timer, if it has one
   defp stop_timers(wait) do
     Process.cancel_timer(wait.timer)
@@ -1570,6 +1597,23 @@ defmodule Hub.Conn do
         end
 
         send_inbox(state, ref, text, batch, msg["ack"] == true)
+
+      {:status_wait, id, ms} ->
+        owner = self()
+        ep = state.ep
+
+        case Task.Supervisor.start_child(Hub.TaskSup, fn ->
+               reply = db_safely("status", fn -> Hub.Tools.wait_status(id, ms, ep, owner) end)
+               if reply, do: send(owner, {:status_result, ref, self(), reply})
+             end) do
+          {:ok, pid} ->
+            mon = Process.monitor(pid, tag: {:status_down, ref})
+            put_in(state.waits[ref], %{type: :status, pid: pid, monitor: mon})
+
+          {:error, _} ->
+            result(state.sock, ref, "hub error starting status wait", true)
+            state
+        end
 
       {:async, fun} ->
         me = self()
@@ -2265,6 +2309,7 @@ defmodule Hub.Conn do
         # ignore the second and leave those calls open
         "say_re" => true,
         "answer_also" => true,
+        "status_wait" => true,
         # an `inbox` that waits may say `front` (`Hub.Presence.waiting/3`): without this, a
         # client whose session's hook listens lists the inbox and does not wait, as an older
         # hub would hand the same item to both

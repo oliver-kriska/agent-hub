@@ -246,6 +246,38 @@ defmodule Hub.Presence do
     Registry.unregister_match(__MODULE__, {:waiting, name}, ref)
   end
 
+  # Separate from listeners: the task watching a call never takes an offer, even when the
+  # session's listener reads and marks it before the task gets to run. No event text crosses.
+  def watch_status(ep, id) do
+    Registry.register(__MODULE__, {:status, ep.name}, {Hub.Numbers.of(ep), to_string(id)})
+  end
+
+  defp notify_status(name, event, to) do
+    for {pid, {number, id}} <- lookup({:status, name}), for?(to, number, nil) do
+      case event["meta"] do
+        %{"call_id" => ^id, "kind" => "request"} ->
+          :ok
+
+        %{"call_id" => ^id, "kind" => kind} when kind in ~w(answer cancelled held) ->
+          send(pid, :changed)
+
+        _ ->
+          send(pid, :other_mail)
+      end
+    end
+  end
+
+  # A CLI invocation opens a new connection each time. Remember just the last open call
+  # read by a session, for no longer than its listener history.
+  def repeated_status?(ep, id) do
+    guard(fn ->
+      key = {ep.name, Hub.Numbers.of(ep)}
+      previous = :ets.lookup(Hub.StatusReads, key)
+      :ets.insert(Hub.StatusReads, {key, id, DateTime.utc_now()})
+      match?([{_, ^id, _}], previous)
+    end)
+  end
+
   # -- what a session's waits were (in memory, `Hub.Listened`) ---------------------------------
   #
   # By `{name, session number}` (nil: a connection that sends no number): when the first wait
@@ -256,6 +288,9 @@ defmodule Hub.Presence do
 
   @doc false
   def create_listened_table do
+    if :ets.whereis(Hub.StatusReads) == :undefined,
+      do: :ets.new(Hub.StatusReads, [:named_table, :public, :set])
+
     if :ets.whereis(Hub.Listened) == :undefined do
       :ets.new(Hub.Listened, [:named_table, :public, :set])
       :ets.insert(Hub.Listened, {:started, DateTime.utc_now()})
@@ -329,6 +364,10 @@ defmodule Hub.Presence do
       for {_, _, _, _, at} = row <- :ets.tab2list(Hub.Listened),
           DateTime.compare(at, cut) == :lt,
           do: :ets.delete_object(Hub.Listened, row)
+
+      for {_, _, at} = row <- :ets.tab2list(Hub.StatusReads),
+          DateTime.compare(at, cut) == :lt,
+          do: :ets.delete_object(Hub.StatusReads, row)
     end)
 
     :ok
@@ -559,7 +598,10 @@ defmodule Hub.Presence do
   def taken(:handed_back), do: 0
 
   @doc "An answer offered only to `name`'s connections whose `ask` waits for it (the first round)."
-  def offer_waiting(name, event, to \\ :any), do: length(offer_each(name, event, :waiting, to))
+  def offer_waiting(name, event, to \\ :any) do
+    notify_status(name, event, to)
+    length(offer_each(name, event, :waiting, to))
+  end
 
   @doc """
   `offer/2`, returning how each connection that took the event took it: `%{"how" => "push" |
@@ -581,6 +623,7 @@ defmodule Hub.Presence do
   @spec takers(String.t(), map(), (-> boolean()), :any | :bind | String.t()) ::
           [map()] | :handed_back | :held
   def takers(name, event, still_due? \\ fn -> true end, to \\ :any) do
+    notify_status(name, event, to)
     Process.put({__MODULE__, :offered}, (Process.get({__MODULE__, :offered}) || 0) + 1)
 
     # An `ask --wait` for this answer takes it first and alone: the same answer pushed to the

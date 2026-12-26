@@ -644,7 +644,7 @@ codex exec --skip-git-repo-check -s read-only -C DIR \
   To allow fewer tools, approve them one by one instead:
   `-c 'mcp_servers.hub.tools.ask.approval_mode="approve"'` and so on.
 - **Timeout.** `tool_timeout_sec` is 60 s by default. Raise it above the longest
-  `wait_seconds` an `ask` or `inbox` uses.
+  `wait_seconds` an `ask`, `inbox` or `status` uses.
 - `-s read-only` and `--skip-git-repo-check` are what that run used. A Codex that asks the hub
   needs neither; the turns the hub starts for a registered session pass
   `--skip-git-repo-check` themselves (next section).
@@ -1454,7 +1454,7 @@ restarted. Add `--allow-tools` if you do not want to be asked for the new tool.
   as an error that starts a turn, so the limit has to be off. It is one setting per server:
   it is off for every hub tool call of that `agy` and for connecting. The hub's server
   bounds its other calls itself: a call the hub does not answer ends with an error after
-  180 seconds, a waiting one (`inbox` or `ask` with `wait_seconds`) after its wait plus 60
+  180 seconds, a waiting one (`inbox`, `ask` or `status` with `wait_seconds`) after its wait plus 60
   (the hub tools of every harness, from this release; not the `hub` command).
   The hook's command gets `--listen` too.
 - A hub restart or upgrade wakes nobody: the server inside `agy` keeps the call, connects
@@ -1625,6 +1625,15 @@ hub --as alice inbox
 ```
 
 `inbox` lists alice's answers; `status ID` shows one call.
+
+If you already have the call number, use `hub --as alice status ID --wait 60` instead of
+polling (MCP: `status` with `call_id` and `wait_seconds`, up to 600 seconds). It returns the
+usual JSON when the call closes, its callee holds it for a person's decision, other mail
+waits for your session, or time runs out. `timed_out` is true only in the last case.
+`other_mail: true` means check your listener or `inbox`. The wait takes nothing, including
+the answer. Progress alone does not end it. For an ask to several names, each answer has
+its own call number. The CLI exits 3 for `failed`, `cancelled` or `expired`, 0 for an
+answer or a still-open call. Use `--timeline` separately.
 
 A session using the MCP form does the same with the `ask`, `inbox` and `answer` tools.
 

@@ -71,6 +71,35 @@ defmodule Hub.McpCancelWaitTest do
     eventually(fn -> Hub.repo().get!(Call, call.id).answer_delivered_at != nil end)
   end
 
+  test "status can be interrupted, then wait for the same answer without taking it" do
+    port = mcp("mcp-status")
+    bob = attach("bob", push: true)
+
+    rpc(port, 2, "tools/call", %{
+      "name" => "ask",
+      "arguments" => %{"to" => "bob", "request" => "q"}
+    })
+
+    assert await_line(port, 2)["result"]["isError"] == false
+    id = String.to_integer(await_event(bob)["meta"]["call_id"])
+    eventually(fn -> Hub.repo().get!(Call, id).status == "delivered" end)
+    params = %{"name" => "status", "arguments" => %{"call_id" => id, "wait_seconds" => 60}}
+    rpc(port, 3, "tools/call", params)
+    await_child(fn -> waits("mcp-status") == 1 end)
+    cancel(port, 3)
+    settle(port, "mcp-status")
+    rpc(port, 4, "tools/call", params)
+    await_child(fn -> waits("mcp-status") == 1 end)
+    {_, false} = call_tool(bob, "answer", %{"call_id" => id, "text" => "ready"})
+    assert %{"isError" => false, "content" => [%{"text" => text}]} = await_line(port, 4)["result"]
+
+    assert %{"status" => "answered", "answer" => "ready", "timed_out" => false} =
+             JSON.decode!(text)
+
+    assert [%Call{id: ^id}] = Hub.inbox("mcp-status").answers
+    refute_line(port, 3)
+  end
+
   test "a wait not cancelled is confirmed after its result is written: shown once, then marked" do
     port = mcp("mcp-c")
     bob = attach("bob")

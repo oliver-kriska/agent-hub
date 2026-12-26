@@ -64,6 +64,22 @@ defmodule Hub.CliTest do
     assert out =~ "no endpoint named"
   end
 
+  test "status --wait times out open, then exits 3 on a withdrawal; plain status still exits 0" do
+    bob = attach("status-b", push: true)
+    assert {_, 0} = hub(["--as", "status-a", "ask", "status-b", "check this"])
+    id = await_event(bob)["meta"]["call_id"]
+    delivery_recorded(String.to_integer(id))
+    args = ["--as", "status-a", "status", id]
+    assert {text, 0} = hub(args ++ ["--wait", "1"])
+    assert %{"status" => "delivered", "timed_out" => true} = Jason.decode!(text)
+
+    assert {_, 0} = hub(["--as", "status-a", "cancel", id])
+    assert {text, 3} = hub(args ++ ["--wait", "30"])
+    assert %{"status" => "cancelled", "timed_out" => false} = Jason.decode!(text)
+    assert {text, 0} = hub(args)
+    refute Map.has_key?(Jason.decode!(text), "timed_out")
+  end
+
   # `cancelled` exits 3 with failed and expired (HubCli.exit_code/2); a caller's own cancel
   # hands it no answer, so it is not driven here
   @tag timeout: 5 * child_wait_ms()
@@ -3169,6 +3185,13 @@ defmodule Hub.CliTest do
       refute_received {:older_hub_tool, _}
     end
 
+    test "an older hub: status --wait refuses to fall back to a plain status" do
+      sock = older_hub("old-hub-status-wait")
+      assert {"", err, 1} = hub_apart(["--as", "w", "status", "5", "--wait", "60"], sock)
+      assert err =~ "does not support status --wait"
+      refute_received {:older_hub_tool, _}
+    end
+
     test "an older hub: say --re and answer --also are refused before anything is sent (CLI)" do
       sock = older_hub("old-hub-say-re")
 
@@ -3318,6 +3341,15 @@ defmodule Hub.CliTest do
 
       assert result["isError"] == true
       assert hd(result["content"])["text"] =~ "the running hub is a build without --session"
+
+      result =
+        rpc.(6, "tools/call", %{
+          "name" => "status",
+          "arguments" => %{"call_id" => 5, "wait_seconds" => 60}
+        })["result"]
+
+      assert result["isError"] == true
+      assert hd(result["content"])["text"] =~ "does not support status --wait"
 
       result =
         rpc.(4, "tools/call", %{"name" => "ask", "arguments" => %{"to" => "x", "request" => "a"}})
