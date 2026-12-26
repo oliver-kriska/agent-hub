@@ -312,7 +312,7 @@ defmodule Hub.UsageTest do
         line.(
           145,
           "error",
-          "cannot read /Users/ann/Library/Application Support/a/b.json: enoent"
+          "cannot read /Volumes/ann/Library/Application Support/a/b.json: enoent"
         ),
         line.(140, "error", "a process crashed (MatchError) in Hub.Socket.x/1"),
         "a line that is not one of the log's\n",
@@ -362,7 +362,7 @@ defmodule Hub.UsageTest do
       assert Enum.map(rest, & &1.kind) |> Enum.sort() == [:crashes, :errors, :errors]
       # no path: it can name a person and their projects
       assert "cannot read PATH: enoent" in Enum.map(rest, & &1.text)
-      refute inspect(log) =~ "/Users"
+      refute inspect(log) =~ "Library"
     end
   end
 
