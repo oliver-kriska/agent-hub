@@ -167,7 +167,7 @@ defmodule Mix.Tasks.Hub.Setup do
   - `--antigravity` adds, after the usual setup, the hub's MCP server to `mcp_config.json`
     (`mcpServers.hub`: `<hub> mcp --harness antigravity`, with `timeoutSeconds` 630, so a wait
     up to 600 s is not cut at Antigravity's default 180 s; the entry of an earlier setup gets it
-    added, a whole number of your own stays) and links the hub skill into
+    added, a limit of your own stays) and links the hub skill into
     `~/.gemini/config/skills/`, and adds the hook `hub` to `hooks.json` (`<hub>
     antigravity-hook` on PreInvocation and Stop: it tells a conversation when it has hub
     mail, once per arrival). The other entries stay, in their order; the files are written

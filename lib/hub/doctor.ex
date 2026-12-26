@@ -613,8 +613,15 @@ defmodule Hub.Doctor do
   defp programs(_reply, _opts),
     do: check("hub.programs", :skipped, "not known: the hub's answer does not say", nil)
 
-  defp program(%{"program" => name, "found" => found?, "endpoints" => []}, _opts),
-    do: "`#{name}` #{if found?, do: "found", else: "not found"} (no endpoint needs it)"
+  defp program(%{"program" => name, "found" => found?, "endpoints" => []} = row, _opts),
+    do:
+      "`#{name}` #{if found?, do: "found", else: "not found"}#{by_path(row)} " <>
+        "(no endpoint needs it)"
+
+  defp program(%{"needs" => needs, "needs_by_path" => true} = row, _opts),
+    do:
+      "`#{row["program"]}` found#{by_path(row)}, but #{Hub.Programs.no_interpreter(needs)}, so " <>
+        "it cannot run a turn for #{Hub.Programs.listed(row["endpoints"])}"
 
   defp program(%{"program" => name, "needs" => needs, "endpoints" => names}, _opts)
        when is_binary(needs),
@@ -622,8 +629,8 @@ defmodule Hub.Doctor do
          "`#{name}` found, but NOT the `#{needs}` it needs, so it cannot run a turn for " <>
            Hub.Programs.listed(names)
 
-  defp program(%{"program" => name, "found" => true, "endpoints" => names}, _opts),
-    do: "`#{name}` found (for #{Hub.Programs.listed(names)})"
+  defp program(%{"program" => name, "found" => true, "endpoints" => names} = row, _opts),
+    do: "`#{name}` found#{by_path(row)} (for #{Hub.Programs.listed(names)})"
 
   defp program(%{"program" => name, "endpoints" => names} = row, opts) do
     here =
@@ -636,10 +643,17 @@ defmodule Hub.Doctor do
     "`#{name}` NOT found#{here}, so it cannot run a turn for #{Hub.Programs.listed(names)}"
   end
 
-  defp named(%{"by_path" => true, "env" => env}),
-    do: " where #{env} names it (or it cannot be run)"
-
+  defp named(%{"by_path" => true} = row), do: "#{by_path(row)} (or it cannot be run)"
   defp named(_row), do: " on its PATH"
+
+  # The hub's answer holds no path: the variable that has it, and the file's name where that is
+  # not the program's.
+  defp by_path(%{"by_path" => true, "env" => env, "program" => name} = row) do
+    file = row["file"]
+    " where #{env} names it" <> if(file in [nil, name], do: "", else: ", the file `#{file}`")
+  end
+
+  defp by_path(_row), do: ""
 
   # whether this process finds the program by its name; nil: the hub was given another one
   defp here(%{"by_path" => false, "program" => "amp"}, opts), do: is_binary(opts[:amp_exe])
@@ -650,10 +664,18 @@ defmodule Hub.Doctor do
     if row["found"] == false and here(row, opts) == false,
       do:
         "install `#{row["program"]}` where the hub finds it, or set #{row["env"]} to its full path " <>
-          "and #{Hub.Programs.restart(service)}, or take the endpoint out: " <>
-          String.replace(opts.command, "hub.setup", "hub.unregister NAME"),
+          "and #{Hub.Programs.restart(service)}, or take " <>
+          unregister(
+            row["endpoints"],
+            String.replace(opts.command, "hub.setup", "hub.unregister")
+          ),
       else: Hub.Programs.fix(row, service)
   end
+
+  defp unregister([name], command), do: "the endpoint out: #{command} #{name}"
+
+  defp unregister([name | names], command),
+    do: "the endpoints out: #{command} #{name}, and the same for #{Hub.Programs.listed(names)}"
 
   @doc """
   The hub's answer to the question `type` (`held`, `online`) at `socket`, within `ms`:
@@ -1250,6 +1272,20 @@ defmodule Hub.Doctor do
     end
   end
 
+  # None of the hub's parts is there: it was never set up for this harness, or was taken out
+  # again (`--remove-…`). That is a choice, so one line says it, with the command; a part that
+  # is missing beside others is a warning. Only for the harnesses a plain setup leaves alone.
+  defp not_set_up(harness, found, add) do
+    [
+      check(
+        harness,
+        :skipped,
+        "found: #{found}; the hub is not set up for it (#{add} does that)",
+        nil
+      )
+    ]
+  end
+
   defp opencode(opts) do
     dir = opts.opencode_config
     add = "#{opts.command} --opencode"
@@ -1297,9 +1333,14 @@ defmodule Hub.Doctor do
             ]
         end
 
-      [check("opencode", :ok, "found: #{found}", nil)] ++
-        links(install, "opencode", Path.join(dir, "plugins")) ++
-        links(install, "opencode", Path.join(dir, "skills")) ++ checks
+      folders = [Path.join(dir, "plugins"), Path.join(dir, "skills")]
+
+      if match?({:ok, _, _, _, :absent}, server) and none_linked?(install, folders) and
+           Hub.Setup.OpenCode.present(elem(server, 3)) == [],
+         do: not_set_up("opencode", found, add),
+         else:
+           [check("opencode", :ok, "found: #{found}", nil)] ++
+             Enum.flat_map(folders, &links(install, "opencode", &1)) ++ checks
     else
       [check("opencode", :skipped, "not found: no #{dir}, no `opencode` on PATH", nil)]
     end
@@ -1344,12 +1385,17 @@ defmodule Hub.Doctor do
         [check("codex", :skipped, "not found: no #{opts.codex_home}#{hint}", nil)]
 
       {:status, config, hooks} ->
-        [
-          check("codex", :ok, "found: #{opts.codex_home}", nil),
-          codex_config(opts, config),
-          codex_hooks(opts, hooks),
-          allow_check("codex.allow", :codex, opts)
-        ] ++ codex_trust(opts, hooks)
+        allow = allow_check("codex.allow", :codex, opts)
+
+        if config == {:ok, :absent} and hooks == {:ok, []} and allow.status != :warn,
+          do: not_set_up("codex", opts.codex_home, "#{opts.command} --codex"),
+          else:
+            [
+              check("codex", :ok, "found: #{opts.codex_home}", nil),
+              codex_config(opts, config),
+              codex_hooks(opts, hooks),
+              allow
+            ] ++ codex_trust(opts, hooks)
     end
   end
 
@@ -1753,25 +1799,29 @@ defmodule Hub.Doctor do
       sign = if opts.agy_exe, do: "#{config}, `agy` on PATH", else: config
       mcp = antigravity_state(opts, :mcp)
       hook = antigravity_state(opts, :hook)
+      skills = Path.join(config, "skills")
 
-      [check("antigravity", :ok, "found: #{sign}", nil)] ++
-        links(opts, "antigravity", Path.join(config, "skills")) ++
-        [
-          entry_check(
-            "antigravity.mcp",
-            Hub.Setup.Antigravity.mcp_path(opts),
-            "mcpServers.hub",
-            mcp,
-            opts
-          ),
-          entry_check(
-            "antigravity.hook",
-            Hub.Setup.Antigravity.hooks_path(opts),
-            "the hook hub",
-            hook,
-            opts
-          )
-        ] ++ listen_check(opts, mcp, hook)
+      if {mcp, hook} == {:absent, :absent} and none_linked?(opts, [skills]),
+        do: not_set_up("antigravity", sign, "#{opts.command} --antigravity"),
+        else:
+          [check("antigravity", :ok, "found: #{sign}", nil)] ++
+            links(opts, "antigravity", skills) ++
+            [
+              entry_check(
+                "antigravity.mcp",
+                Hub.Setup.Antigravity.mcp_path(opts),
+                "mcpServers.hub",
+                mcp,
+                opts
+              ),
+              entry_check(
+                "antigravity.hook",
+                Hub.Setup.Antigravity.hooks_path(opts),
+                "the hook hub",
+                hook,
+                opts
+              )
+            ] ++ listen_check(opts, mcp, hook)
     else
       hint = if opts.agy_exe, do: " (`agy` is on PATH: run it once)", else: ""
       [check("antigravity", :skipped, "not found: no #{config}#{hint}", nil)]
@@ -1779,7 +1829,8 @@ defmodule Hub.Doctor do
   end
 
   # The entry against both of setup's shapes: {:same, listen?}, :no_timeout (the server entry
-  # of an earlier setup, without --listen), :absent, {:other, entry} or {:error, why}
+  # of an earlier setup, without --listen), {:bad_timeout, entry} (that one with a limit that is
+  # none), :absent, {:other, entry} or {:error, why}
   defp antigravity_state(opts, which) do
     states =
       for listen <- [true, false] do
@@ -1791,9 +1842,16 @@ defmodule Hub.Doctor do
         {listen, if(which == :mcp, do: mcp, else: hook)}
       end
 
-    case Enum.find(states, &match?({_, {:ok, state}} when state in [:same, :no_timeout], &1)) do
+    known? = fn {_, state} ->
+      state in [{:ok, :same}, {:ok, :no_timeout}] or match?({:ok, {:bad_timeout, _}}, state)
+    end
+
+    case Enum.find(states, known?) do
       {_, {:ok, :no_timeout}} ->
         :no_timeout
+
+      {_, {:ok, {:bad_timeout, entry}}} ->
+        {:bad_timeout, entry}
 
       {listen, _} ->
         {:same, listen}
@@ -1823,8 +1881,16 @@ defmodule Hub.Doctor do
         check(
           id,
           :warn,
-          "#{file}: #{what} of an earlier setup, without timeoutSeconds (Antigravity cuts a wait at 180 s)",
+          "#{file}: #{what} of an earlier setup, without timeoutSeconds or with 0 (Antigravity cuts a wait at 180 s)",
           "#{add}, then restart open agy sessions"
+        )
+
+      {:bad_timeout, _} ->
+        check(
+          id,
+          :warn,
+          "#{file}: the timeoutSeconds of #{what} is not a whole number above 0 (or -1, no limit)",
+          "take that line out, then #{add}, and restart open agy sessions"
         )
 
       :absent ->
@@ -1880,7 +1946,7 @@ defmodule Hub.Doctor do
     recorded = Hub.Setup.record(opts.data_dir)["antigravity_listen"] == true
     # setup refuses an entry it did not write: those are mended by hand first
     on =
-      if match?({:other, _}, mcp) or match?({:other, _}, hook),
+      if match?({state, _} when state in [:other, :bad_timeout], mcp) or match?({:other, _}, hook),
         do:
           "mend the hub entries named above by hand, then #{opts.command} --antigravity --listen",
         else: "#{opts.command} --antigravity --listen, then restart open agy sessions"
@@ -1936,6 +2002,7 @@ defmodule Hub.Doctor do
 
   defp server_listen({:same, listen}), do: listen
   defp server_listen(:no_timeout), do: false
+  defp server_listen({:bad_timeout, _}), do: false
   defp server_listen({:other, entry}), do: "--listen" in List.wrap(entry["args"])
 
   defp hook_listen({:same, listen}), do: listen
@@ -1960,11 +2027,21 @@ defmodule Hub.Doctor do
   end
 
   # the skill and plugin destinations under `dir`, as setup sees them
-  defp links(opts, harness, dir) do
+  defp links(opts, harness, dir),
+    do:
+      for({name, step} <- link_steps(opts, dir), do: link_check("#{harness}.#{name}", step, opts))
+
+  # nothing at any of the places setup would link to in `dirs`
+  defp none_linked?(opts, dirs),
+    do:
+      dirs
+      |> Enum.flat_map(&link_steps(opts, &1))
+      |> Enum.all?(&match?({_, {:make, _, _, _}}, &1))
+
+  defp link_steps(opts, dir) do
     for {name, step} <- Hub.Setup.link_states(Map.put(opts, :antigravity, :add)),
-        dest = step_dest(step),
-        Path.dirname(dest) == dir,
-        do: link_check("#{harness}.#{name}", step, opts)
+        Path.dirname(step_dest(step)) == dir,
+        do: {name, step}
   end
 
   defp dangling?(path), do: link?(path) and File.stat(path) == {:error, :enoent}

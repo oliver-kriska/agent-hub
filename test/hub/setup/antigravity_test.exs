@@ -282,18 +282,25 @@ defmodule Hub.Setup.AntigravityTest do
       out = run(opts(ctx, %{}))
       assert out =~ "the hub MCP server of an earlier setup, without timeoutSeconds"
       assert out =~ "no hub hook (hubctl hub.setup --antigravity adds it)"
-      assert out =~ "--antigravity adds the tool timeout"
+      assert out =~ "--antigravity sets the tool timeout"
       refute out =~ "would refuse"
 
-      put(mcp(ctx), elem(before[mcp(ctx)], 2))
+      # a plain run writes nothing here
+      assert File.read!(mcp(ctx)) == elem(before[mcp(ctx)], 2)
       out = run(opts(ctx, %{antigravity: :add, dry_run: true}))
-      assert out =~ "mcp_config.json: would add to mcpServers.hub (from an earlier setup)"
+
+      assert out =~
+               "mcp_config.json: would set the tool timeout of mcpServers.hub (it was missing"
+
       assert out =~ ~s("timeoutSeconds": 630)
       assert File.read!(mcp(ctx)) == elem(before[mcp(ctx)], 2)
 
       out = run(opts(ctx, %{antigravity: :add}))
-      assert out =~ "mcp_config.json: added to mcpServers.hub (from an earlier setup)"
+      assert out =~ "mcp_config.json: set the tool timeout of mcpServers.hub (it was missing"
       assert out =~ "restart open agy sessions"
+      # the entries survive an upgrade; that a later release adds nothing is not promised
+      refute out =~ "needs no step"
+      assert out =~ "`hub doctor` says so and this command adds it"
       assert hub_now(ctx) == @ours
       assert Jason.decode!(File.read!(mcp(ctx)))["extra"] == 1
 
@@ -330,24 +337,103 @@ defmodule Hub.Setup.AntigravityTest do
       assert File.read!(mcp(ctx)) == before
     end
 
-    test "a whole number of the user's own stays, and --listen refuses to turn it off", ctx do
-      for seconds <- [900, 60, 0, -1] do
+    test "the limit goes into that entry alone: the rest of the file as it was", ctx do
+      text = fn limit ->
+        """
+        {
+          "mcpServers": {
+            "alpha": {
+              "command": "/opt/alpha"
+            },
+            "hub": {
+              "command": "#{@client}",
+              "args": [
+                "mcp",
+                "--harness",
+                "antigravity"
+              ]#{limit}
+            },
+            "beta": {
+              "url": "https://example.com/mcp"
+            }
+          },
+          "extra": 1
+        }
+        """
+      end
+
+      put(mcp(ctx), text.(""))
+      run(opts(ctx, %{antigravity: :add}))
+      assert File.read!(mcp(ctx)) == text.(~s(,\n      "timeoutSeconds": 630))
+    end
+
+    test "0 is Antigravity's default: as if the limit were missing", ctx do
+      hub_entry!(ctx, %{"timeoutSeconds" => 0})
+      assert run(opts(ctx, %{})) =~ "of an earlier setup, without timeoutSeconds or with 0"
+      assert run(opts(ctx, %{antigravity: :add})) =~ "set the tool timeout of mcpServers.hub"
+      assert hub_now(ctx) == @ours
+
+      hub_entry!(ctx, %{"timeoutSeconds" => 0})
+      run(opts(ctx, %{antigravity: :add, antigravity_listen: true}))
+      assert %{"timeoutSeconds" => -1, "tools" => _} = hub_now(ctx)
+    end
+
+    test "a limit of the user's own stays", ctx do
+      for seconds <- [900, 60, -1] do
         hub = hub_entry!(ctx, %{"timeoutSeconds" => seconds})
         out = run(opts(ctx, %{antigravity: :add}))
         assert out =~ "the hub's MCP server is there already"
         assert hub_now(ctx) == hub
-
-        assert refused_alike(ctx, %{antigravity: :add, antigravity_listen: true}) =~
-                 "It runs a client named hub: --remove-antigravity takes it out."
       end
     end
 
-    test "any other limit is a different server", ctx do
-      for bad <- ["630", nil, %{"call" => 630}] do
-        hub_entry!(ctx, %{"timeoutSeconds" => bad})
+    test "--listen refuses to turn off a number of the user's own, and says what is enough",
+         ctx do
+      listen = %{antigravity: :add, antigravity_listen: true}
 
-        assert refused_alike(ctx, %{antigravity: :add}) =~
-                 "mcpServers.hub is there and is not what --antigravity writes"
+      for seconds <- [900, 60] do
+        hub_entry!(ctx, %{"timeoutSeconds" => seconds})
+        message = refused_alike(ctx, listen)
+        assert message =~ "mcpServers.hub has a timeoutSeconds of your own (#{seconds})"
+        assert message =~ "take the timeoutSeconds line out and run this again"
+        # that would take the tool rules out too
+        refute message =~ "--remove-antigravity"
+      end
+
+      # done as it says
+      hub_entry!(ctx, %{})
+      run(opts(ctx, listen))
+      assert %{"timeoutSeconds" => -1, "tools" => _} = hub_now(ctx)
+
+      # their own -1 is what --listen writes
+      hub_entry!(ctx, %{"timeoutSeconds" => -1})
+      run(opts(ctx, listen))
+      assert %{"timeoutSeconds" => -1, "tools" => _} = hub_now(ctx)
+    end
+
+    test "any other limit is named, by a plain run and by each refusal; still the hub's", ctx do
+      why = "the timeoutSeconds of mcpServers.hub is not a whole number above 0 (or -1, no limit)"
+
+      for bad <- ["630", nil, %{"call" => 630}, 630.5, -5] do
+        hub_entry!(ctx, %{"timeoutSeconds" => bad})
+        out = run(opts(ctx, %{}))
+        assert out =~ "the hub MCP server is there, with a wrong timeoutSeconds"
+        assert out =~ "--antigravity would refuse: #{why}"
+
+        for listen <- [false, true] do
+          message = refused_alike(ctx, %{antigravity: :add, antigravity_listen: listen})
+          assert message =~ "mcp_config.json: #{why}; write it as \"timeoutSeconds\": 630, or"
+          refute message =~ "is not what --antigravity writes"
+        end
+      end
+    end
+
+    test "--remove-antigravity takes the entry out whatever its limit", ctx do
+      for limit <- [900, 0, -1, "630", nil] do
+        hub_entry!(ctx, %{"timeoutSeconds" => limit})
+        assert run(opts(ctx, %{mode: :remove})) =~ "hubctl hub.setup --remove-antigravity"
+        assert run(opts(ctx, %{antigravity: :remove})) =~ "removed mcpServers.hub"
+        assert hub_now(ctx) == nil
       end
     end
   end

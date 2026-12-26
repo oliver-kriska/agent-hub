@@ -113,11 +113,8 @@ defmodule Hub.DoctorTest do
   test "OpenCode checks the config, inbox plugin and skill without running the harness", ctx do
     o = opts(ctx, %{opencode_exe: "/unused/opencode"})
     dir = o.opencode_config
-    empty = Hub.Doctor.checks(o)
-
-    for id <- ~w(opencode.plugin opencode.skill opencode.mcp) do
-      assert %{status: :warn, fix: "hubctl hub.setup --opencode"} = by_id(empty, id)
-    end
+    # nothing of the hub's there: one line, no warning
+    not_set_up!(o, "opencode", "--opencode")
 
     refute File.exists?(dir)
     path = Path.join(dir, "opencode.jsonc")
@@ -135,6 +132,32 @@ defmodule Hub.DoctorTest do
 
     assert by_id(checks, "opencode.allow").found =~ "hub_inbox"
     assert by_id(checks, "opencode.mcp").found =~ "~/.config/opencode/opencode.jsonc"
+
+    # taken out again: as before the setup, with the folder and the config still there
+    held = Map.new([path, Path.join(ctx.data, "hub-setup.json")], &{&1, File.read!(&1)})
+
+    links =
+      for l <- ~w(plugins/hub-inbox.ts skills/hub),
+          p = Path.join(dir, l),
+          do: {p, File.read_link!(p)}
+
+    ExUnit.CaptureIO.capture_io(fn ->
+      Hub.Setup.run(%{o | opencode: :remove, dry_run: false})
+    end)
+
+    assert File.exists?(path)
+    not_set_up!(o, "opencode", "--opencode")
+    # one part left behind is named again, with the others that are missing
+    [{plugin, target} | _] = links
+    File.ln_s!(target, plugin)
+    left = Hub.Doctor.checks(o)
+    assert %{status: :ok} = by_id(left, "opencode.plugin")
+    for id <- ~w(opencode.skill opencode.mcp), do: assert(%{status: :warn} = by_id(left, id))
+
+    File.rm!(plugin)
+    for {file, text} <- held, do: File.write!(file, text)
+    for {link, target} <- links, do: File.ln_s!(target, link)
+    assert %{status: :ok} = by_id(Hub.Doctor.checks(o), "opencode.skill")
     File.rm!(Path.join(dir, "plugins/hub-inbox.ts"))
     assert %{status: :warn, fix: fix} = by_id(Hub.Doctor.checks(o), "opencode.plugin")
     assert fix =~ "hubctl hub.setup --opencode"
@@ -160,6 +183,36 @@ defmodule Hub.DoctorTest do
     assert File.read!(path) == other
   end
 
+  # one line for a harness that is there while nothing of the hub's is
+  defp not_set_up!(opts, harness, flag) do
+    checks = Hub.Doctor.checks(opts)
+    assert %{status: :skipped, fix: nil, found: found} = by_id(checks, harness)
+    assert found =~ "the hub is not set up for it (hubctl hub.setup #{flag} does that)"
+    assert for(%{id: id} <- checks, String.starts_with?(id, harness <> "."), do: id) == []
+  end
+
+  test "Codex and Antigravity with nothing of the hub's: one line each; with a part, the rest is named",
+       ctx do
+    config = Path.join(ctx.home, ".codex/config.toml")
+    write!(config, "model = \"x\"\n")
+    not_set_up!(opts(ctx), "codex", "--codex")
+    write!(config, "[mcp_servers.hub]\ncommand = \"/other\"\n")
+    checks = Hub.Doctor.checks(opts(ctx))
+    assert %{status: :ok} = by_id(checks, "codex")
+    for id <- ~w(codex.mcp codex.hooks), do: assert(%{status: :warn} = by_id(checks, id))
+
+    dir = Hub.Setup.Antigravity.config_dir(ctx.home)
+    write!(Path.join(dir, "mcp_config.json"), "")
+    not_set_up!(opts(ctx), "antigravity", "--antigravity")
+    entry = %{"hub" => Hub.Setup.Antigravity.hook(@client, false)}
+    write!(Path.join(dir, "hooks.json"), Jason.encode!(entry))
+    checks = Hub.Doctor.checks(opts(ctx))
+    assert %{status: :ok} = by_id(checks, "antigravity.hook")
+
+    for id <- ~w(antigravity.mcp antigravity.skill),
+        do: assert(%{status: :warn} = by_id(checks, id))
+  end
+
   test "codex.mcp: an older table of the hub's, and the command that updates it", ctx do
     write!(
       Path.join(ctx.home, ".codex/config.toml"),
@@ -178,7 +231,7 @@ defmodule Hub.DoctorTest do
   test "one line per harness for --allow-tools: no rule is ok; a tool a later release added warns",
        ctx do
     File.mkdir_p!(Path.join(ctx.home, ".claude"))
-    File.mkdir_p!(Path.join(ctx.home, ".codex"))
+    write!(Path.join(ctx.home, ".codex/config.toml"), "[mcp_servers.hub]\ncommand = \"/x/hub\"\n")
     settings = Path.join(ctx.home, ".claude/settings.json")
     checks = Hub.Doctor.checks(opts(ctx))
 
@@ -656,7 +709,55 @@ defmodule Hub.DoctorTest do
 
       assert fix ==
                "install `codex` where the hub finds it, or set HUB_CODEX_BIN to its full path and " <>
-                 "run `brew services restart agent-hub` when no turn is running, or take the endpoint out: hubctl hub.unregister NAME"
+                 "run `brew services restart agent-hub` when no turn is running, or take the endpoint out: hubctl hub.unregister codex-a"
+    end
+
+    test "several endpoints: the command for the first, and the names of the others", ctx do
+      assert %{fix: fix} =
+               programs!(ctx, %{}, %{"endpoints" => ["codex-a", "codex-b", "codex-c"]})
+
+      assert String.ends_with?(
+               fix,
+               "or take the endpoints out: hubctl hub.unregister codex-a, and the same for codex-b, codex-c"
+             )
+    end
+
+    # the program, the variable, and the file where its name differs
+    for {title, row, status, line} <- [
+          {"another file", %{}, :ok, ", the file `true` (for amp-a);"},
+          {"a file of its name", %{"file" => "amp"}, :ok, " (for amp-a);"},
+          {"no endpoint", %{"endpoints" => []}, :ok, ", the file `true` (no endpoint needs it);"},
+          {"not found", %{"found" => false}, :warn,
+           ", the file `true` (or it cannot be run), so it cannot run a turn for amp-a;"}
+        ] do
+      @row Map.merge(
+             %{"by_path" => true, "found" => true, "file" => "true", "endpoints" => ["amp-a"]},
+             row
+           )
+      @status status
+      @line "`amp` #{if row["found"] == false, do: "NOT "}found where HUB_AMP_BIN names it" <>
+              line
+
+      test "named by a path: #{title}", ctx do
+        assert %{status: @status, found: found} = programs!(ctx, @row, %{})
+        assert found =~ @line
+      end
+    end
+
+    test "one whose first line names a program by a path that is not there: a warning", ctx do
+      assert %{status: :warn, found: found, fix: fix} =
+               programs!(ctx, %{}, %{
+                 "found" => true,
+                 "needs" => "node",
+                 "needs_by_path" => true,
+                 "endpoints" => ["codex-a"]
+               })
+
+      assert found =~
+               "`codex` found, but the `node` its first line names by its path is not there or " <>
+                 "cannot be run, so it cannot run a turn for codex-a"
+
+      assert fix == "install `codex` again, or the `node` that the first line of its file names"
     end
 
     test "one named by its path and one by its name, both missing: a fix for each", ctx do
@@ -916,13 +1017,36 @@ defmodule Hub.DoctorTest do
       assert %{status: :ok} = by_id(Hub.Doctor.checks(opts(ctx)), "antigravity.mcp")
 
       {_, earlier} = pop_in(doc, ["mcpServers", "hub", "timeoutSeconds"])
-      File.write!(path, Jason.encode!(earlier))
-      checks = Hub.Doctor.checks(opts(ctx))
+      limit = &put_in(doc, ["mcpServers", "hub", "timeoutSeconds"], &1)
 
-      assert %{status: :warn, found: found, fix: fix} = by_id(checks, "antigravity.mcp")
-      assert found =~ "without timeoutSeconds (Antigravity cuts a wait at 180 s)"
-      assert fix =~ "--antigravity, then restart open agy sessions"
-      assert %{status: :ok} = by_id(checks, "antigravity.listen")
+      # 0 is Antigravity's default too
+      for doc <- [earlier, limit.(0)] do
+        File.write!(path, Jason.encode!(doc))
+        checks = Hub.Doctor.checks(opts(ctx))
+
+        assert %{status: :warn, found: found, fix: fix} = by_id(checks, "antigravity.mcp")
+        assert found =~ "without timeoutSeconds or with 0 (Antigravity cuts a wait at 180 s)"
+        assert fix =~ "--antigravity, then restart open agy sessions"
+        assert %{status: :ok} = by_id(checks, "antigravity.listen")
+      end
+
+      # a limit of the user's own is theirs
+      for own <- [60, 900, -1] do
+        File.write!(path, Jason.encode!(limit.(own)))
+        assert %{status: :ok} = by_id(Hub.Doctor.checks(opts(ctx)), "antigravity.mcp")
+      end
+
+      # one that is no limit is named; the entry is still this install's
+      for bad <- ["630", nil, %{"call" => 630}, -5] do
+        File.write!(path, Jason.encode!(limit.(bad)))
+        checks = Hub.Doctor.checks(opts(ctx))
+        assert %{status: :warn, found: found, fix: fix} = by_id(checks, "antigravity.mcp")
+        assert found =~ "the timeoutSeconds of mcpServers.hub is not a whole number above 0"
+        refute found =~ "not this install's"
+        assert fix =~ "take that line out, then hubctl hub.setup --antigravity"
+        # whether it listens is known all the same
+        assert %{status: :ok} = by_id(checks, "antigravity.listen")
+      end
     end
 
     test "both with --listen, as recorded: ok; not recorded: named", ctx do
