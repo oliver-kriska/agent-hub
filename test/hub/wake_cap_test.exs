@@ -1314,6 +1314,7 @@ defmodule Hub.WakeCapTest do
     c = send_call("boss")
     offer(c)
     assert ids(got(a, ref)) == [c.id]
+    eventually(fn -> call!(c.id).status == "delivered" end)
     assert %Call{status: "delivered", to_session: ^n} = call!(c.id)
     # the batch's path: the cap let go of what it held
     assert held_ids({:session, n}) == MapSet.new()
