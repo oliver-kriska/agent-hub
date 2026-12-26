@@ -271,7 +271,7 @@ defmodule HubMcpRouted do
   defp loop(state) do
     receive do
       {:stdin, line} -> loop(HubMcp.safely(String.trim(line), state, &line/2))
-      :eof -> System.halt(0)
+      :eof -> :erlang.halt(0, flush_timeout: 1_000)
       # the name and secret the process connection holds: the conversations attach with it,
       # also those started before it changed (refused with the old one after a `--takeover`)
       {:held, _name, secret} -> loop(held(%{state | holder_wait: 2_000}, secret))
@@ -596,7 +596,7 @@ defmodule HubMcpRouted do
 
   defp result(id, text), do: respond(id, %{"content" => [%{"type" => "text", "text" => text}], "isError" => true})
   defp respond(id, result), do: out(%{"jsonrpc" => "2.0", "id" => id, "result" => result})
-  defp out(map), do: IO.write([JSON.encode!(map), "\n"])
+  defp out(map), do: HubMcp.out(map)
   defp log(msg), do: IO.write(:stderr, "[hub-mcp] " <> HubCli.terminal(msg) <> "\n")
 end
 

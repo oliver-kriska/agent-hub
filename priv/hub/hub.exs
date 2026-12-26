@@ -174,7 +174,7 @@ defmodule HubParts do
         missing ->
           IO.write(:stderr, "hub: this client is incomplete: #{Enum.join(missing, ", ")} " <>
             "not found; check it out or install it again\n")
-          System.halt(1)
+          :erlang.halt(1, flush_timeout: 1_000)
       end
     end
 
@@ -299,9 +299,13 @@ defmodule HubCli do
       opts[:by] != nil and args != ["stats"] -> bad_usage("--by is an option of stats only")
       why = opts[:by] && HubStats.by_error(opts[:by]) -> bad_usage(why)
       args == ["doctor"] -> HubDoctor.run(socket, opts)
-      # One server serves several conversations. Each call must identify its own session.
-      args == ["mcp"] and opts[:harness] in ~w(antigravity opencode) -> preload(); HubMcpRouted.main(socket, explicit, opts)
-      args == ["mcp"] -> preload(); HubMcp.main(socket, HubName.plan(explicit, :mcp, opts), opts)
+      args == ["mcp"] ->
+        preload()
+        HubMcp.watch_main()
+        # One server serves several conversations. Each call must identify its own session.
+        if opts[:harness] in ~w(antigravity opencode),
+          do: HubMcpRouted.main(socket, explicit, opts),
+          else: HubMcp.main(socket, HubName.plan(explicit, :mcp, opts), opts)
       # takes no name: neither --as nor the pane's is looked up
       args == ["tail"] -> preload(); Tail.run(socket, opts)
       args == ["held"] -> HeldList.run(socket, opts)
@@ -388,7 +392,7 @@ defmodule HubCli do
       if root && not File.dir?(Path.join(root, "lib")) do
         IO.write(:stderr, "hub: the release this client ran from (#{root}) is gone, most likely " <>
           "replaced by an upgrade; start the client again\n")
-        System.halt(1)
+        :erlang.halt(1, flush_timeout: 1_000)
       else
         :erlang.raise(kind, reason, stack)
       end
@@ -1925,7 +1929,7 @@ defmodule HubCli do
 
   def die(msg) do
     warn(msg)
-    System.halt(1)
+    :erlang.halt(1, flush_timeout: 1_000)
   end
 
   def tool_names, do: @tool_names
