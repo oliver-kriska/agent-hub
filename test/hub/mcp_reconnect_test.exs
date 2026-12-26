@@ -29,8 +29,10 @@ defmodule Hub.McpReconnectTest do
 
     # nobody asks: the second attach comes by itself, after about 2 s. The one limit here that
     # is no child's wait: it must stay under the 30 s that a refusal waits
-    close(attach_line())
+    # the time is taken before the close: a pause between the two then adds to it
+    first = attach_line()
     closed = now()
+    close(first)
     second = attach_line(25_000)
     assert now() - closed >= 1_500
     close(second)
