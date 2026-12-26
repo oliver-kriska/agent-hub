@@ -331,10 +331,14 @@ defmodule Hub.StatusWaitTest do
 
     for who <- [ctx.alice, ctx.bob, ctx.bob, reader], id <- ids do
       {text, false} = call_tool(who, "status", %{"call_id" => id})
+      hint = JSON.decode!(text)["hint"]
 
-      if who == reader,
-        do: assert(JSON.decode!(text)["hint"] =~ "hub --as status-watcher status #{id} --wait"),
-        else: refute(JSON.decode!(text)["hint"])
+      if who == reader do
+        assert hint =~ "hub --as status-watcher status #{id} --wait 50"
+        assert hint =~ "wait_seconds: 50"
+      else
+        refute hint
+      end
     end
 
     assert {_, false} = call_tool(ctx.alice, "status", %{"wait_seconds" => 0})
@@ -434,6 +438,28 @@ defmodule Hub.StatusWaitTest do
     assert_wakes_once(ctx, hold, fn ->
       Hub.Adapter.Session.held_event(Hub.repo().get!(Hub.Call, id))
     end)
+  end
+
+  test "a hold missing from inbox during a retry is still the same hold", ctx do
+    {_, false} = call_tool(ctx.alice, "ask", %{"to" => "status-worker", "request" => "other"})
+    id = String.to_integer(await_event(ctx.bob)["meta"]["call_id"])
+    eventually(fn -> Hub.repo().get!(Hub.Call, id).status == "delivered" end)
+    {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => id, "text" => "Really?"})
+    await_dispatches()
+    assert status(ctx.alice, ctx.args)["other_mail"]
+
+    # Put the next wait between show_held's stamp and its offer.
+    call = from c in Hub.Call, where: c.id == ^id
+    Hub.repo().update_all(call, set: [held_shown_at: DateTime.utc_now()])
+    assert Hub.inbox("status-watcher").held == []
+    ref = start_wait(ctx.alice, ctx.args)
+    Hub.Presence.offer("status-watcher", Hub.Adapter.Session.held_event(Hub.repo().one!(call)))
+    Hub.repo().update_all(call, set: [held_shown_at: nil])
+    assert {:error, :timeout} = recv(ctx.alice, 150)
+
+    {_, false} = call_tool(ctx.bob, "progress", %{"call_id" => id, "text" => "resuming"})
+    {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => id, "text" => "Another question?"})
+    assert finish_wait(ctx.alice, ref)["other_mail"]
   end
 
   test "a call that expires during a wait ends it with that outcome", ctx do

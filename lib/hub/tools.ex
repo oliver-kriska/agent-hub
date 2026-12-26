@@ -1581,8 +1581,8 @@ defmodule Hub.Tools do
   end
 
   defp wait_status_mail({name, number, id} = key, until, held_at) do
-    mail = status_mail(Hub.inbox(name, number), id)
     seen = Hub.Presence.status_seen({:mail, key}) || MapSet.new()
+    mail = status_mail(Hub.inbox(name, number), id, seen)
 
     # Forget only what an inbox read took. Capped mail is still new when a wake frees.
     known = MapSet.intersection(mail, seen)
@@ -1614,7 +1614,7 @@ defmodule Hub.Tools do
 
   # Match live offers by kind, call and (for repeatable notices) which item. An existing
   # request or hold on the watched call is part of its status, not other mail.
-  defp status_mail(inbox, id) do
+  defp status_mail(inbox, id, seen) do
     Enum.concat([
       for(
         c <- inbox.requests,
@@ -1639,6 +1639,31 @@ defmodule Hub.Tools do
       )
     ])
     |> MapSet.new()
+    |> keep_offered_holds(seen)
+  end
+
+  # `show_held` stamps a hold before offering it, then clears the stamp if nobody took
+  # it. An inbox read in between must not forget the hold and wake again on its retry.
+  # Keep only the exact holds still open, never a later hold on the same call.
+  defp keep_offered_holds(mail, seen) do
+    missing = for {"held", id, _} = item <- seen, item not in mail, do: int(id)
+
+    if missing == [] do
+      mail
+    else
+      holds =
+        Hub.repo().all(
+          from c in Call,
+            where: c.id in ^missing and c.status == "delivered" and not is_nil(c.held_at),
+            select: {c.id, c.held_at}
+        )
+
+      for {id, at} <- holds,
+          item = {"held", to_string(id), DateTime.to_iso8601(at)},
+          item in seen,
+          into: mail,
+          do: item
+    end
   end
 
   # Check just the watched row each second. Only a freed wake needs another inbox read.
@@ -1680,7 +1705,7 @@ defmodule Hub.Tools do
 
               _ ->
                 # A listener may already have taken this offer. Include it either way.
-                current = status_mail(Hub.inbox(name, number), id)
+                current = status_mail(Hub.inbox(name, number), id, mail)
                 {:other_mail, MapSet.put(current, item)}
             end
         end
@@ -1782,7 +1807,7 @@ defmodule Hub.Tools do
            Map.put(
              view,
              :hint,
-             "Instead of polling, use `hub#{as(ep.name)} status #{c.id} --wait 60` (MCP: `wait_seconds: 60`)."
+             "Instead of polling, use `hub#{as(ep.name)} status #{c.id} --wait 50` (MCP: `wait_seconds: 50`)."
            ),
          else: view
 

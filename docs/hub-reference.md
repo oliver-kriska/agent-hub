@@ -1626,8 +1626,8 @@ hub --as alice inbox
 
 `inbox` lists alice's answers; `status ID` shows one call.
 
-If you already have the call number, use `hub --as alice status ID --wait 60` instead of
-polling (MCP: `status` with `call_id` and `wait_seconds`, up to 600 seconds). It returns the
+If you already have the call number, use `hub --as alice status ID --wait 50` instead of
+polling (MCP: `status` with `call_id` and `wait_seconds: 50`, up to 600 seconds). It returns the
 usual JSON when the call closes, a hold starts or ends, other mail arrives or time runs
 out. `timed_out` is true only in the last case. If `status ID` hasn't shown this session
 the current hold yet, the wait returns it immediately, once. The wake cap can delay a new

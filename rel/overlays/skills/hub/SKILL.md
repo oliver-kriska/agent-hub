@@ -158,8 +158,8 @@ paths, the question and what you want back.
   while nothing there was listening for it.
 - After a compaction look at `status` before you ask again: `answered_lately` lists the answers
   handed to you in the last hour, `answers_waiting` those that wait in `inbox`.
-- Already have the call number? Use `status ID --wait 60` instead of polling (MCP: `status`
-  with `call_id` and `wait_seconds`, up to 600). It returns on an outcome, the start or end
+- Already have the call number? Use `status ID --wait 50` instead of polling (MCP: `status`
+  with `call_id` and `wait_seconds: 50`, up to 600). It returns on an outcome, the start or end
   of a hold, other mail or timeout (`timed_out: true`). A hold `status ID` hasn't shown you
   yet returns once, subject to the wake cap. The wait takes nothing. On `other_mail: true`,
   read `inbox` before waiting again: the same mail won't wake this session twice for this
