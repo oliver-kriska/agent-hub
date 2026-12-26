@@ -1,6 +1,6 @@
 defmodule Hub.AttachAgainTest do
   # A client's attach that the hub closed before its welcome (the client was held up on a loaded
-  # machine) is made again at once: the question for the name the hub holds is asked again, and
+  # machine) is made again after a short pause: the question for the name the hub holds is asked again, and
   # the process lists are not read again.
   use Hub.DataCase, async: false
 
@@ -28,9 +28,15 @@ defmodule Hub.AttachAgainTest do
 
     assert said =~ "this agent is first-name already; the pane's name pane-name is not taken"
 
-    # closed twice: no answer, as before, and no third question
+    # Two closes still leave time for another attempt, with a pause after each close.
     replies(path, [nil, nil, welcome])
-    assert %{name: "pane-name", source: "pane"} = HubName.settle(plan, path)
+    start = System.monotonic_time(:millisecond)
+
+    capture_io(:stderr, fn ->
+      assert %{name: nil, source: "folder"} = HubName.settle(plan, path)
+    end)
+
+    assert System.monotonic_time(:millisecond) - start >= 450
   end
 
   test "in an `agy` terminal with no agent above it, ps is read once for all attaches" do

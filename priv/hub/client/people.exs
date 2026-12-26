@@ -46,26 +46,12 @@ defmodule Tail do
   end
 
   defp session(st, lost) do
-    case :gen_tcp.connect({:local, st.socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000) do
-      {:ok, sock} ->
-        # judged after connect, as an attach is: nothing secret goes out, but what comes back
-        # is shown to a person as what agents said
-        if why = HubCli.trust_error(st.socket), do: HubCli.die(HubCli.untrusted(st.socket, why))
-        start(sock, st, lost)
-
-      {:error, reason} ->
-        {:lost, HubCli.unreachable(st.socket, reason), st, false}
-    end
-  end
-
-  defp start(sock, st, lost) do
     first =
       %{"type" => "tail", "after" => st.cursor, "n" => st.n, "name" => st.name, "call" => st.call,
         "channel" => st.channel, "follow" => st.follow}
       |> Map.reject(fn {_, v} -> is_nil(v) end)
 
-    with :ok <- HubCli.send_line(sock, first),
-         {:ok, %{"type" => "tail_welcome"} = w} <- HubCli.recv(sock, 60_000) do
+    with {:ok, w, sock} <- HubCli.read_query(st.socket, first) do
       Process.put({HubCli, :hub_build}, w["build"])
       Process.put({HubCli, :hub_upgrade}, w["upgrade"])
       # an older hub ignores a filter it does not know and would show every event
@@ -82,7 +68,6 @@ defmodule Tail do
         HubCli.die("the hub at #{st.socket} runs a version without tail; restart it on this version")
 
       {:ok, %{"type" => "rejected", "retry" => true, "reason" => why}} ->
-        :gen_tcp.close(sock)
         {:lost, why, st, false}
 
       {:ok, %{"type" => "rejected", "reason" => why}} ->
@@ -91,8 +76,10 @@ defmodule Tail do
       {:ok, other} ->
         HubCli.die("unexpected reply from the hub: #{inspect(other)}")
 
+      {:unreachable, reason} ->
+        {:lost, HubCli.unreachable(st.socket, reason), st, false}
+
       {:error, reason} ->
-        :gen_tcp.close(sock)
         {:lost, "connection lost (#{inspect(reason)})", st, false}
     end
   end
@@ -291,16 +278,8 @@ defmodule ChannelList do
     if why = HubCli.socket_path_error(socket), do: HubCli.die(why)
     :io.setopts(:standard_io, encoding: :unicode)
 
-    sock =
-      case :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000) do
-        {:ok, sock} -> sock
-        {:error, reason} -> HubCli.die(HubCli.unreachable(socket, reason))
-      end
-
-    if why = HubCli.trust_error(socket), do: HubCli.die(HubCli.untrusted(socket, why))
-
-    with :ok <- HubCli.send_line(sock, %{"type" => "channels"}),
-         {:ok, %{"type" => "channels_list", "channels" => channels} = list} when is_list(channels) <- HubCli.recv(sock, 60_000) do
+    with {:ok, %{"type" => "channels_list", "channels" => channels} = list} when is_list(channels) <-
+           HubCli.read_query(socket, %{"type" => "channels"}) do
       Process.put({HubCli, :hub_build}, list["build"])
       Process.put({HubCli, :hub_upgrade}, list["upgrade"])
       HubCli.stale_warning()
@@ -934,22 +913,12 @@ defmodule HubStats do
     if why = HubCli.socket_path_error(socket), do: HubCli.die(why)
     :io.setopts(:standard_io, encoding: :unicode)
 
-    sock =
-      case :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000) do
-        {:ok, sock} -> sock
-        {:error, reason} -> HubCli.die(HubCli.unreachable(socket, reason))
-      end
-
-    # judged after connect, as a tail is: what comes back is shown to a person
-    if why = HubCli.trust_error(socket), do: HubCli.die(HubCli.untrusted(socket, why))
-
     question =
       %{"type" => "stats", "days" => opts[:days], "since" => opts[:since], "older_minutes" => opts[:older],
         "attempts" => opts[:attempts], "overdue_minutes" => opts[:overdue]}
       |> Map.reject(fn {_, v} -> is_nil(v) end)
 
-    with :ok <- HubCli.send_line(sock, question),
-         {:ok, %{"type" => "stats", "stats" => %{} = stats}} <- HubCli.recv(sock, 60_000) do
+    with {:ok, %{"type" => "stats", "stats" => %{} = stats}} <- HubCli.read_query(socket, question) do
       cond do
         # An older hub ignores since and returns its default day instead.
         opts[:since] && stats["days"] ->
@@ -1286,17 +1255,8 @@ defmodule HeldList do
     if why = HubCli.socket_path_error(socket), do: HubCli.die(why)
     :io.setopts(:standard_io, encoding: :unicode)
 
-    sock =
-      case :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000) do
-        {:ok, sock} -> sock
-        {:error, reason} -> HubCli.die(HubCli.unreachable(socket, reason))
-      end
-
-    # judged after connect, as a tail is: what comes back is shown to a person
-    if why = HubCli.trust_error(socket), do: HubCli.die(HubCli.untrusted(socket, why))
-
-    with :ok <- HubCli.send_line(sock, %{"type" => "held"}),
-         {:ok, %{"type" => "held_list", "calls" => calls} = list} when is_list(calls) <- HubCli.recv(sock, 60_000) do
+    with {:ok, %{"type" => "held_list", "calls" => calls} = list} when is_list(calls) <-
+           HubCli.read_query(socket, %{"type" => "held"}) do
       Process.put({HubCli, :hub_build}, list["build"])
       Process.put({HubCli, :hub_upgrade}, list["upgrade"])
       HubCli.stale_warning()
@@ -1473,15 +1433,6 @@ defmodule HubExport do
 
   # One page on its own connection, like `held`.
   defp page(socket, what, cursor, range, extra \\ %{}) do
-    sock =
-      case :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000) do
-        {:ok, sock} -> sock
-        {:error, reason} -> HubCli.die(HubCli.unreachable(socket, reason))
-      end
-
-    # judged after connect, as a tail is: what comes back is written for a person
-    if why = HubCli.trust_error(socket), do: HubCli.die(HubCli.untrusted(socket, why))
-
     line =
       %{"type" => "export", "what" => what, "after" => cursor,
         "since" => range[:since] && DateTime.to_iso8601(range.since),
@@ -1489,10 +1440,7 @@ defmodule HubExport do
       |> Map.merge(extra)
       |> Map.reject(fn {_, v} -> is_nil(v) end)
 
-    result = with :ok <- HubCli.send_line(sock, line), do: HubCli.recv(sock, 60_000)
-    :gen_tcp.close(sock)
-
-    case result do
+    case HubCli.read_query(socket, line) do
       {:ok, %{"type" => "export_page"} = page} ->
         page
 

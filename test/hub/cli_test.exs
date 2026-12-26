@@ -483,6 +483,67 @@ defmodule Hub.CliTest do
     end
   end
 
+  @tag :tmp_dir
+  @tag timeout: 6 * Hub.Test.Helpers.child_wait_ms()
+  test "read-only commands retry a close before the first reply, including each export page",
+       %{tmp_dir: tmp} do
+    # Export refuses a destination under the socket's directory.
+    path = Path.join(tmp, "data/hub.sock")
+    File.mkdir!(Path.dirname(path))
+    File.chmod!(Path.dirname(path), 0o700)
+    test = self()
+
+    fake_hub(path, fn sock ->
+      {:ok, line} = :gen_tcp.recv(sock, 0, child_wait_ms())
+      %{"type" => type} = msg = JSON.decode!(line)
+      key = msg["what"] || type
+      send(test, {:read, key})
+
+      # Close the first connection for each query. Only its identical retry gets an answer.
+      if Process.put(key, msg) == msg do
+        case type do
+          "held" ->
+            send_line(sock, %{type: "held_list", calls: []})
+
+          "stats" ->
+            send_line(sock, %{type: "stats", stats: %{days: 1}})
+
+          "channels" ->
+            send_line(sock, %{type: "channels_list", channels: []})
+
+          "export" ->
+            send_line(sock, %{type: "export_page", more: false})
+
+          "tail" ->
+            send_line(sock, %{type: "tail_welcome"})
+            send_line(sock, %{type: "caught_up", id: 1})
+        end
+      end
+    end)
+
+    attempts =
+      for args <- [
+            ["tail", "--no-follow"],
+            ["held", "--json"],
+            ["stats", "--json"],
+            ["channels", "--json"],
+            ["export", Path.join(tmp, "out")]
+          ] do
+        {out, code} =
+          System.cmd("elixir", [@client, "--socket", path | args], stderr_to_stdout: true)
+
+        {hd(args), code, out}
+      end
+
+    assert Enum.all?(attempts, fn {_, code, _} -> code == 0 end), inspect(attempts)
+
+    for key <- ~w(tail held stats channels threads posts),
+        _ <- 1..2,
+        do: assert_received({:read, ^key})
+
+    refute_received {:read, _}
+  end
+
   # A hub that closes a connection with no welcome (it restarts) or says it is busy: the attach is
   # made again, and the ask is sent once, after the welcome. HOW is what each connection meets.
   @tag timeout: 180_000

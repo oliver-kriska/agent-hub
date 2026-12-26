@@ -1019,6 +1019,37 @@ defmodule HubCli do
     end
   end
 
+  # Read-only queries have no attach. As with attach, give the first close its own
+  # two seconds. Only a tail keeps reading after the first reply.
+  def read_query(socket, %{"type" => type} = line) do
+    case connect(socket) do
+      {:ok, sock} ->
+        retry_closed(socket, sock, fn sock ->
+          if why = trust_error(socket), do: die(untrusted(socket, why))
+          reply = with :ok <- send_line(sock, line), do: recv(sock, 60_000)
+
+          case reply do
+            {:ok, %{"type" => "tail_welcome"} = welcome} when type == "tail" -> {:ok, welcome, sock}
+            _ -> :gen_tcp.close(sock); reply
+          end
+        end)
+
+      {:error, reason} when type == "tail" -> {:unreachable, reason}
+      {:error, reason} -> die(unreachable(socket, reason))
+    end
+  end
+
+  # The caller closes each failed socket and checks trust on every new connection.
+  def retry_closed(socket, sock, query, until \\ nil) do
+    case query.(sock) do
+      {:error, reason} = closed when reason in [:closed, @closed_early] ->
+        until = until || attach_until()
+        if next = connect_again(socket, until), do: retry_closed(socket, next, query, until), else: closed
+
+      reply -> reply
+    end
+  end
+
   @doc """
   The Rex pane block an attach of `plan` with the session keys `numbered` sends: the plan's
   (`HubName.plan/3`), unless the keys are a child session's (an Antigravity subagent's

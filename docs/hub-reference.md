@@ -1634,6 +1634,9 @@ the hub restarts, or when the machine is so loaded that the command needs more t
 from connecting to saying who it is: the hub waits no longer for that. If no try gets a welcome
 the command ends with exit status 1 and "no welcome from the hub (:closed); nothing was sent,
 run the command again". With no hub at all it fails at once ("cannot reach the hub at …").
+The same two-second retry window applies when a connection closes before the first reply
+to `tail`, `held`, `stats`, `channels`, each page of `export` or a lookup of the name the
+hub holds for a pane.
 
 An answer that arrives while the ask is away is pushed to any other connection of alice's
 that takes pushes, such as an MCP server started with `--push`. Back, the ask then prints
