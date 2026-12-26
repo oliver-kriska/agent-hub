@@ -18,8 +18,9 @@ defmodule Hub.Setup.AllowTest do
   # whose `agents` description no longer lists the old project's agents; by usage-improvements,
   # which added the tool `tell`, `answer`'s `also`, the instructions' sentences on both, and an
   # `agents` that lists short rows and takes `full`, `harness` and `here`; and by status-wait,
-  # which added `wait_seconds` to `status`, explains unseen holds and says to read `inbox` on `other_mail`.
-  @texts_sha256 "712e1d2ae691ba3aac9513eb486c09a81724f9f6db748f0f1f131a69fd7c7d4a"
+  # which added `wait_seconds` to `status`, explains unseen holds and delivery notices, and
+  # says to read `inbox` on `other_mail`.
+  @texts_sha256 "223ae17156214240b277a2e9342075a243d6eb2990e337e47de1aa82314b0b9c"
 
   setup %{tmp_dir: tmp} do
     home = Path.join(tmp, "home")

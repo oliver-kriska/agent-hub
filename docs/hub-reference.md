@@ -462,9 +462,9 @@ Known limits:
     callee put one of the session's own calls on hold. The same item reaching two connections of
     one session counts once; another item on the same call (a later note, a new hold) counts
     again.
-  - **Never held:** answers to the session's own asks, a hold that ends the session's own
-    waiting `ask`, and the hub's notices that one of its calls was not delivered or that its
-    callee's session is not running. Over the cap they come
+  - **Never held:** answers to the session's own asks, a hold that ends a waiting `ask`,
+    the start or end of a hold on the call `status` is waiting for, and the hub's notices
+    that a call was not delivered or its callee's session is not running. Over the cap they come
     alone: what other names sent stays held, and the batch says how many calls wait.
   - **Over the cap:** items stay queued, never dropped, and `inbox` lists them. A waiting session
     gets them as one batch when a wake frees; a push session gets them one at a time as wakes
@@ -1629,11 +1629,12 @@ hub --as alice inbox
 If you already have the call number, use `hub --as alice status ID --wait 50` instead of
 polling (MCP: `status` with `call_id` and `wait_seconds: 50`, up to 600 seconds). It returns the
 usual JSON when the call closes, a hold starts or ends, a delivery notice or other mail
-arrives, or time runs out. `timed_out` is true only in the last case. Each notice that this
-call hasn't reached its callee wakes the wait once with `notice: "undelivered"`. Only
-separate mail sets `other_mail: true`. If `status ID` hasn't shown this session
-the current hold yet, the wait returns it immediately, once. The wake cap can delay a new
-hold or other mail from another name, never the call's outcome. Replacing the question on
+arrives, or time runs out. `timed_out` is true only in the last case. Each delivery notice
+for this call wakes the wait once: `notice: "undelivered"` if it hasn't reached the callee,
+`notice: "not_running"` if the callee's session ended. Only separate mail sets
+`other_mail: true`. If `status ID` hasn't shown this session the current hold yet, the
+wait returns it immediately, once. The wake cap can delay other mail, never this call's
+outcome or the start or end of its hold. Replacing the question on
 the same hold doesn't wake a wait. Progress ends the wait only if it ends a hold. Zero
 seconds is plain `status`, without `timed_out`.
 

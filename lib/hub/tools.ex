@@ -1561,17 +1561,9 @@ defmodule Hub.Tools do
     reason =
       case Hub.call_id?(id) && status_open(id, ep.name) do
         {held_at} ->
-          cond do
-            is_nil(held_at) or Hub.Presence.status_seen({:held, key}) == held_at ->
-              wait_status_mail(key, until, held_at)
-
-            hold_capped?(key, DateTime.to_iso8601(held_at)) ->
-              # Its end must not wake us for a hold we never reported.
-              wait_status_mail(key, until, nil)
-
-            true ->
-              :changed
-          end
+          if is_nil(held_at) or Hub.Presence.status_seen({:held, key}) == held_at,
+            do: wait_status_mail(key, until, held_at),
+            else: :changed
 
         _ ->
           :immediate
@@ -1597,10 +1589,6 @@ defmodule Hub.Tools do
   end
 
   defp retry_at(deadline, ms), do: min(deadline, System.monotonic_time(:millisecond) + ms)
-
-  defp hold_capped?({name, number, id}, at) do
-    match?({:capped, _}, Hub.WakeCap.signal(name, number, [{"held", id, at}]))
-  end
 
   # The tuple distinguishes an open call with no hold from a closed or inaccessible call.
   defp status_open(id, name) do
@@ -1682,9 +1670,7 @@ defmodule Hub.Tools do
         :changed
 
       {:held, at} when at != held ->
-        if hold_capped?(key, at),
-          do: status_change(key, until, held_at, mail, check_at),
-          else: :changed
+        :changed
 
       {:other_mail, {kind, _, _} = item, to} ->
         # Presence already matched numbered readers. For bound mail to a reader without
@@ -1720,12 +1706,8 @@ defmodule Hub.Tools do
     end
   end
 
-  defp status_unchanged?({name, _, id} = key, held_at) do
-    case status_open(id, name) do
-      {^held_at} -> true
-      {%DateTime{} = at} -> hold_capped?(key, DateTime.to_iso8601(at))
-      _ -> false
-    end
+  defp status_unchanged?({name, _, id}, held_at) do
+    status_open(id, name) == {held_at}
   rescue
     _ in [DBConnection.ConnectionError, Exqlite.Error] -> true
   end
@@ -1782,6 +1764,8 @@ defmodule Hub.Tools do
              c.to_session == Hub.Numbers.of(ep),
            do: notes |> Enum.reject(& &1.shown) |> Hub.notes_told("status")
 
+        reply = status_reply(view, c, ep, reason)
+
         if c.held_at && c.status in Call.open_statuses() do
           key =
             case reason do
@@ -1792,7 +1776,7 @@ defmodule Hub.Tools do
           Hub.Presence.remember_status({:held, key}, c.held_at)
         end
 
-        status_reply(view, c, ep, reason)
+        reply
 
       _ ->
         {:reply, "no call #{args["call_id"]} of yours", true}
@@ -1816,7 +1800,12 @@ defmodule Hub.Tools do
 
   defp status_reply(view, c, _ep, {key, reason}) do
     open = c.status in Call.open_statuses()
-    view = Map.put(view, :timed_out, open and reason == :timeout)
+    # A new hold can land between the last timeout check and this read of the call.
+    timed_out =
+      open and reason == :timeout and
+        (is_nil(c.held_at) or Hub.Presence.status_seen({:held, key}) == c.held_at)
+
+    view = Map.put(view, :timed_out, timed_out)
 
     view =
       case reason do
@@ -1825,8 +1814,11 @@ defmodule Hub.Tools do
           id = to_string(c.id)
 
           Enum.reduce(new, view, fn
-            {"undelivered", ^id, _}, view -> Map.put(view, :notice, "undelivered")
-            _, view -> Map.put(view, :other_mail, true)
+            {kind, ^id, _}, view when kind in ~w(undelivered not_running) ->
+              Map.put(view, :notice, kind)
+
+            _, view ->
+              Map.put(view, :other_mail, true)
           end)
 
         _ ->

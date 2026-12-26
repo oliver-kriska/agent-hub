@@ -5,7 +5,9 @@ defmodule Hub.WakeCap do
   per session number, or per name for a connection without one (`key/1`).
 
   A wake is one hand-over to a connection: one reply to a wait (`inbox`/`next` with a wait,
-  which the Claude Code hook is), however many items it carries, or one pushed event. Only
+  which the Claude Code hook is), however many items it carries, or one pushed event.
+  A `status` wait counts a signal about other mail without taking it (`signal/3`), never
+  the start or end of a hold on the watched call. Only
   what other names start counts: #{Enum.join(~w(request cancelled note line held), ", ")}.
   Answers, `undelivered` and `not_running` are about the session's own calls: never counted,
   never held; over the cap a wait's batch carries them alone, and what other names sent stays
