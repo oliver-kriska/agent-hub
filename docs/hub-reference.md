@@ -104,7 +104,7 @@ MCP entries, or Claude Code, Codex or OpenCode permission rules at startup.
 | Codex | `--codex` adds `[mcp_servers.hub]` in `config.toml` (in `$CODEX_HOME`, else `~/.codex`), plus SessionStart and UserPromptSubmit hooks (`hub codex-hook`) in `hooks.json`. Review and trust them in `/hooks` before use. | `hub setup --remove-codex` |
 | Codex | `--codex --allow-tools` sets `approval_mode = "approve"` in `[mcp_servers.hub.tools.<tool>]` for the allowed tools. | `hub setup --codex --no-allow-tools` or `hub setup --remove-codex` |
 | Amp | Plain setup links `~/.config/amp/plugins/hub-inbox.ts` and prints `amp mcp add hub -- <hub> mcp --harness amp` for you to run. | `hub setup --remove` removes only the Amp plugin and Claude Code skill that setup linked or copied. Use `amp mcp remove hub` for the server. |
-| Antigravity CLI | `--antigravity` adds the server `hub` in `~/.gemini/config/mcp_config.json`, a hook `hub` on PreInvocation and Stop in `hooks.json`, and the skill link `~/.gemini/config/skills/hub`. | `hub setup --remove-antigravity` |
+| Antigravity CLI | `--antigravity` adds the server `hub`, with a `timeoutSeconds` above the hub's longest wait, in `~/.gemini/config/mcp_config.json`, a hook `hub` on PreInvocation and Stop in `hooks.json`, and the skill link `~/.gemini/config/skills/hub`. | `hub setup --remove-antigravity` |
 | Antigravity CLI | `--antigravity --allow-tools` adds `mcp(hub/TOOL)` rules in `~/.gemini/antigravity-cli/settings.json`. | `hub setup --remove-antigravity` removes all hub tool rules, including ones you added by hand. |
 | OpenCode | `--opencode` adds `mcp.hub`, with a `timeout` above the hub's longest wait, to `opencode.json` or `opencode.jsonc` and links `plugins/hub-inbox.ts` and `skills/hub` under `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`). `--allow-tools` adds exact `hub_TOOL` permissions. | `hub setup --opencode --no-allow-tools` removes recorded allows. `hub setup --remove-opencode` also removes the server and links. |
 
@@ -743,7 +743,8 @@ From a source checkout, the first line is `mix hub.register_codex reviewer SESSI
   HUB_CODEX_BIN that cannot be run, the text names that path instead. `HUB_CODEX_BIN` and
   `HUB_AMP_BIN` are read when the hub starts. `hub doctor` (`hub.programs`) and a warning in
   `hub.log` at the hub's start say it before a call fails, also when the hub misses the `node`
-  that a CLI installed with npm needs. To give a service the PATH, see
+  that a CLI installed with npm needs, or the program that the first line of the CLI's file
+  names. To give a service the PATH, see
   [Homebrew](hub-brew-install.md#or-start-it-at-login) or, for systemd, [Start](#start).
 - **When Codex itself cannot run the turn.** The call fails, with a reason the caller can
   read. Not logged in: "Codex is not
@@ -1292,8 +1293,9 @@ in its personal folder `~/.gemini/config/`:
   after 180 seconds by default, which would cut a longer `ask`, `inbox` or `status` wait. The
   number is also its limit for connecting (300 seconds by default). A hub that is not running
   does not keep `agy` waiting that long: the server answers it without the hub. An entry from an
-  earlier setup, without the limit, gets it when you run `hub setup --antigravity` again; a
-  whole number of your own stays. Your other servers stay as they are, in their order. The
+  earlier setup, without the limit, gets it when you run `hub setup --antigravity` again. A
+  limit of your own stays: a whole number above 0, or -1 for none (0 is Antigravity's default,
+  so it is replaced). Your other servers stay as they are, in their order. The
   file is written back in a plain layout (two spaces, one key per line); a string escape or
   a number may come back written another way that means the same.
 - `hooks.json`: one named hook, `hub`, on `PreInvocation` and `Stop`. It runs
@@ -1316,9 +1318,11 @@ An `agy` that is already running started the hub's server by itself within secon
 setup, when this was tried (1.5.25); whether it also picks up the hook without a restart is
 not known, so restart open `agy` sessions to be sure. A running one that took the server
 holds the folder's name, and one started after it in the same folder gets the name with
-`-2`. A later upgrade of the hub needs no setup step, because the entries name a path that does not
-change; an `agy` that stays open over the upgrade runs the new hook at once, and keeps its
-old hub server until it restarts.
+`-2`. The entries name a path that does not change, so they keep working after an upgrade of the
+hub. When a release writes something new there, as 0.1.13 does with `timeoutSeconds`, the hub
+does not add it by itself: `hub doctor` says so, and `hub setup --antigravity` adds it. An
+`agy` that stays open over the upgrade runs the new hook at once, and keeps its old hub server
+until it restarts.
 
 `hub setup --remove-antigravity` (alone, or with `--dry-run`) takes out what is the
 hub's own: that server, that hook and the skill link. Anything else named `hub` is left and
@@ -1476,8 +1480,8 @@ restarted. Add `--allow-tools` if you do not want to be asked for the new tool.
   Antigravity ends any tool call after 3 minutes by default (after 630 seconds with the setup
   that has no `--listen`), and a call it ends comes back as an error that starts a turn, so the
   limit has to be off. If you set a number of your own there, `--listen` refuses to replace
-  it. It is one setting per server: it is off for every hub tool call of that `agy` and for
-  connecting. The hub's server bounds its other calls itself: a call the hub does not answer ends with an error after
+  it: take that line out first (a -1 of your own is fine). It is one setting per server: it is
+  off for every hub tool call of that `agy` and for connecting. The hub's server bounds its other calls itself: a call the hub does not answer ends with an error after
   180 seconds, a waiting one (`inbox`, `ask` or `status` with `wait_seconds`) after its wait plus 60
   (the hub tools of every harness, from this release; not the `hub` command).
   The hook's command gets `--listen` too.
@@ -2585,8 +2589,10 @@ What it looks at:
   cap, and which folder names were taken again more than 10 times in the last hour
   (`hub.reclaims`, a `warn`: see "Folder names taken again" under `hub stats`).
   `hub.programs` is what the hub itself finds on its own PATH for the Amp and Codex threads
-  registered with it: a `warn` when a thread's program is missing there, with whether your
-  shell finds it and what to change. The hub says the same in `hub.log` when it starts. With
+  registered with it: a `warn` when a thread's program is missing there, or cannot start
+  because what its first line names is missing, with whether your shell finds it and what to
+  change. For a program that `HUB_AMP_BIN` or `HUB_CODEX_BIN` names it gives the variable and the
+  file's name, not the path. The hub says the same in `hub.log` when it starts. With
   `HUB_SOCKET` or `hub doctor --socket PATH` naming another socket it checks that one,
   as the client does, and says so. `hub.session` warns only when `ps` shows an agent
   (`claude`, `codex`, `amp`, `opencode` or `agy`) above the process answering on that socket.
@@ -2645,7 +2651,8 @@ What it looks at:
   Antigravity also whether the
   server entry and the hook agree about `--listen`, whether the settings `--listen` needs
   are there, and whether the files match the choice setup recorded. A harness you do not
-  have is one `skipped` line.
+  have is one `skipped` line. So are Codex, OpenCode and Antigravity when none of the hub's
+  parts is there: you never set the hub up for it, or took it out again.
 - **Who is online** (asked of the hub, which registers nothing for it). One line per
   harness with someone online: how many names, their sessions and how many listen; one
   `sessions` line when nobody is. And, when the Antigravity hook asks for `listen` and an

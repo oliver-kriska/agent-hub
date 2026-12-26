@@ -48,13 +48,16 @@ defmodule Hub.ProgramsTest do
 
     assert [amp, codex] = rows = Programs.seen()
     assert %{"program" => "amp", "by_path" => true, "found" => true, "endpoints" => []} = amp
+    assert %{"file" => "amp", "needs_by_path" => false} = amp
 
     assert codex == %{
              "program" => "no-such-codex",
+             "file" => nil,
              "env" => "HUB_CODEX_BIN",
              "by_path" => false,
              "found" => false,
              "needs" => nil,
+             "needs_by_path" => false,
              "endpoints" => ["p-codex"]
            }
 
@@ -68,6 +71,15 @@ defmodule Hub.ProgramsTest do
 
     assert [{"what HUB_AMP_BIN names is not there or cannot be run, " <> _, _}, _] =
              Programs.warnings()
+
+    # the file there can have any name: the row says whose program it is, and the file's name
+    other = Path.join(ctx.tmp_dir, "amp-2.sh")
+    File.write!(other, "#!/bin/sh\n")
+    File.chmod!(other, 0o755)
+    Application.put_env(:hub, :amp_bin, other)
+
+    assert %{"program" => "amp", "file" => "amp-2.sh", "found" => true} =
+             row(Programs.seen(), "HUB_AMP_BIN")
 
     # by its name: from the PATH
     Application.put_env(:hub, :amp_bin, "sh")
@@ -171,6 +183,41 @@ defmodule Hub.ProgramsTest do
     # one it finds; a program by its path; an option it does not know; no script
     for line <- ["#!/usr/bin/env sh", "#!/bin/sh", "#!/usr/bin/env -i no-such-node", "\x7fELF"],
         do: assert(needs.(line) == nil, line)
+  end
+
+  test "nor can a script whose first line names a program by a path where none can be run",
+       ctx do
+    thread!("p-amp", "amp_thread", @amp, ctx.tmp_dir)
+    plain = Path.join(ctx.tmp_dir, "node")
+    File.write!(plain, "")
+
+    for {line, name} <- [
+          {"#!/no/such/node", "node"},
+          {"#! /no/such/node --flag", "node"},
+          # there, but not one to run
+          {"#!#{plain}", "node"},
+          {"#!#{ctx.tmp_dir}", Path.basename(ctx.tmp_dir)}
+        ] do
+      File.write!(ctx.there, line <> "\nrest\n")
+      assert [%{"needs" => ^name, "needs_by_path" => true}] = Programs.missing(Programs.seen())
+      assert [{why, fix}] = Programs.warnings()
+
+      assert why =~
+               "`amp` cannot start: the `#{name}` its first line names by its path is not there or cannot be run"
+
+      # another PATH would not help, and the hub looks again at every turn
+      refute fix =~ "PATH"
+      refute fix =~ "restart"
+      assert fix =~ "install `amp` again"
+      refute why <> fix =~ ctx.tmp_dir
+      # and so it is: the system does not start it
+      assert {_, code} = System.cmd("/bin/sh", ["-c", ctx.there], stderr_to_stdout: true)
+      assert code in [126, 127]
+    end
+
+    File.chmod!(plain, 0o755)
+    File.write!(ctx.there, "#!#{plain}\n")
+    assert Programs.missing(Programs.seen()) == []
   end
 
   test "the hub's `held` answer carries them, without a path", ctx do

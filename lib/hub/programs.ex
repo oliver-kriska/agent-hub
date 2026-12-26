@@ -16,9 +16,10 @@ defmodule Hub.Programs do
 
   @doc """
   One row for each kind of thread the hub can run: the `program`, the variable that can name it
-  by path (`env`; `by_path`: it does), whether the hub found it, what it `needs` that the hub
-  does not find (`node`, for a CLI installed with npm; else nil), and the `endpoints` that need
-  it. String keys: the row goes over the socket as it is.
+  by path (`env`; `by_path`: it does, and `file` is the name of the file there, which can be any),
+  whether the hub found it, what it `needs` that the hub does not find (`node`, for a CLI
+  installed with npm; else nil; `needs_by_path`: its first line gives that by its full path), and
+  the `endpoints` that need it. String keys: the row goes over the socket as it is.
   """
   def seen do
     runtimes = Hub.Orphans.thread_runtimes()
@@ -31,33 +32,50 @@ defmodule Hub.Programs do
 
     for runtime <- runtimes do
       {bin, env} = runtime.program()
+      by_path = String.contains?(bin, "/")
       program = Hub.Proc.find(bin)
+      {needs, needs_by_path} = needs(program)
 
       %{
-        "program" => Path.basename(bin),
+        "program" =>
+          if(by_path, do: String.replace_suffix(runtime.kind(), "_thread", ""), else: bin),
+        "file" => if(by_path, do: Path.basename(bin)),
         "env" => env,
-        "by_path" => String.contains?(bin, "/"),
+        "by_path" => by_path,
         "found" => match?({:ok, _}, program),
-        "needs" => needs(program),
+        "needs" => needs,
+        "needs_by_path" => needs_by_path,
         "endpoints" => Map.get(endpoints, runtime.kind(), [])
       }
     end
   end
 
-  # What `env` is to start a script with (`#!/usr/bin/env node`), if the hub does not find that:
-  # such a turn ends at once with exit 127. Any other first line says nothing.
+  # What a script's first line starts it with, if the hub does not find that: `node` in
+  # `#!/usr/bin/env node`, or the program at a full path (`true` beside it). Such a turn ends at
+  # once. Any other first line says nothing.
   defp needs({:ok, path}) do
-    with {:ok, "#!" <> _ = head} <- File.open(path, [:read], &IO.binread(&1, 200)),
-         [_, program] <-
-           Regex.run(~r{\A#!\s*/usr/bin/env\s+(?:-S\s+)?([a-zA-Z][\w.+-]*)\s}, head),
-         nil <- System.find_executable(program) do
-      program
-    else
-      _ -> nil
+    case File.open(path, [:read], &IO.binread(&1, 200)) do
+      {:ok, "#!" <> _ = head} ->
+        case Regex.run(~r{\A#!\s*/usr/bin/env\s+(?:-S\s+)?([a-zA-Z][\w.+-]*)\s}, head) do
+          [_, program] -> {if(!System.find_executable(program), do: program), false}
+          nil -> needs_by_path(Regex.run(~r{\A#![ \t]*(/\S+)\s}, head))
+        end
+
+      _ ->
+        {nil, false}
     end
   end
 
-  defp needs(_not_found), do: nil
+  defp needs(_not_found), do: {nil, false}
+
+  defp needs_by_path([_, path]) do
+    case Hub.Proc.find(path) do
+      {:ok, _} -> {nil, false}
+      _ -> {Path.basename(path), true}
+    end
+  end
+
+  defp needs_by_path(nil), do: {nil, false}
 
   @doc "The `seen/0` rows whose endpoints cannot run a turn."
   def missing(rows) do
@@ -77,6 +95,10 @@ defmodule Hub.Programs do
     "set #{env}#{where} to the full path of a program that can be run, or take it out, and " <>
       restart(service)
   end
+
+  # looked up again at every turn: nothing to restart
+  def fix(%{"needs_by_path" => true, "program" => program, "needs" => needs}, _service),
+    do: "install `#{program}` again, or the `#{needs}` that the first line of its file names"
 
   def fix(row, "homebrew"),
     do:
@@ -116,6 +138,13 @@ defmodule Hub.Programs do
       {names, more} -> Enum.join(names, ", ") <> " and #{length(more)} more"
     end
   end
+
+  @doc "Why a program that is there cannot be run: what its first line names by full path."
+  def no_interpreter(needs),
+    do: "the `#{needs}` its first line names by its path is not there or cannot be run"
+
+  defp not_found(%{"program" => program, "needs" => needs, "needs_by_path" => true}),
+    do: "`#{program}` cannot start: " <> no_interpreter(needs)
 
   defp not_found(%{"program" => program, "needs" => needs}) when is_binary(needs),
     do: "`#{program}` needs `#{needs}`, which is not found on the hub's own PATH"
