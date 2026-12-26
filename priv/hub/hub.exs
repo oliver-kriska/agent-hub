@@ -378,6 +378,12 @@ defmodule HubCli do
   raised again as it was.
   """
   def run_or_gone(fun) do
+    # UTF-8 in and out whatever the locale. Without one (launchd, cron, a bare Linux) OTP takes
+    # these for latin1: it prints \x{2026} for "…", which breaks every JSON line written, and
+    # reads each byte of a "č" as a character. stderr too: the listener hands mail over on it.
+    # Here, before anything is read or written: every command comes through this function.
+    for device <- [:standard_io, :standard_error], do: :io.setopts(device, encoding: :unicode)
+
     # A checkout starts with elixir, without the release's runtime.exs.
     if System.get_env("HUB_MALLOC_SET") == "1" do
       System.delete_env("MallocSpaceEfficient")
