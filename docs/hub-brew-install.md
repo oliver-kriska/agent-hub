@@ -101,6 +101,8 @@ terminal of its own:
     `HUB_HOME`, then `brew services restart agent-hub`.
 - A hub that only connects sessions needs no other PATH. One that runs Amp or Codex thread
   endpoints must find `amp` or `codex` and, for a CLI installed with npm, `node`.
+  `hub doctor` (`hub.programs`) says whether it finds `amp` and `codex`; it does not look
+  for `node`.
   - Only if the PATH above misses them: put the line `PATH=<what echo $PATH prints>` in
     `~/.homebrew/services/agent-hub.env` (`$XDG_CONFIG_HOME/homebrew/services/agent-hub.env` if you
     set `XDG_CONFIG_HOME`).

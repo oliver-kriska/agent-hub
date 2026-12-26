@@ -18,7 +18,8 @@ defmodule Hub.Doctor do
   The checks, first cut:
   - the hub: the socket (there, a socket, this user's, mode 600), its folders private, an
     answer, a hub running inside an agent session, the hub's build against this install's,
-    sessions at their wake cap;
+    sessions at their wake cap, and whether the hub itself finds the programs its thread
+    endpoints need (`Hub.Programs`; its PATH is not this process's);
   - the data folder, a line only when there is something in it to clear away: a crash dump an
     earlier hub left (it may hold calls' text), and database copies made by hand
     (`hub.db.before-…`, the reference's manual upgrade steps; the hub never removes them);
@@ -65,6 +66,7 @@ defmodule Hub.Doctor do
       uid: my_uid(),
       build: Hub.Build.read(),
       start: start_command(setup),
+      amp_exe: absolute_exe("amp"),
       codex_exe: absolute_exe("codex"),
       opencode_exe: absolute_exe("opencode"),
       agy_exe: absolute_exe("agy")
@@ -368,7 +370,8 @@ defmodule Hub.Doctor do
           check("hub.answers", :ok, "the hub answers", nil),
           build_check,
           wake_cap(reply),
-          reclaims(reply)
+          reclaims(reply),
+          programs(reply, opts)
         ] ++ session_check(reply, pid)
 
       {:error, why} ->
@@ -376,7 +379,8 @@ defmodule Hub.Doctor do
           check("hub.answers", :fail, "no answer: #{why}", start),
           check("hub.build", :skipped, "not known without an answer", nil),
           check("hub.wake_cap", :skipped, "not known without an answer", nil),
-          check("hub.reclaims", :skipped, "not known without an answer", nil)
+          check("hub.reclaims", :skipped, "not known without an answer", nil),
+          check("hub.programs", :skipped, "not known without an answer", nil)
         ]
     end
   end
@@ -516,6 +520,61 @@ defmodule Hub.Doctor do
 
   defp reclaims(_reply),
     do: check("hub.reclaims", :skipped, "not known: the hub's answer does not say", nil)
+
+  # What the hub finds on its own PATH (`Hub.Programs.seen/0`), and for a program it misses
+  # also what this process finds: a hub that a service runs has a shorter PATH than the shell
+  # that asks. A warning, not a failure: the hub does everything else.
+  defp programs(%{"programs" => rows} = reply, opts) when is_list(rows) do
+    found = "for the hub itself: " <> Enum.map_join(rows, "; ", &program(&1, opts))
+
+    case Hub.Programs.missing(rows) do
+      [] ->
+        check("hub.programs", :ok, found, nil)
+
+      missing ->
+        fix =
+          missing
+          |> Enum.map(&program_fix(&1, reply["service"], opts))
+          |> Enum.uniq()
+          |> Enum.join("; ")
+
+        check("hub.programs", :warn, found, fix)
+    end
+  end
+
+  defp programs(_reply, _opts),
+    do: check("hub.programs", :skipped, "not known: the hub's answer does not say", nil)
+
+  defp program(%{"program" => name, "found" => found?, "endpoints" => []}, _opts),
+    do: "`#{name}` #{if found?, do: "found", else: "not found"} (no endpoint needs it)"
+
+  defp program(%{"program" => name, "found" => true, "endpoints" => names}, _opts),
+    do: "`#{name}` found (for #{Hub.Programs.listed(names)})"
+
+  defp program(%{"program" => name, "endpoints" => names} = row, opts) do
+    here =
+      case here(row, opts) do
+        nil -> if(row["by_path"], do: " where #{row["env"]} names it", else: " on its PATH")
+        true -> " on its PATH (this shell finds it)"
+        false -> " on its PATH (this shell does not find it either)"
+      end
+
+    "`#{name}` NOT found#{here}, so it cannot run a turn for #{Hub.Programs.listed(names)}"
+  end
+
+  # whether this process finds the program by its name; nil: the hub was given another one
+  defp here(%{"by_path" => false, "program" => "amp"}, opts), do: is_binary(opts[:amp_exe])
+  defp here(%{"by_path" => false, "program" => "codex"}, opts), do: is_binary(opts[:codex_exe])
+  defp here(_row, _opts), do: nil
+
+  defp program_fix(row, service, opts) do
+    if here(row, opts) == false,
+      do:
+        "install `#{row["program"]}` where the hub finds it, or set #{row["env"]} to its full path " <>
+          "and restart the hub, or take the endpoint out: " <>
+          String.replace(opts.command, "hub.setup", "hub.unregister NAME"),
+      else: Hub.Programs.fix(row, service)
+  end
 
   @doc """
   The hub's answer to the question `type` (`held`, `online`) at `socket`, within `ms`:

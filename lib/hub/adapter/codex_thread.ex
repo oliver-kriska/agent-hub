@@ -59,6 +59,8 @@ defmodule Hub.Adapter.CodexThread do
   def via, do: "codex"
   @impl Hub.ThreadTurn.Runtime
   def worker, do: Hub.Workers.CodexTurn
+  @impl Hub.ThreadTurn.Runtime
+  def program, do: {Application.get_env(:hub, :codex_bin, "codex"), "HUB_CODEX_BIN"}
 
   @sandboxes ~w(read-only workspace-write)
   @doc "The sandbox modes an endpoint may run its turns in."
@@ -71,7 +73,7 @@ defmodule Hub.Adapter.CodexThread do
   @impl Hub.ThreadTurn.Runtime
   def run(ep, prompt) do
     timeout = Hub.config()[:codex_turn_timeout_ms] || 1_800_000
-    bin = Application.get_env(:hub, :codex_bin, "codex")
+    {bin, env} = program()
 
     case profile_check(ep.codex_profile) do
       :ok ->
@@ -85,7 +87,7 @@ defmodule Hub.Adapter.CodexThread do
 
           outcome(result, errors, timeout, ep.address)
         end)
-        |> Hub.ThreadTurn.missing_cli(bin, "HUB_CODEX_BIN")
+        |> Hub.ThreadTurn.missing_cli(bin, env)
 
       {:error, :name} ->
         {:error,

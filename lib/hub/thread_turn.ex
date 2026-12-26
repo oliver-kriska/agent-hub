@@ -278,6 +278,8 @@ defmodule Hub.ThreadTurn.Runtime do
   @callback via() :: String.t()
   @doc "Its Oban worker."
   @callback worker() :: module()
+  @doc "The program a turn runs, a name or a path, and the variable that can name it by path."
+  @callback program() :: {String.t(), String.t()}
   @doc """
   One turn for an endpoint and a prompt. `{:error, {:stderr, reason, text}}`: `reason` goes to
   the caller, `text` only into the call's events.

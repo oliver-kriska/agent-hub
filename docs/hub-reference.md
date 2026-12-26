@@ -739,7 +739,10 @@ From a source checkout, the first line is `mix hub.register_codex reviewer SESSI
   `hubd start` had, which is short when launchd starts it. Where `codex` is not found,
   each call fails with "codex was not found on the hub's PATH; start the hub where `codex`
   runs, or set HUB_CODEX_BIN to its full path and restart the hub". `HUB_CODEX_BIN` and
-  `HUB_AMP_BIN` are read when the hub starts.
+  `HUB_AMP_BIN` are read when the hub starts. `hub doctor` (`hub.programs`) and a warning in
+  `hub.log` at the hub's start say it before a call fails. To give a service the PATH, see
+  [Homebrew](hub-brew-install.md#or-start-it-at-login) or, for systemd,
+  `Environment="PATH=VALUE"` in `systemctl --user edit agent-hub.service`.
 - **When Codex itself cannot run the turn.** The call fails, with a reason the caller can
   read. Not logged in: "Codex is not
   logged in for the user running the hub; `codex login`, run as that user, fixes it". A
@@ -2510,6 +2513,7 @@ ok       hub.answers           the hub answers
 ok       hub.build             the hub runs this install's build: agent-hub 0.2.0 (commit …)
 ok       hub.wake_cap          no session is at its wake cap
 ok       hub.reclaims          no folder name was taken again more than 10 times in the last hour
+ok       hub.programs          for the hub itself: `amp` not found (no endpoint needs it); `codex` not found (no endpoint needs it)
 ok       caller.listen         listening is on in ~/work (no folder is turned off)
 ok       caller.name           a command here is work-claude: the name the hub holds for this claude session (pid 4242)
 ok       claude                found: `claude` on PATH (~/.local/bin/claude)
@@ -2529,7 +2533,7 @@ ok       sessions.claude       2 name(s) online, 2 session(s), 2 listening
 warn     antigravity.sessions  the hook tells a conversation to call `listen`, which the server of these open agy sessions does not offer (started before listening was set up): work-agy-1a2b3c
                                fix: restart that agy session
 
-20 ok, 1 warn, 0 fail, 2 skipped
+21 ok, 1 warn, 0 fail, 2 skipped
 ```
 
 What it looks at:
@@ -2537,7 +2541,10 @@ What it looks at:
 - **The hub.** The socket (there, yours, mode 600, its folders), whether the hub answers
   within a second, the hub's build against this install's, which names are at their wake
   cap, and which folder names were taken again more than 10 times in the last hour
-  (`hub.reclaims`, a `warn`: see "Folder names taken again" under `hub stats`). With
+  (`hub.reclaims`, a `warn`: see "Folder names taken again" under `hub stats`).
+  `hub.programs` is what the hub itself finds on its own PATH for the Amp and Codex threads
+  registered with it: a `warn` when a thread's program is missing there, with whether your
+  shell finds it and what to change. The hub says the same in `hub.log` when it starts. With
   `HUB_SOCKET` or `hub doctor --socket PATH` naming another socket it checks that one,
   as the client does, and says so. `hub.session` warns only when `ps` shows an agent
   (`claude`, `codex`, `amp`, `opencode` or `agy`) above the process answering on that socket.

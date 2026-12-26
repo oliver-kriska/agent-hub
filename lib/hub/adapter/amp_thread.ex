@@ -44,6 +44,8 @@ defmodule Hub.Adapter.AmpThread do
   def via, do: "amp"
   @impl Hub.ThreadTurn.Runtime
   def worker, do: Hub.Workers.AmpTurn
+  @impl Hub.ThreadTurn.Runtime
+  def program, do: {Application.get_env(:hub, :amp_bin, "amp"), "HUB_AMP_BIN"}
 
   @doc """
   One turn: `amp threads continue T --execute --stream-json` in the registered directory,
@@ -53,7 +55,7 @@ defmodule Hub.Adapter.AmpThread do
   @impl Hub.ThreadTurn.Runtime
   def run(ep, prompt) do
     timeout = Hub.config()[:amp_turn_timeout_ms] || 1_800_000
-    bin = Application.get_env(:hub, :amp_bin, "amp")
+    {bin, env} = program()
     stderr = Path.join(System.tmp_dir!(), "hub-amp-#{System.pid()}-#{Ecto.UUID.generate()}.err")
     args = ["threads", "continue", ep.address, "--execute", "--stream-json"]
 
@@ -64,7 +66,7 @@ defmodule Hub.Adapter.AmpThread do
 
       outcome(result, errors, ep, timeout)
     end)
-    |> Hub.ThreadTurn.missing_cli(bin, "HUB_AMP_BIN")
+    |> Hub.ThreadTurn.missing_cli(bin, env)
   end
 
   defp outcome(result, errors, ep, timeout) do

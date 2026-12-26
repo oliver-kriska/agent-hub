@@ -271,6 +271,7 @@ defmodule Hub.LogFile do
       nil -> :ok
     end
 
+    programs()
     {:noreply, state}
   end
 
@@ -285,6 +286,23 @@ defmodule Hub.LogFile do
     private_files(Map.get(state, :dir) || dir())
     Process.send_after(self(), :private, @private_ms)
     {:noreply, state}
+  end
+
+  # the thread endpoints whose program the hub does not find: said before a turn fails
+  defp programs do
+    for {found, fix} <- Hub.Programs.warnings(), do: Logger.warning("hub: #{found}; #{fix}")
+  rescue
+    # the kind only, as below
+    e ->
+      Logger.warning(
+        "hub: whether the thread endpoints' programs are there was not checked " <>
+          "(#{inspect(e.__struct__)})"
+      )
+  catch
+    :exit, _ ->
+      Logger.warning(
+        "hub: whether the thread endpoints' programs are there was not checked (an exit)"
+      )
   end
 
   defp count do

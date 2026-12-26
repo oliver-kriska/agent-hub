@@ -1780,6 +1780,7 @@ defmodule Hub.Conn do
           end
       })
       |> with_reclaims()
+      |> with_programs()
 
     write(state.sock, reply)
     :gen_tcp.close(state.sock)
@@ -1806,6 +1807,16 @@ defmodule Hub.Conn do
   rescue
     e in [DBConnection.ConnectionError, Exqlite.Error] ->
       Logger.warning("hub held: the names taken again were not read: #{Exception.message(e)}")
+      reply
+  end
+
+  # The programs this hub finds for its thread endpoints (`Hub.Programs`), for the doctor: its
+  # own process has another PATH. Left out when the read fails, as above.
+  defp with_programs(reply) do
+    Map.merge(reply, %{"programs" => Hub.Programs.seen(), "service" => Hub.Programs.service()})
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.warning("hub held: the thread endpoints were not read: #{Exception.message(e)}")
       reply
   end
 

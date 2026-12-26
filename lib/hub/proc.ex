@@ -41,7 +41,7 @@ defmodule Hub.Proc do
            File.regular?(Hub.AgentProc.system_tool("kill")) ||
              {:error, "agent turns need kill in /bin or /usr/bin"},
          :ok <- reject_nul([exe, cd, stderr_path, wrapper | args] ++ List.wrap(stdin_path)),
-         {:ok, exe_path} <- resolve(exe),
+         {:ok, exe_path} <- find(exe),
          :ok <- reject_nul([exe_path]),
          true <- File.dir?(cd) || {:error, "agent repo_path does not exist: #{cd}"} do
       File.mkdir_p!(Path.dirname(stderr_path))
@@ -265,7 +265,8 @@ defmodule Hub.Proc do
       else: :ok
   end
 
-  defp resolve(exe) do
+  @doc "The program `exe` as a turn starts it: a path as it is, a name from this hub's PATH."
+  def find(exe) do
     cond do
       String.contains?(exe, "/") and File.exists?(exe) -> {:ok, exe}
       path = System.find_executable(exe) -> {:ok, path}

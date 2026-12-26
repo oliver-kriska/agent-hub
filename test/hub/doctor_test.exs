@@ -97,6 +97,7 @@ defmodule Hub.DoctorTest do
     assert %{status: :fail, fix: "start the hub: `hubd start`"} = by_id(checks, "hub.socket")
     assert %{status: :fail} = by_id(checks, "hub.answers")
     assert %{status: :skipped} = by_id(checks, "hub.build")
+    assert %{status: :skipped} = by_id(checks, "hub.programs")
     refute Enum.any?(checks, &(&1.id == "hub.session"))
 
     for harness <- ~w(claude amp codex opencode antigravity),
@@ -512,6 +513,77 @@ defmodule Hub.DoctorTest do
 
     assert %{status: :skipped, found: "not known: the hub's answer does not say"} =
              by_id(Hub.Doctor.checks(opts(ctx)), "hub.reclaims")
+  end
+
+  describe "the programs the hub itself finds" do
+    defp programs!(ctx, amp, codex, extra \\ %{}) do
+      row = %{"by_path" => false, "found" => false, "endpoints" => []}
+
+      fake_hub(ctx, %{
+        "type" => "held_list",
+        "build" => "agent-hub 9",
+        "service" => "homebrew",
+        "programs" => [
+          Map.merge(row, Map.merge(%{"program" => "amp", "env" => "HUB_AMP_BIN"}, amp)),
+          Map.merge(row, Map.merge(%{"program" => "codex", "env" => "HUB_CODEX_BIN"}, codex))
+        ]
+      })
+
+      by_id(Hub.Doctor.checks(opts(ctx, extra)), "hub.programs")
+    end
+
+    test "found, or not needed by any endpoint: ok", ctx do
+      assert %{status: :ok, fix: nil, found: found} =
+               programs!(ctx, %{"found" => true, "endpoints" => ["amp-a"]}, %{})
+
+      assert found ==
+               "for the hub itself: `amp` found (for amp-a); " <>
+                 "`codex` not found (no endpoint needs it)"
+    end
+
+    test "missing for the hub, there in this shell: a warning with both, and its fix", ctx do
+      assert %{status: :warn, fix: fix, found: found} =
+               programs!(ctx, %{"endpoints" => ["amp-a", "amp-b"]}, %{}, %{amp_exe: "/x/bin/amp"})
+
+      assert found =~
+               "`amp` NOT found on its PATH (this shell finds it), so it cannot run a turn for amp-a, amp-b;"
+
+      assert fix =~ "~/.homebrew/services/agent-hub.env"
+      assert fix =~ "`brew services restart agent-hub`"
+      # neither line says where this shell has it
+      refute found <> fix =~ "/x/bin"
+    end
+
+    test "missing for both: install it, not a PATH to change", ctx do
+      assert %{status: :warn, fix: fix, found: found} =
+               programs!(ctx, %{}, %{"endpoints" => ["codex-a"]})
+
+      assert found =~ "`codex` NOT found on its PATH (this shell does not find it either)"
+
+      assert fix ==
+               "install `codex` where the hub finds it, or set HUB_CODEX_BIN to its full path and " <>
+                 "restart the hub, or take the endpoint out: hubctl hub.unregister NAME"
+    end
+
+    test "one named by its path and one by its name, both missing: a fix for each", ctx do
+      assert %{status: :warn, fix: fix, found: found} =
+               programs!(
+                 ctx,
+                 %{"by_path" => true, "endpoints" => ["amp-a"]},
+                 %{"endpoints" => ["codex-a"]},
+                 %{codex_exe: "/x/bin/codex"}
+               )
+
+      assert found =~ "`amp` NOT found where HUB_AMP_BIN names it, so"
+      assert fix =~ ~r/\Aset HUB_AMP_BIN to the full path of .+; put the line `PATH=`/
+    end
+
+    test "a hub that does not say: skipped", ctx do
+      fake_hub(ctx, %{"type" => "held_list", "build" => "agent-hub 9"})
+
+      assert %{status: :skipped, found: "not known: the hub's answer does not say"} =
+               by_id(Hub.Doctor.checks(opts(ctx)), "hub.programs")
+    end
   end
 
   describe "Claude Code" do
