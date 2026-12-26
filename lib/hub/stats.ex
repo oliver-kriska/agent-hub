@@ -220,8 +220,10 @@ defmodule Hub.Stats do
   `summary/1`, whose numbers these are.
 
   Every field is written out here, none copied from `summary/1`: what is added there does not
-  get out through here. The only texts are dates and the harness names of `shared_harness/2`.
-  - `period`: `days` (nil with `since`), and the local dates `from` and `to`;
+  get out through here. The only texts are dates, `from_time` and the harness names of
+  `shared_harness/2`.
+  - `period`: `days` (nil with `since`), the local dates `from` and `to`, and with `since`
+    `from_time`, its local HH:MM (nil with `days`);
   - `requests`, `names`, `sessions`: counts;
   - `harnesses`: by the callee's harness, the requests, how long until they were taken, and the
     median and 90th percentile of it; `answer`: the same from there to the answer;
@@ -234,8 +236,13 @@ defmodule Hub.Stats do
     period = %{from: Hub.Usage.local_day(since), to: Hub.Usage.local_day(now)}
     delay = line_delay(lines, shown, quiet_ids(since))
 
+    window =
+      if o[:since],
+        do: %{days: nil, from_time: Hub.Usage.local_clock(since)},
+        else: %{days: o.days, from_time: nil}
+
     %{
-      period: Map.put(period, :days, if(is_nil(o[:since]), do: o.days)),
+      period: Map.merge(period, window),
       requests: request_counts(requests),
       names: used.names,
       sessions: used.sessions,

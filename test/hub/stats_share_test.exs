@@ -8,9 +8,11 @@ defmodule Hub.StatsShareTest do
   alias Hub.{Call, Endpoint, Event}
 
   @client Hub.Test.Helpers.client()
-  @clean [{"HUB_NAME", nil}, {"REX_BLOCK", nil}, {"REX_SESSION", nil}, {"REX_SERVER", nil}]
   # in everything here that names something, so one search finds any of it
   @mark "zorblat"
+  # the client's user has it too: the real name could be a word the output holds, such as `amp`
+  @clean [{"HUB_NAME", nil}, {"REX_BLOCK", nil}, {"REX_SESSION", nil}, {"REX_SERVER", nil}] ++
+           [{"USER", "#{@mark}-user"}, {"LOGNAME", "#{@mark}-user"}]
   @first_id 770_000_001
 
   setup do
@@ -181,13 +183,12 @@ defmodule Hub.StatsShareTest do
       refute out =~ ~r/#{@mark}/i
       refute out =~ "7700000"
       refute out =~ "/"
-      refute out =~ ctx_user()
     end
 
     # and by its shape: every key is one of these, every text a date
     assert json |> JSON.decode!() |> keys() |> Enum.uniq() |> Enum.sort() ==
              Enum.sort(
-               ~w(period days from to requests total answered open pending expired cancelled
+               ~w(period days from from_time to requests total answered open pending expired cancelled
              failed names sessions harnesses claude amp other under_10s 10s_to_5min over_5min
              not_taken median_s p90_s answer under_1min 1_to_10min 10_to_60min over_1h not_answered
              lines shown waking quiet date)
@@ -206,8 +207,6 @@ defmodule Hub.StatsShareTest do
     assert %{"days" => [%{"requests" => 0} | _]} = JSON.decode!(json)
   end
 
-  defp ctx_user, do: System.get_env("USER") || "no user in this environment"
-
   defp keys(%{} = map), do: Enum.flat_map(map, fn {k, v} -> [k | keys(v)] end)
   defp keys(list) when is_list(list), do: Enum.flat_map(list, &keys/1)
   defp keys(_), do: []
@@ -218,15 +217,31 @@ defmodule Hub.StatsShareTest do
   defp texts(_), do: []
 
   test "an empty ledger, and a window from a time: no table without a request" do
-    assert {text, 0} =
-             hub(["stats", "--share", "--since", DateTime.to_iso8601(DateTime.utc_now())])
+    since = DateTime.utc_now()
+    args = ["stats", "--share", "--since", DateTime.to_iso8601(since)]
+    assert {text, 0} = hub(args)
 
-    assert text =~ "**Agent hub, since "
+    # the time too, on this machine's clock
+    local =
+      since
+      |> DateTime.to_naive()
+      |> NaiveDateTime.to_erl()
+      |> :calendar.universal_time_to_local_time()
+      |> NaiveDateTime.from_erl!()
+
+    [day, clock] = local |> Calendar.strftime("%Y-%m-%d %H:%M") |> String.split(" ")
+    assert text =~ "**Agent hub, since #{day} #{clock}**"
     assert text =~ "- 0 requests: "
     refute text =~ "| Harness |"
 
+    assert {json, 0} = hub(args ++ ["--json"])
+    assert %{"days" => nil, "from" => ^day, "from_time" => ^clock} = JSON.decode!(json)["period"]
+
     assert {json, 0} = hub(["stats", "--share", "--json"])
-    assert %{"period" => %{"days" => 1}, "harnesses" => none} = JSON.decode!(json)
+
+    assert %{"period" => %{"days" => 1, "from_time" => nil}, "harnesses" => none} =
+             JSON.decode!(json)
+
     assert none == %{}
   end
 
@@ -261,9 +276,10 @@ defmodule Hub.StatsShareTest do
     File.chmod!(path, 0o600)
     on_exit(fn -> :gen_tcp.close(listen) end)
 
+    # no limit of its own: a client can take long to start on a busy machine
     spawn(fn ->
       {:ok, s} = :gen_tcp.accept(listen)
-      {:ok, _} = :gen_tcp.recv(s, 0, 5_000)
+      {:ok, _} = :gen_tcp.recv(s, 0)
       stats = %{"host" => @mark, "days" => 1, "open_old" => %{"calls" => [%{"from" => @mark}]}}
       :gen_tcp.send(s, JSON.encode!(%{"type" => "stats", "stats" => stats}) <> "\n")
       :gen_tcp.close(s)

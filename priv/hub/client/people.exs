@@ -1034,6 +1034,7 @@ defmodule HubStats do
   defp days(s),
     do: for(d <- Enum.drop_while(s["days"], &(&1["requests"] == 0)), do: [name(d["date"]), d["requests"], d["answered"]])
 
+  defp period(%{"days" => nil, "from_time" => at} = p) when is_binary(at), do: "since #{name(p["from"])} #{name(at)}"
   defp period(%{"days" => nil} = p), do: "since #{name(p["from"])}"
   defp period(%{"days" => 1}), do: "the last day"
   defp period(p), do: "the last #{p["days"]} days"

@@ -2371,13 +2371,24 @@ Requests per day, and how many of them are answered:
 Nothing in it names anything of this machine: no hub name, host, folder, channel, session, call
 id or text. The hub makes this form itself from a fixed list of fields, so a name does not reach
 the command. What it does show is how much you used the hub, on which dates and with which
-harnesses. A harness the hub does not know is `other`, since a client can call itself anything.
+harnesses.
+
+The harness rows are fewer than those of plain `hub stats`:
+
+- `other` takes together every harness the hub does not know, since a client can call itself
+  anything, and the names with no harness on record;
+- `Amp` and `Codex` count the threads the hub runs itself (`amp_thread`, `codex_thread`) with
+  the sessions people opened.
+
+With `--since` the block names the local date and time it starts from
+(`**Agent hub, since 2026-12-09 11:53**`).
 
 Days are this machine's. The window is N times 24 hours, so its first day is only partly in it.
 The table of days begins with the first one that has a request; `--json` has every day of the
 window. `--json` prints the same as one object, for a chart:
 `period`, `requests`, `names`, `sessions`, `harnesses`, `answer`, `lines` and `days` (an array of
-`date`, `requests` and `answered`), with times in seconds. `--share` does not go with `--by`, and
+`date`, `requests` and `answered`), with times in seconds. In `period`, `from` and `to` are dates;
+`days` is null with `--since`, and `from_time` (HH:MM) is null without it. `--share` does not go with `--by`, and
 `--older`, `--attempts` and `--overdue` change nothing in it. A hub without `--share` is named as
 such, and nothing it sent is printed.
 

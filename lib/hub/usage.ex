@@ -519,6 +519,9 @@ defmodule Hub.Usage do
   @doc false
   def local_day(at), do: at |> local_time() |> String.slice(0, 10)
 
+  @doc false
+  def local_clock(at), do: at |> local_time() |> String.slice(11, 5)
+
   defp local_time(%DateTime{} = at) do
     at
     |> DateTime.to_naive()
