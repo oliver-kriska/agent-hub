@@ -149,6 +149,17 @@ defmodule Hub.MailToolsTest do
       :ets.delete_all_objects(Hub.Numbers)
       set(line, inserted_at: ago(120))
       eventually(fn -> not Hub.seen_again?("claude:line-1") end)
+
+      # After a restart the line is old, but the session may still reconnect. The first
+      # tick expires overdue calls without offering another session their lines.
+      set(id, deadline_at: ago(1))
+      pid = start_supervised!({Hub.Sweeper, interval_ms: 3_600_000, numbers_ms: false, oban: nil})
+      send(pid, :sweep)
+      :sys.get_state(pid)
+      assert call(id).status == "expired"
+      assert call(line).to_session == "claude:line-1"
+      refute Map.has_key?(inbox(other), "lines")
+
       Hub.sweep()
       assert call(line).to_session == nil
     end

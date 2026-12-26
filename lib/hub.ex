@@ -2773,8 +2773,6 @@ defmodule Hub do
 
   # Lines to push connections that name `line`, not shown yet (offline or busy when said).
   defp show_missed_lines(now, only \\ nil) do
-    if only == nil, do: free_lines(now)
-
     # lines go by name, few with a session number: the names alone leave out a capped session's
     case pass("line", only) do
       {[], _} ->
@@ -3786,8 +3784,11 @@ defmodule Hub do
     end
   end
 
-  @doc "Expire overdue calls, then retry everything due. `Hub.Sweeper` calls it on a timer."
-  def sweep(now \\ DateTime.utc_now()) do
+  @doc """
+  Expire overdue calls, then retry everything due. `Hub.Sweeper` passes `free_lines: false`
+  while sessions reconnect after a restart, keeping lines about calls with their sessions.
+  """
+  def sweep(now \\ DateTime.utc_now(), opts \\ []) do
     repo().all(
       from c in Call,
         where: c.status in ^Call.open_statuses() and c.deadline_at < ^now,
@@ -3812,7 +3813,12 @@ defmodule Hub do
     notice_undelivered_again(now)
     notice_undelivered_last(now)
     show_missed_undelivered(now)
-    one_at_a_time(:lines, fn -> show_missed_lines(now) end)
+
+    one_at_a_time(:lines, fn ->
+      if Keyword.get(opts, :free_lines, true), do: free_lines(now)
+      show_missed_lines(now)
+    end)
+
     one_at_a_time(:held, fn -> show_missed_held() end)
 
     repo().all(

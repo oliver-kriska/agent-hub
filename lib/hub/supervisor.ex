@@ -96,8 +96,9 @@ end
 
 defmodule Hub.Sweeper do
   @moduledoc """
-  Runs `Hub.sweep/1` on a timer (`sweep: [interval_ms: 15_000]`): expire overdue calls,
-  retry due deliveries and hand-backs. Before that, each tick reconciles thread turn jobs
+  Runs `Hub.sweep/2` on a timer (`sweep: [interval_ms: 15_000]`): expire overdue calls,
+  retry due deliveries and hand-backs. Only releasing lines bound to absent sessions waits
+  a minute after startup, so those sessions can reconnect. Before each pass it reconciles thread turn jobs
   (Amp, Codex) orphaned while the hub kept running (`Hub.Orphans.sweep_thread_turns/2`), so the same tick
   delivers their answers. A failing step is logged and retried on the next tick; it never
   takes anything else down with it.
@@ -135,6 +136,13 @@ defmodule Hub.Sweeper do
     interval = Keyword.get(opts, :interval_ms, 15_000)
     Process.send_after(self(), :sweep, interval)
 
+    # A saved line may already be old enough to release, but session numbers start empty.
+    free_after = System.monotonic_time(:millisecond) + 60_000
+
+    sweep = fn ->
+      Hub.sweep(DateTime.utc_now(), free_lines: System.monotonic_time(:millisecond) >= free_after)
+    end
+
     numbers =
       Keyword.get_lazy(opts, :numbers_ms, fn ->
         Keyword.get(Hub.config(), :numbers_sweep_ms, 60_000)
@@ -157,7 +165,7 @@ defmodule Hub.Sweeper do
      %{
        interval: interval,
        # what a pass runs (tests: a slow one), and when the last slow pass was logged
-       sweep_fun: Keyword.get(opts, :sweep_fun, &Hub.sweep/0),
+       sweep_fun: Keyword.get(opts, :sweep_fun, sweep),
        slow_logged: nil,
        oban: Keyword.get(opts, :oban, Oban),
        orphans: %{},
