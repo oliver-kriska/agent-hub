@@ -1591,8 +1591,8 @@ defmodule Hub.Tools do
 
     case MapSet.size(new) > 0 && Hub.WakeCap.signal(name, number, new) do
       false -> status_change(key, until, held_at, mail, until)
-      {:capped, ms} -> status_change(key, until, held_at, mail, retry_at(until, ms))
-      _ -> {:other_mail, mail}
+      {:capped, ms} -> status_change(key, until, held_at, known, retry_at(until, ms))
+      _ -> {:mail, mail, new}
     end
   end
 
@@ -1705,8 +1705,8 @@ defmodule Hub.Tools do
 
               _ ->
                 # A listener may already have taken this offer. Include it either way.
-                current = status_mail(Hub.inbox(name, number), id, mail)
-                {:other_mail, MapSet.put(current, item)}
+                current = Hub.inbox(name, number) |> status_mail(id, mail) |> MapSet.put(item)
+                {:mail, current, MapSet.difference(current, mail)}
             end
         end
     after
@@ -1820,9 +1820,14 @@ defmodule Hub.Tools do
 
     view =
       case reason do
-        {:other_mail, items} when open ->
+        {:mail, items, new} when open ->
           Hub.Presence.remember_status({:mail, key}, items)
-          Map.put(view, :other_mail, true)
+          id = to_string(c.id)
+
+          Enum.reduce(new, view, fn
+            {"undelivered", ^id, _}, view -> Map.put(view, :notice, "undelivered")
+            _, view -> Map.put(view, :other_mail, true)
+          end)
 
         _ ->
           view

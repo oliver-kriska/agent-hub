@@ -410,6 +410,34 @@ defmodule Hub.StatusWaitTest do
     end)
   end
 
+  test "each undelivered notice for the watched call is news about that call", ctx do
+    attach("status-absent")
+    {_, false} = call_tool(ctx.alice, "ask", %{"to" => "status-absent", "request" => "ping"})
+    id = Hub.repo().get_by!(Hub.Call, to_name: "status-absent").id
+    args = %{ctx.args | "call_id" => id}
+    await_dispatches()
+
+    Hub.sweep(DateTime.add(DateTime.utc_now(), Hub.undelivered_after_s() + 1))
+    first = status(ctx.alice, args)
+    assert %{"notice" => "undelivered", "timed_out" => false, "undelivered_at" => _} = first
+    refute first["other_mail"]
+
+    ref = start_wait(ctx.alice, args)
+    Hub.sweep(DateTime.add(DateTime.utc_now(), Hub.undelivered_again_after_s() + 1))
+    second = finish_wait(ctx.alice, ref)
+
+    assert %{"notice" => "undelivered", "timed_out" => false, "still_undelivered_at" => _} =
+             second
+
+    refute second["other_mail"]
+    assert [%{id: ^id}] = Hub.inbox("status-watcher").undelivered
+
+    {_, false} = call_tool(ctx.bob, "say", %{"to" => "status-watcher", "text" => "separate"})
+    other = status(ctx.alice, args)
+    assert other["other_mail"]
+    refute other["notice"]
+  end
+
   test "a note on a request the waiter has wakes a wait", ctx do
     {_, false} = call_tool(ctx.bob, "ask", %{"to" => "status-watcher", "request" => "owed"})
     {_, false} = call_tool(ctx.alice, "inbox", %{})

@@ -1628,8 +1628,10 @@ hub --as alice inbox
 
 If you already have the call number, use `hub --as alice status ID --wait 50` instead of
 polling (MCP: `status` with `call_id` and `wait_seconds: 50`, up to 600 seconds). It returns the
-usual JSON when the call closes, a hold starts or ends, other mail arrives or time runs
-out. `timed_out` is true only in the last case. If `status ID` hasn't shown this session
+usual JSON when the call closes, a hold starts or ends, a delivery notice or other mail
+arrives, or time runs out. `timed_out` is true only in the last case. Each notice that this
+call hasn't reached its callee wakes the wait once with `notice: "undelivered"`. Only
+separate mail sets `other_mail: true`. If `status ID` hasn't shown this session
 the current hold yet, the wait returns it immediately, once. The wake cap can delay a new
 hold or other mail from another name, never the call's outcome. Replacing the question on
 the same hold doesn't wake a wait. Progress ends the wait only if it ends a hold. Zero
