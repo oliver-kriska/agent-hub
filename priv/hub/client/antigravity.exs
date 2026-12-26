@@ -271,7 +271,7 @@ defmodule HubMcpRouted do
   defp loop(state) do
     receive do
       {:stdin, line} -> loop(HubMcp.safely(String.trim(line), state, &line/2))
-      :eof -> System.halt(0)
+      :eof -> :erlang.halt(0, flush_timeout: 1_000)
       # the name and secret the process connection holds: the conversations attach with it,
       # also those started before it changed (refused with the old one after a `--takeover`)
       {:held, _name, secret} -> loop(held(%{state | holder_wait: 2_000}, secret))
@@ -596,7 +596,7 @@ defmodule HubMcpRouted do
 
   defp result(id, text), do: respond(id, %{"content" => [%{"type" => "text", "text" => text}], "isError" => true})
   defp respond(id, result), do: out(%{"jsonrpc" => "2.0", "id" => id, "result" => result})
-  defp out(map), do: IO.write([JSON.encode!(map), "\n"])
+  defp out(map), do: HubMcp.out(map)
   defp log(msg), do: IO.write(:stderr, "[hub-mcp] " <> HubCli.terminal(msg) <> "\n")
 end
 
@@ -720,9 +720,9 @@ defmodule AntigravityHook do
   # the question is the number's alone.
   #
   # Listening (`--listen`, which `hub setup --antigravity --listen` writes into the hook's
-  # command; the MCP server then offers `listen`, run as a background task): a Stop with
-  # nothing to remind of says to call `listen` (`@listen_line`), so the conversation waits for
-  # its next item and the item's arrival starts a turn of its own. Only when the turn ended as
+  # command; the MCP server then offers `listen`, run as a background task): a Stop says to
+  # call `listen` after the work for this turn is done, including any work from new mail.
+  # The Stop after that reminder cannot say it again. Only when the turn ended as
   # a turn does (`terminationReason` NO_TOOL_CALL or none), not continued by a Stop hook
   # already (`continuationActive`; the probe of 2026-12-08 saw it false at the end of a turn a
   # background return started), in a conversation that is not a subagent's, when the hub's
@@ -811,10 +811,14 @@ defmodule AntigravityHook do
       # a child is told only of what is bound to it: its process's name does not count
       agent = if(is_nil(root), do: agy.())
       reply = mail(socket, number(id), root && number(root), agent)
+      listen = listen?(socket, event, input, root, reply, opts)
+      reminder = mail? && remind(socket, event, id, reply)
 
       cond do
-        mail = mail? && remind(socket, event, id, reply) -> mail
-        listen?(socket, event, input, root, reply, opts) -> %{"decision" => "continue", "reason" => @listen_line}
+        reminder && listen ->
+          %{reminder | "reason" => @line <> " When your work for now is done and nothing else is running, call the hub's listen tool once as your last step."}
+        reminder -> reminder
+        listen -> %{"decision" => "continue", "reason" => @listen_line}
         true -> %{}
       end
     else

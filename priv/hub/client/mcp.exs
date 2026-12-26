@@ -241,6 +241,28 @@ defmodule HubMcp do
     serve(init(socket, plan, opts))
   end
 
+  # Only the top-level server owns the VM, never a routed conversation.
+  def watch_main do
+    main = self()
+    spawn(fn ->
+      ref = Process.monitor(main)
+      receive do
+        {:DOWN, ^ref, :process, ^main, _} -> fatal("main process dead")
+      end
+    end)
+  end
+
+  # A host that stopped reading stdout might not drain stderr either.
+  defp fatal(reason) do
+    {_, ref} = spawn_monitor(fn -> :io.request(:standard_error, {:put_chars, :unicode, "[hub-mcp] #{reason}\n"}) end)
+    receive do
+      {:DOWN, ^ref, _, _, _} -> :ok
+    after
+      2_000 -> :ok
+    end
+    :erlang.halt(1, flush: false)
+  end
+
   @doc """
   Serve tool calls on one hub connection: the lines come as `{:stdin, line}` messages. `main/3`
   reads them from stdin; `HubMcpRouted` sends each conversation's to its own process.
@@ -352,7 +374,8 @@ defmodule HubMcp do
       :eof ->
         # push gives its lock up first, with what it owes, for another server of the codex process
         if state.codex, do: CodexPush.stop(state.codex)
-        System.halt(0)
+        # Once flushing starts, the VM no longer schedules the watch.
+        :erlang.halt(0, flush_timeout: 1_000)
       {:tcp, s, line} when s == state.sock -> loop(hub(String.trim(line), state))
       {:tcp_closed, s} when s == state.sock -> loop(lost(state))
       {:tcp_error, s, _} when s == state.sock -> loop(lost(state))
@@ -1130,6 +1153,15 @@ defmodule HubMcp do
 
   defp result(id, text, error?), do: respond(id, %{"content" => [%{"type" => "text", "text" => text}], "isError" => error?})
   defp respond(id, result), do: out(%{"jsonrpc" => "2.0", "id" => id, "result" => result})
-  defp out(map), do: IO.write([JSON.encode!(map), "\n"])
+
+  # A failed stdout ends the transport. Do not send an error down the same pipe
+  # (safely/3), or acknowledge a push that could not be written.
+  def out(map) do
+    case :io.request(:standard_io, {:put_chars, :unicode, [JSON.encode!(map), "\n"]}) do
+      :ok -> :ok
+      {:error, _} -> fatal("write failed")
+    end
+  end
+
   defp log(msg), do: IO.write(:stderr, "[hub-mcp] " <> HubCli.terminal(msg) <> "\n")
 end

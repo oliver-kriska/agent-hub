@@ -1357,9 +1357,14 @@ setup wrote. The dry run names them.
 **How mail reaches it.** The hook asks the hub, before each model call and at the end of a
 turn, whether there is something new for that conversation, or a request to the name that
 no conversation has taken (that one is not counted for a subagent). If there is, it adds
-one fixed line:
+this fixed reminder:
 
 > You have hub mail: call the hub's inbox tool.
+
+At the end of a turn, when the hook also asks the conversation to listen (see “Listening”
+below), it adds a second sentence on the same line:
+
+> When your work for now is done and nothing else is running, call the hub's listen tool once as your last step.
 
 "Something new" is what `inbox` would show as new: a request, an answer, a line (`hub say`),
 a withdrawn request, a note on a request, word that a call of its own is held, was not
@@ -1455,7 +1460,9 @@ restarted. Add `--allow-tools` if you do not want to be asked for the new tool.
 
 - How it works. The hub's server offers one more tool, `listen`, which Antigravity runs as
   a background task. When a turn ends and no `listen` of that conversation waits, the hook
-  adds one fixed line telling the agent to call it. The hub holds the call, with no timer,
+  adds one fixed line telling the agent to call it. If the hook also has a mail reminder,
+  the same line says to read `inbox` first and call `listen` once when the work is done.
+  The hook does not continue that turn again. The hub holds the call, with no timer,
   and answers it once when something new arrives for that conversation; the agent then reads
   `inbox` and, when that turn ends, listens again.
 - What it costs. Waiting costs nothing: no model step runs while the call is held. Every
