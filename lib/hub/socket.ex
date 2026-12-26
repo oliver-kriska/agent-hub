@@ -490,16 +490,23 @@ defmodule Hub.Conn do
       send_timeout_close: true
     )
 
-    Process.send_after(self(), :hello_timeout, Hub.config()[:hello_timeout_ms] || 10_000)
+    ms = Hub.config()[:hello_timeout_ms] || 10_000
+    Process.send_after(self(), {:hello_timeout, ms}, ms)
     {:noreply, state}
   end
 
-  def handle_info(:hello_timeout, %{mode: nil} = state) do
+  def handle_info({:hello_timeout, ms}, %{mode: nil} = state) do
+    Logger.info(fn ->
+      limit = if rem(ms, 1_000) == 0, do: "#{div(ms, 1_000)} s", else: "#{ms} ms"
+      client = if pid = Hub.AgentProc.peer_pid(state.sock), do: " (client PID #{pid})"
+      "hub: closed a connection that sent no attach within #{limit}#{client}"
+    end)
+
     :gen_tcp.close(state.sock)
     {:stop, :normal, state}
   end
 
-  def handle_info(:hello_timeout, state), do: {:noreply, state}
+  def handle_info({:hello_timeout, _}, state), do: {:noreply, state}
 
   # A line longer than the socket buffer (1 MB) arrives in pieces without a newline: drop
   # them all, and say so once the line ends (the client cannot be answered by ref).
