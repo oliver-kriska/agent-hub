@@ -55,6 +55,9 @@ It changes no mode of anything else, not of `var/` or of a folder around them.
 ## Start
 
 Run the hub in its own terminal (or under launchd or tmux): `hubd start` for a release, or `mix run --no-halt` from a source checkout.
+On macOS with Homebrew, `brew services start agent-hub` starts it now and at login.
+If an agent starts the hub in its shell, the hub can stop when that session ends or its
+terminal app restarts. Check `hub doctor` or the startup warnings in `hub.log`.
 
 On macOS only, `hub` and `hubd` use `MallocSpaceEfficient=1` to save memory unless you already
 set it or opt out with `HUB_MALLOC=default`. Apple's `malloc` man page doesn't list this setting;
@@ -2511,7 +2514,10 @@ What it looks at:
   cap, and which folder names were taken again more than 10 times in the last hour
   (`hub.reclaims`, a `warn`: see "Folder names taken again" under `hub stats`). With
   `HUB_SOCKET` or `hub doctor --socket PATH` naming another socket it checks that one,
-  as the client does, and says so.
+  as the client does, and says so. `hub.session` warns only when `ps` shows an agent
+  (`claude`, `codex`, `amp`, `opencode` or `agy`) above the process answering on that socket.
+  It names the agent and its PID. An agent visible only as `node` or another runtime can
+  go undetected: this check reads neither command arguments nor environment variables.
 - **Linux** (on Linux only). `linux.systemd` (whether `agent-hub.service` is installed, enabled
   and active), `linux.perl` (`perl` for `hubd stop`), and `linux.ps` (`ps` from `procps`).
 - **The data folder**, a `warn` line only when there is something in it to clear away

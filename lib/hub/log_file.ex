@@ -259,10 +259,21 @@ defmodule Hub.LogFile do
   @impl true
   def init(opts) do
     send(self(), :private)
+    send(self(), :session)
     {:ok, opts |> Map.new() |> schedule()}
   end
 
   @impl true
+  def handle_info(:session, state) do
+    # Once at startup, without holding up the hub for ps.
+    case Hub.AgentProc.session_warning(String.to_integer(System.pid())) do
+      {found, fix} -> Logger.warning("hub: #{found}; #{fix}")
+      nil -> :ok
+    end
+
+    {:noreply, state}
+  end
+
   def handle_info(:day, state) do
     # a timer counts real time: on the night clocks go back it comes an hour early, before
     # the day it is for; then it waits on to that day

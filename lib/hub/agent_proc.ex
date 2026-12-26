@@ -150,10 +150,48 @@ defmodule Hub.AgentProc do
     _ -> nil
   end
 
-  # how far up from the asker the `agy` may be
+  # how far up to look for an agent
   @steps 16
   # how long the one `ps` may run before it is killed
   @ps_ms 1_000
+
+  @doc "A warning and remedy if the hub process runs under an agent, otherwise nil."
+  def session_warning(pid, ms \\ @ps_ms) do
+    with true <- is_integer(pid),
+         {:ok, table} <- table(ms),
+         {name, agent} <- agent_in(table, pid) do
+      fix = "run the hub in its own terminal"
+
+      fix =
+        if :os.type() == {:unix, :darwin},
+          do:
+            fix <> ", or with Homebrew use `brew services start agent-hub` to start it at login",
+          else: fix
+
+      {"the hub runs inside an agent session (#{name}, PID #{agent}) and may stop when " <>
+         "that session ends or its terminal app restarts", fix}
+    else
+      _ -> nil
+    end
+  end
+
+  @doc false
+  # Only a known executable name counts. A runtime like node, or a shell without a
+  # terminal, tells us nothing on its own. Never read arguments or the environment.
+  def agent_in(table, pid), do: agent_in(table, pid, @steps)
+
+  defp agent_in(_table, _pid, 0), do: nil
+
+  defp agent_in(table, pid, steps) do
+    with {parent, _, _} when parent > 1 and parent != pid <- table[pid],
+         {_, _, name} <- table[parent] do
+      if name in ~w(claude codex amp opencode agy),
+        do: {name, parent},
+        else: agent_in(table, parent, steps - 1)
+    else
+      _ -> nil
+    end
+  end
 
   @doc """
   Whether agent process `process` (`PID@START`) is above `pid` within #{@steps} steps and calls
@@ -206,8 +244,8 @@ defmodule Hub.AgentProc do
 
   # every process with its parent, start and command's file name, from one `ps` (`-ww`: the
   # command is never cut to a width)
-  defp table do
-    case run_ps(["-ww", "-A", "-o", "pid=,ppid=,lstart=,comm="]) do
+  defp table(ms \\ @ps_ms) do
+    case run_ps(["-ww", "-A", "-o", "pid=,ppid=,lstart=,comm="], ms) do
       {:ok, out} ->
         table =
           for line <- String.split(out, "\n", trim: true),
@@ -227,8 +265,8 @@ defmodule Hub.AgentProc do
     _ -> :error
   end
 
-  # one `ps` with `args`, in the C locale and UTC, killed after `@ps_ms`
-  defp run_ps(args) do
+  # one `ps` with `args`, in the C locale and UTC, killed after `ms`
+  defp run_ps(args, ms) do
     port =
       Port.open({:spawn_executable, ps()}, [
         :binary,
@@ -238,7 +276,7 @@ defmodule Hub.AgentProc do
         env: [{~c"LC_ALL", ~c"C"}, {~c"TZ", ~c"UTC"}]
       ])
 
-    read_ps(port, System.monotonic_time(:millisecond) + @ps_ms, [])
+    read_ps(port, System.monotonic_time(:millisecond) + ms, [])
   end
 
   defp read_ps(port, deadline, acc) do

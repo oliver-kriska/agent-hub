@@ -17,7 +17,8 @@ defmodule Hub.Doctor do
 
   The checks, first cut:
   - the hub: the socket (there, a socket, this user's, mode 600), its folders private, an
-    answer, the hub's build against this install's, sessions at their wake cap;
+    answer, a hub running inside an agent session, the hub's build against this install's,
+    sessions at their wake cap;
   - the data folder, a line only when there is something in it to clear away: a crash dump an
     earlier hub left (it may hold calls' text), and database copies made by hand
     (`hub.db.before-…`, the reference's manual upgrade steps; the hub never removes them);
@@ -348,8 +349,8 @@ defmodule Hub.Doctor do
   end
 
   defp answer_checks(opts, start) do
-    case query(opts.socket, @hub_ms) do
-      {:ok, reply} ->
+    case query_with_peer(opts.socket, @hub_ms, "held") do
+      {:ok, reply, pid} ->
         build = reply["build"] || "a build it does not name"
 
         build_check =
@@ -368,7 +369,7 @@ defmodule Hub.Doctor do
           build_check,
           wake_cap(reply),
           reclaims(reply)
-        ]
+        ] ++ session_check(reply, pid)
 
       {:error, why} ->
         [
@@ -379,6 +380,16 @@ defmodule Hub.Doctor do
         ]
     end
   end
+
+  # Leave time for the other hub checks even after a slow answer. No evidence, no warning.
+  defp session_check(%{"type" => "held_list"}, pid) do
+    case Hub.AgentProc.session_warning(pid, 300) do
+      {found, fix} -> [check("hub.session", :warn, found, fix)]
+      nil -> []
+    end
+  end
+
+  defp session_check(_reply, _pid), do: []
 
   # What to do about builds that differ, from the hub's own report of the build installed and
   # whether it restarts onto it by itself (`Hub.Upgrade.status/0`), as the client words its
@@ -512,14 +523,21 @@ defmodule Hub.Doctor do
   `held_list` and `online_list`); a hub that does not know one answers `rejected`.
   """
   def query(socket, ms, type \\ "held") do
+    with {:ok, reply, _pid} <- query_with_peer(socket, ms, type), do: {:ok, reply}
+  end
+
+  defp query_with_peer(socket, ms, type) do
     deadline = System.monotonic_time(:millisecond) + ms
 
     case :gen_tcp.connect({:local, socket}, 0, [:binary, active: false, packet: :raw], ms) do
       {:ok, sock} ->
         try do
+          # On macOS the peer PID can be lost as soon as the hub sends its reply and closes.
+          pid = Hub.AgentProc.peer_pid(sock)
+
           case :gen_tcp.send(sock, Jason.encode!(%{"type" => type}) <> "\n") do
             :ok ->
-              read_line(sock, deadline, "", ms)
+              with {:ok, reply} <- read_line(sock, deadline, "", ms), do: {:ok, reply, pid}
 
             {:error, reason} ->
               {:error, "it closed the connection (#{:inet.format_error(reason)})"}

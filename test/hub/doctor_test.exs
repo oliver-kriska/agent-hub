@@ -97,6 +97,7 @@ defmodule Hub.DoctorTest do
     assert %{status: :fail, fix: "start the hub: `hubd start`"} = by_id(checks, "hub.socket")
     assert %{status: :fail} = by_id(checks, "hub.answers")
     assert %{status: :skipped} = by_id(checks, "hub.build")
+    refute Enum.any?(checks, &(&1.id == "hub.session"))
 
     for harness <- ~w(claude amp codex opencode antigravity),
         do: assert(%{status: :skipped} = by_id(checks, harness))
@@ -187,6 +188,67 @@ defmodule Hub.DoctorTest do
              by_id(Hub.Doctor.checks(opts(ctx)), "claude.allow")
 
     assert found =~ "no rule for agents, status, inbox, channel, which a later release added"
+  end
+
+  test "only a known agent in the hub's parent chain counts, nearest first" do
+    table = %{
+      10 => {11, "", "beam.smp"},
+      11 => {12, "", "sh"},
+      12 => {13, "", "zsh"},
+      13 => {1, "", "tmux"},
+      14 => {13, "", "claude"},
+      15 => {14, "", "doctor"}
+    }
+
+    for program <- ~w(claude codex amp opencode agy) do
+      assert Hub.AgentProc.agent_in(%{table | 13 => {14, "", program}}, 10) == {program, 13}
+    end
+
+    for program <- ~w(launchd systemd tmux Terminal Rex node claude-helper) do
+      refute Hub.AgentProc.agent_in(%{table | 13 => {1, "", program}}, 10)
+    end
+
+    refute Hub.AgentProc.agent_in(Map.delete(table, 12), 10)
+    refute Hub.AgentProc.agent_in(%{table | 13 => {11, "", "sh"}}, 10)
+  end
+
+  test "hub.session names the socket listener's agent, not the doctor's", ctx do
+    # A Perl copy with an agent's name, running a stand-in hub. Keep both alive until
+    # the doctor has read the parent chain, even though each reply closes at once.
+    agent = Path.join(ctx.tmp_dir, "opencode")
+    File.cp!("/usr/bin/perl", agent)
+    socket = Path.join(ctx.data, "hub.sock")
+
+    server = ~S"""
+    alarm 10;
+    my $l = IO::Socket::UNIX->new(Local => $ARGV[0], Listen => 2) or die $!;
+    $| = 1; print "ready\n";
+    for (1..2) {
+      my $c = $l->accept;
+      my $question = <$c>;
+      print $c qq({"type":"held_list"}\n);
+      close $c;
+    }
+    <STDIN>;
+    """
+
+    child = ["/usr/bin/perl", "-MIO::Socket::UNIX", "-e", server, "--", socket]
+
+    port =
+      Port.open({:spawn_executable, agent}, [:binary, args: ["-e", "system @ARGV", "--" | child]])
+
+    assert_receive {^port, {:data, "ready\n"}}, 5_000
+    {:os_pid, pid} = Port.info(port, :os_pid)
+    checks = Hub.Doctor.checks(opts(ctx, %{socket: socket}))
+    Port.close(port)
+
+    warning = by_id(checks, "hub.session")
+    assert %{status: :warn, found: found, fix: fix} = warning
+    assert found =~ "opencode, PID #{pid}"
+    assert found =~ "session ends or its terminal app restarts"
+    assert fix =~ "its own terminal"
+    assert fix =~ "brew services start agent-hub" == (:os.type() == {:unix, :darwin})
+    assert Hub.Doctor.exit_status([warning]) == 0
   end
 
   test "a socket that never answers: a fail line within the time limit, not a hang", ctx do
