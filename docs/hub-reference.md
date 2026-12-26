@@ -1314,7 +1314,8 @@ writes nothing. It refuses, with nothing changed, when:
   yours (`--force` replaces that one);
 - one of the files is not a JSON object, or `mcpServers` is not one;
 - the `timeoutSeconds` of the hub's own server is not a limit (a whole number above 0, or -1), or
-  `--listen` meets a number of your own there;
+  `--listen` meets a number of your own there (in an entry that already listens, setup sets it
+  back to -1 instead);
 - a file is a link that leads nowhere or to another user's file, belongs to another user,
   or cannot be written.
 
@@ -1486,7 +1487,8 @@ restarted. Add `--allow-tools` if you do not want to be asked for the new tool.
   limit has to be off. If you set a number of your own there, `--listen` refuses to replace
   it: take that line out first (a -1 of your own is fine). In an entry that already listens,
   `hub setup --antigravity --listen` sets another `timeoutSeconds`, or a missing one, back to
-  -1 (`--dry-run` shows it first). Any other change of yours there is refused, and the entry
+  -1 (`--dry-run` shows it first). Without a flag setup keeps to the choice it recorded; with
+  none recorded, `--antigravity` turns listening off and says so. Any other change of yours there is refused, and the entry
   stays as it is. It is one setting per server: it is
   off for every hub tool call of that `agy` and for connecting. The hub's server bounds its other calls itself: a call the hub does not answer ends with an error after
   180 seconds, a waiting one (`inbox`, `ask` or `status` with `wait_seconds`) after its wait plus 60
@@ -1538,9 +1540,11 @@ While it waits, answer it in bob's terminal with the call id the ask printed (bo
 prints it too): `hub --as bob answer ID "11"`. With `--wait`,
 the exit status says how the call ended: 0 answered, or still open
 when the wait ran out (the call id is in the text); 3 failed, cancelled or expired. 1 is any
-other error. What the hub refuses, such as an unknown name or call, is printed on stdout,
-where its results go. What stops the client itself, such as no running hub or nothing on
-stdin, is on stderr. A script that wants the reason reads both. 2 is a command line `hub` cannot run, such as an unknown option or an extra
+other error. What a tool refuses, such as an unknown name or call, is printed on stdout,
+where its results go; so is the refusal of a text too large to send. Everything else is on
+stderr: no running hub, nothing on stdin, a name another session owns, and what the hub
+refuses to `tail`, `channels`, `stats`, `held` and `export`. A script that wants the reason
+reads both. 2 is a command line `hub` cannot run, such as an unknown option or an extra
 argument, which it names, with the nearest real command or option when there is one. A call that closed while the wait ran out, without its outcome
 reaching the wait, is not called open: the text gives its status as `status` would, and the
 exit status follows it. An open one says how it reached the callee when the hub knows:

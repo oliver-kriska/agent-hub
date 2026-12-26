@@ -621,7 +621,7 @@ defmodule Hub.Doctor do
     check(
       "hub.programs",
       :skipped,
-      "not known: the hub could not look them up (its hub.log says which error)",
+      "not known: the hub could not look them up (its terminal or service log says which error)",
       nil
     )
   end
@@ -1823,10 +1823,17 @@ defmodule Hub.Doctor do
     restart = if one?, do: "restart that agy session", else: "restart those agy sessions"
     mcp = antigravity_state(opts, :mcp)
 
-    if (match?({:same, _}, mcp) or match?({:other, _}, mcp)) and server_listen(mcp),
-      do: restart,
-      else:
+    cond do
+      # it listens, with a limit that cuts the call that waits
+      match?({:listen_timeout, _}, mcp) ->
+        "first set its timeoutSeconds back to -1 (the fix of antigravity.mcp), then #{restart}"
+
+      (match?({:same, _}, mcp) or match?({:other, _}, mcp)) and server_listen(mcp) ->
+        restart
+
+      true ->
         "first give the server entry `listen` (the fix of antigravity.listen), then #{restart}"
+    end
   end
 
   defp antigravity(opts) do

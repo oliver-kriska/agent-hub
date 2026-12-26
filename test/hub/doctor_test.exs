@@ -247,8 +247,14 @@ defmodule Hub.DoctorTest do
       assert Enum.any?(checks, &(&1.found =~ "still records")) == said?, "#{key} #{file}"
     end
 
-    # for this very config.toml, Codex's own line warns of the approvals that are gone
-    write!(record, Jason.encode!(%{"codex_allow" => %{"tier" => "read", "file" => config}}))
+    # for this very config.toml: as setup records it, the approvals count as taken out by hand,
+    # and the hint is there; from a record without its tools, Codex's own line warns
+    choice = %{"tier" => "read", "file" => config, "wrote" => Hub.Setup.Allow.tools(:read)}
+    whole = Map.put(choice, "tools", Hub.Setup.Allow.tools(:read))
+    write!(record, Jason.encode!(%{"codex_allow" => whole}))
+    assert Enum.any?(Hub.Doctor.checks(opts(ctx)), &(&1.found =~ "still records"))
+
+    write!(record, Jason.encode!(%{"codex_allow" => Map.delete(choice, "wrote")}))
     assert %{status: :warn} = by_id(Hub.Doctor.checks(opts(ctx)), "codex.allow")
 
     File.rm!(record)
@@ -873,7 +879,8 @@ defmodule Hub.DoctorTest do
                by_id(Hub.Doctor.checks(opts(ctx)), "hub.programs")
 
       assert found =~ "not known: the hub could not look them up"
-      assert found =~ "hub.log"
+      # hub.log keeps only where that error was logged, not its text
+      assert found =~ "its terminal or service log says which error"
     end
   end
 
@@ -1080,6 +1087,13 @@ defmodule Hub.DoctorTest do
       )
     end
 
+    # mcp_config.json with the --listen entry, as plain maps
+    defp listening_servers do
+      %{"mcpServers" => %{"hub" => Hub.Setup.Antigravity.server(@client, true)}}
+      |> Jason.encode!()
+      |> Jason.decode!()
+    end
+
     test "a hook that asks for listen while the server does not offer it fails", ctx do
       antigravity!(ctx, false, true)
       checks = Hub.Doctor.checks(opts(ctx))
@@ -1265,6 +1279,21 @@ defmodule Hub.DoctorTest do
 
       assert fix ==
                "first give the server entry `listen` (the fix of antigravity.listen), then restart that agy session"
+
+      # with --listen and a limit that cuts it: that is what to mend, not `listen`
+      limit = put_in(listening_servers(), ["mcpServers", "hub", "timeoutSeconds"], 900)
+      config = Hub.Setup.Antigravity.config_dir(ctx.home)
+      write!(Path.join(config, "mcp_config.json"), Jason.encode!(limit))
+      write!(Path.join(ctx.data, "hub-setup.json"), ~s({"antigravity_listen":true}\n))
+      checks = Hub.Doctor.checks(opts(ctx, %{socket: Hub.Socket.socket_path()}))
+      assert %{status: :ok} = by_id(checks, "antigravity.listen")
+      assert %{status: :warn, fix: mend} = by_id(checks, "antigravity.mcp")
+      assert mend =~ "--listen"
+
+      assert %{fix: fix} = by_id(checks, "antigravity.sessions")
+
+      assert fix ==
+               "first set its timeoutSeconds back to -1 (the fix of antigravity.mcp), then restart that agy session"
 
       # the hub's answer itself: names and counts, nothing else
       assert {:ok, %{"type" => "online_list", "names" => rows}} =

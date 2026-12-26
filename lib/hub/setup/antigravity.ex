@@ -370,9 +370,9 @@ defmodule Hub.Setup.Antigravity do
   # this install's entry with or without `--listen`: the other form is replaced by the one
   # chosen (turning listening on or off; off, a limit of the user's own stays), an earlier
   # setup's gets the limit it lacks (`:limit` in the notes), the `--listen` form its -1 back
-  # (`{:listen_limit, was}`), anything else that differs is refused; so is `--listen` over a
-  # number of the user's own in the plain form, which it would have to turn off (their -1 is
-  # what it writes itself)
+  # (`{:listen_limit, was}`) or, with listening not chosen, the plain form (`:listen_off`);
+  # anything else that differs is refused; so is `--listen` over a number of the user's own in
+  # the plain form, which it would have to turn off (their -1 is what it writes itself)
   defp add_server(doc, client, listen) do
     want = server(client, listen)
 
@@ -408,7 +408,7 @@ defmodule Hub.Setup.Antigravity do
               own = entry["timeoutSeconds"]
               own? = is_integer(own) and own > 0
               want = if own?, do: put(want, "timeoutSeconds", own), else: want
-              {:ok, write.(want), want, []}
+              {:ok, write.(want), want, [:listen_off]}
 
             same?(entry, server(client, not listen)) or plain == :no_timeout or seconds == -1 ->
               {:ok, write.(want), want, []}
@@ -882,6 +882,11 @@ defmodule Hub.Setup.Antigravity do
                 "back to #{@listen_timeout_seconds} (it was #{was}): with --listen that limit has " <>
                 "to be off, or Antigravity cuts the call that waits"
 
+            %{notes: [:listen_off]} = change ->
+              "#{@pad}#{mcp}: #{would.("set", "would set")} mcpServers.hub without --listen: " <>
+                "listening is off (`#{opts.command} --antigravity --listen` turns it on again):\n" <>
+                indent(Jason.encode!(change.shown, pretty: true))
+
             change ->
               "#{@pad}#{mcp}: #{would.("added", "would add")} mcpServers.hub:\n" <>
                 indent(Jason.encode!(change.shown, pretty: true))
@@ -1044,7 +1049,20 @@ defmodule Hub.Setup.Antigravity do
           why = refusal(state, file, other),
           do: why
 
+    # the hub's own entry of the other form is changed, not refused: --antigravity itself says
+    switch? =
+      refusals != [] and
+        not match?({:refused, _, _}, plan_files(Map.put(opts, :antigravity, :add)))
+
     cond do
+      switch? and listen?(opts) ->
+        "#{opts.command} --antigravity turns listening on again, as an earlier setup recorded it. " <>
+          "Removal flag: --remove-antigravity."
+
+      switch? ->
+        "#{opts.command} --antigravity turns listening off, as no setup recorded it here; with " <>
+          "--listen it stays on. Removal flag: --remove-antigravity."
+
       refusals != [] ->
         "#{opts.command} --antigravity would refuse: #{Enum.join(refusals, "; ")}. " <>
           "Removal flag: --remove-antigravity."

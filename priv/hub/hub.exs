@@ -118,9 +118,9 @@
 #   hub.exs --version   (this client's build, and the running hub's when one answers; `version` too)
 #   hub.exs --help | -h   (this text; after any command too)
 #   add --takeover to any command to take NAME over from the session that owns it
-#   exit status: 0 done; 1 an error (what the hub refuses, such as an unknown name or call, is
-#   printed on stdout like its other results; what stops this client, such as no hub, on
-#   stderr); 2 a command line it cannot run;
+#   exit status: 0 done; 1 an error (what a tool refuses, such as an unknown name or call, or
+#   a text too large to send, is printed on stdout like its other results; all else, such as
+#   no hub or a name another session owns, on stderr); 2 a command line it cannot run;
 #   3 ask --wait or status --wait whose call failed, was cancelled or expired (0 if still open);
 #   with several names, 3 if any of them did; 4 next while the hub listener (a Claude Code
 #   hook) already listens for NAME: nothing on stdout, one line on stderr, do not restart it

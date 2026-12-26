@@ -1190,6 +1190,28 @@ defmodule Hub.Setup.AntigravityTest do
       end
     end
 
+    test "a listening entry with no recorded choice: a plain run says it goes off, the add too",
+         ctx do
+      for limit <- [-1, 900] do
+        run(opts(ctx, %{antigravity: :add, antigravity_listen: true}))
+        listening!(ctx, limit)
+        File.rm!(Path.join(ctx.tmp_dir, "data/hub-setup.json"))
+
+        out = run(opts(ctx, %{}))
+        assert out =~ "--antigravity turns listening off, as no setup recorded it here"
+        refute out =~ "would refuse"
+
+        out = run(opts(ctx, %{antigravity: :add, dry_run: true}))
+        assert out =~ "would set mcpServers.hub without --listen: listening is off"
+
+        out = run(opts(ctx, %{antigravity: :add}))
+        assert out =~ "mcp_config.json: set mcpServers.hub without --listen: listening is off"
+        assert out =~ "--antigravity --listen` turns it on again"
+        refute "--listen" in entry(ctx)["args"]
+        run(opts(ctx, %{antigravity: :remove}))
+      end
+    end
+
     test "any other change of a listening entry is refused as before; its limit is shown, no secret",
          ctx do
       run(opts(ctx, %{antigravity: :add, antigravity_listen: true}))

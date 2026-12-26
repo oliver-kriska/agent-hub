@@ -691,7 +691,7 @@ defmodule Hub.Setup.Hooks do
   # -- editing ------------------------------------------------------------------------------
 
   # after a value: a comment that ends its line, with the comma before it, if there is one
-  @line_comment ~r{\A,?(?:[ \t]*(?://[^\r\n]*|/\*[^\r\n]*?\*/))+[ \t]*(?=\r?\n)}
+  @line_comment ~r{\A,?(?:[ \t]*(?://[^\r\n]*|(?>/\*[^\r\n]*?\*/)))+[ \t]*(?=\r?\n)}
   # after the last item: up to a comma, past whitespace and comments
   @end_comma ~r{\A(?:\s++|//[^\r\n]*+|/\*.*?\*/)*+,}s
 

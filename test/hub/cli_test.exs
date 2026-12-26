@@ -66,6 +66,25 @@ defmodule Hub.CliTest do
     assert out =~ "A name exists once its session has run `hub --as NAME inbox`"
   end
 
+  test "a tool's refusal goes to stdout, a name another session owns to stderr" do
+    # stdout alone
+    out = fn args ->
+      command = ~s(exec elixir "$@" 2>/dev/null)
+      args = ["-c", command, "sh", @client, "--socket", Hub.Socket.socket_path() | args]
+      System.cmd("sh", args, env: [{"HUB_LISTEN", nil}])
+    end
+
+    assert {text, 1} = out.(["--as", "shell-a", "ask", "nobody", "x"])
+    assert text =~ ~s(no endpoint named "nobody")
+    assert {text, 1} = out.(["--as", "shell-a", "status", "999999"])
+    assert text =~ "999999"
+
+    {_sock, _welcome} = attach_welcome("taken-name", secret: nil)
+    assert {"", 1} = out.(["--as", "taken-name", "inbox"])
+    assert {text, 1} = hub(["--as", "taken-name", "inbox"])
+    assert text =~ "taken-name is owned by another session"
+  end
+
   @tag timeout: 6 * child_wait_ms()
   test "status --wait times out open, then exits 3 on failure during a wait; plain status exits 0" do
     bob = attach("status-b", push: true)

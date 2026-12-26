@@ -722,6 +722,31 @@ defmodule Hub.WakeCapTest do
     refute "line_shown" in kinds(line.id)
   end
 
+  test "the sweep's pass knows a capped session by its number, whatever name it has now" do
+    cap(1)
+    opts = [push: true, push_kinds: @kinds]
+    attach("v", opts ++ [session: "claude:one", session_from: "hook"])
+    other = attach("z", opts)
+    eventually(fn -> length(Hub.Presence.numbers("v")) == 1 end)
+    [number] = Hub.Presence.numbers("v")
+
+    # capped while the session was called "w"
+    assert {:ok, _, _} = Hub.WakeCap.take({:session, number}, "w")
+    assert {:first, _} = Hub.WakeCap.held({:session, number}, "w", [0], :sync)
+
+    # more lines to its new name than one pass takes, all older than the other session's
+    from = %{name: "b2", kind: "session"}
+    {:ok, [line]} = Hub.say(%{from: from, body: "fyi"}, ["v"])
+    line = Hub.repo().update!(Ecto.Changeset.change(line, to_session: nil))
+    for _ <- 1..50, do: line_copy(line, nil)
+    mine = Hub.repo().insert!(Ecto.put_meta(%{line | id: nil, to_name: "z"}, state: :built))
+
+    Hub.sweep()
+    assert {id, %{"meta" => %{"kind" => "line"}}} = pushed_id(other)
+    assert id == mine.id
+    refute "line_shown" in kinds(line.id)
+  end
+
   test "lines bound to a session without a push connection do not fill the sweep's pass" do
     s1 = session("claude:one")
     eventually(fn -> length(numbers()) == 1 end)

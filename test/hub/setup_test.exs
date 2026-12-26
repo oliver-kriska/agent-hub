@@ -313,6 +313,26 @@ defmodule Hub.SetupTest do
       end
     end
 
+    test "an add after a comma between two comments: taken, and both comments stay", ctx do
+      path = ctx.json <> "c"
+      File.mkdir_p!(ctx.config)
+      mine = ~s("mine": {"type": "remote", "url": "https://example.org"})
+      File.write!(path, ~s({\n  "mcp": {\n    #{mine} /* a */, /* b */\n  }\n}\n))
+
+      assert run(ctx.install) =~ "mcp.hub"
+      text = File.read!(path)
+      assert text =~ ctx.install.client
+      assert text =~ "/* a */"
+      assert text =~ "/* b */"
+
+      assert run(ctx.remove) =~ "removed mcp.hub"
+      text = File.read!(path)
+      refute text =~ ctx.install.client
+      assert text =~ mine
+      assert text =~ "/* a */"
+      assert text =~ "/* b */"
+    end
+
     test "a removal keeps comments whole, each on a line of its own, and leaves no stray comma",
          ctx do
       path = ctx.json <> "c"
