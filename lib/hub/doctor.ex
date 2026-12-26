@@ -2,8 +2,9 @@ defmodule Hub.Doctor do
   @moduledoc """
   `hub.doctor`: what is set up for the hub on this machine, and what is wrong with it, as a
   list of checks. Each check is plain data: `id`, `status` (`:ok`, `:warn`, `:fail`,
-  `:skipped` for a harness that is not installed), `found` (one line: what is there) and
-  `fix` (one line: the command or step that mends it, or nil).
+  `:skipped` for a harness that is not installed or that the hub is not set up for, and for
+  what could not be looked at), `found` (one line: what is there) and `fix` (one line: the
+  command or step that mends it, or nil).
 
   It changes nothing: no file, no link, no settings, no hub data. It asks the hub one `held`
   question (the one `hub held` asks: no name, no presence, nothing written), reads the files
@@ -122,6 +123,9 @@ defmodule Hub.Doctor do
   @doc "Every check, in order: the hub, the caller, then each harness."
   @spec checks(map()) :: [check()]
   def checks(opts) do
+    # another limit only in a test that must not depend on how busy the machine is
+    group_ms = opts[:group_ms] || @group_ms
+
     groups = [
       {"hub", &hub/1},
       {"hub.leftovers", &leftovers/1},
@@ -138,7 +142,7 @@ defmodule Hub.Doctor do
 
     groups
     |> Task.async_stream(fn {name, fun} -> group(name, fun, opts) end,
-      timeout: @group_ms,
+      timeout: group_ms,
       on_timeout: :kill_task,
       max_concurrency: length(groups)
     )
@@ -151,7 +155,7 @@ defmodule Hub.Doctor do
         [no_list()]
 
       {{:exit, _}, {name, _}} ->
-        [check(name, :fail, "its checks did not finish within #{@group_ms} ms", nil)]
+        [check(name, :fail, "its checks did not finish within #{group_ms} ms", nil)]
     end)
     |> Enum.map(&(&1 |> tilde(opts.home) |> printable()))
   end
@@ -440,7 +444,7 @@ defmodule Hub.Doctor do
           wake_cap(reply),
           reclaims(reply),
           programs(reply, opts)
-        ] ++ session_check(reply, pid)
+        ] ++ session_check(reply, pid, opts)
 
       {:error, why} ->
         [
@@ -454,14 +458,14 @@ defmodule Hub.Doctor do
   end
 
   # Leave time for the other hub checks even after a slow answer. No evidence, no warning.
-  defp session_check(%{"type" => "held_list"}, pid) do
-    case Hub.AgentProc.session_warning(pid, 300) do
+  defp session_check(%{"type" => "held_list"}, pid, opts) do
+    case Hub.AgentProc.session_warning(pid, opts[:ps_ms] || 300) do
       {found, fix} -> [check("hub.session", :warn, found, fix)]
       nil -> []
     end
   end
 
-  defp session_check(_reply, _pid), do: []
+  defp session_check(_reply, _pid, _opts), do: []
 
   # What to do about builds that differ, from the hub's own report of the build installed and
   # whether it restarts onto it by itself (`Hub.Upgrade.status/0`), as the client words its
@@ -623,10 +627,10 @@ defmodule Hub.Doctor do
       "`#{row["program"]}` found#{by_path(row)}, but #{Hub.Programs.no_interpreter(needs)}, so " <>
         "it cannot run a turn for #{Hub.Programs.listed(row["endpoints"])}"
 
-  defp program(%{"program" => name, "needs" => needs, "endpoints" => names}, _opts)
+  defp program(%{"program" => name, "needs" => needs, "endpoints" => names} = row, _opts)
        when is_binary(needs),
        do:
-         "`#{name}` found, but NOT the `#{needs}` it needs, so it cannot run a turn for " <>
+         "`#{name}` found#{by_path(row)}, but NOT the `#{needs}` it needs, so it cannot run a turn for " <>
            Hub.Programs.listed(names)
 
   defp program(%{"program" => name, "found" => true, "endpoints" => names} = row, _opts),
@@ -1275,12 +1279,21 @@ defmodule Hub.Doctor do
   # None of the hub's parts is there: it was never set up for this harness, or was taken out
   # again (`--remove-…`). That is a choice, so one line says it, with the command; a part that
   # is missing beside others is a warning. Only for the harnesses a plain setup leaves alone.
-  defp not_set_up(harness, found, add) do
+  # A choice still recorded for it (`choices`, keys of `hub-setup.json`) is named: the setup may
+  # have been lost, with a config file that was replaced. No warning: a table of Codex's taken
+  # out by hand leaves its record too.
+  defp not_set_up(harness, found, add, opts, choices) do
+    record = Hub.Setup.record(opts.data_dir)
+
+    left =
+      if Enum.any?(choices, &(record[&1] not in [nil, false])),
+        do: "; hub-setup.json still records a choice for it, so an earlier setup may be lost"
+
     [
       check(
         harness,
         :skipped,
-        "found: #{found}; the hub is not set up for it (#{add} does that)",
+        "found: #{found}; the hub is not set up for it (#{add} does that)#{left}",
         nil
       )
     ]
@@ -1337,7 +1350,7 @@ defmodule Hub.Doctor do
 
       if match?({:ok, _, _, _, :absent}, server) and none_linked?(install, folders) and
            Hub.Setup.OpenCode.present(elem(server, 3)) == [],
-         do: not_set_up("opencode", found, add),
+         do: not_set_up("opencode", found, add, opts, ["opencode_allow"]),
          else:
            [check("opencode", :ok, "found: #{found}", nil)] ++
              Enum.flat_map(folders, &links(install, "opencode", &1)) ++ checks
@@ -1388,7 +1401,8 @@ defmodule Hub.Doctor do
         allow = allow_check("codex.allow", :codex, opts)
 
         if config == {:ok, :absent} and hooks == {:ok, []} and allow.status != :warn,
-          do: not_set_up("codex", opts.codex_home, "#{opts.command} --codex"),
+          do:
+            not_set_up("codex", opts.codex_home, "#{opts.command} --codex", opts, ["codex_allow"]),
           else:
             [
               check("codex", :ok, "found: #{opts.codex_home}", nil),
@@ -1802,7 +1816,11 @@ defmodule Hub.Doctor do
       skills = Path.join(config, "skills")
 
       if {mcp, hook} == {:absent, :absent} and none_linked?(opts, [skills]),
-        do: not_set_up("antigravity", sign, "#{opts.command} --antigravity"),
+        do:
+          not_set_up("antigravity", sign, "#{opts.command} --antigravity", opts, [
+            "antigravity_listen",
+            "allow_tools"
+          ]),
         else:
           [check("antigravity", :ok, "found: #{sign}", nil)] ++
             links(opts, "antigravity", skills) ++

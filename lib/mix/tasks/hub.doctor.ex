@@ -5,10 +5,11 @@ defmodule Mix.Tasks.Hub.Doctor do
 
   Checks the hub (its socket, an answer, its build against this install's, sessions at their
   wake cap), the caller's folder (whether listening is off there), and for Claude Code, Amp,
-  Codex and Antigravity what `hub.setup` put in place: the skill or plugin link, the MCP
-  server entry, the hooks, and for Antigravity whether the server and the hook agree about
+  Codex, OpenCode and Antigravity what `hub.setup` put in place: the skill or plugin link, the
+  MCP server entry, the hooks, and for Antigravity whether the server and the hook agree about
   `--listen`. Each line is `ok`, `warn`, `fail` or `skipped` (a harness that is not
-  installed), what was found, and under a problem the command or step that fixes it.
+  installed or that the hub is not set up for, or what could not be looked at), what was
+  found, and under a problem the command or step that fixes it.
 
     --dir DIR   the caller's folder (default: the working folder); `hub doctor` passes its
                 own, since it starts this task from the install's folder
@@ -16,7 +17,7 @@ defmodule Mix.Tasks.Hub.Doctor do
                 ok false exactly when a check failed
 
   It changes nothing: no file, no link, no settings and no hub data; it asks the hub only the
-  question `hub held` asks, and runs none of `claude`, `codex`, `agy` or `amp`.
+  question `hub held` asks, and runs none of `claude`, `codex`, `opencode`, `agy` or `amp`.
 
   Exit status: 0 no check failed; 1 at least one failed; 2 a usage error (an unknown option,
   a stray argument, a --dir that is not a folder).

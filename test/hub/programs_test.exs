@@ -188,7 +188,11 @@ defmodule Hub.ProgramsTest do
   test "nor can a script whose first line names a program by a path where none can be run",
        ctx do
     thread!("p-amp", "amp_thread", @amp, ctx.tmp_dir)
-    plain = Path.join(ctx.tmp_dir, "node")
+    # a short path, wherever the checkout is: only the start of the file is read
+    dir = Path.join(System.tmp_dir!(), "hub-programs-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+    plain = Path.join(dir, "node")
     File.write!(plain, "")
 
     for {line, name} <- [
@@ -196,7 +200,7 @@ defmodule Hub.ProgramsTest do
           {"#! /no/such/node --flag", "node"},
           # there, but not one to run
           {"#!#{plain}", "node"},
-          {"#!#{ctx.tmp_dir}", Path.basename(ctx.tmp_dir)}
+          {"#!#{dir}", Path.basename(dir)}
         ] do
       File.write!(ctx.there, line <> "\nrest\n")
       assert [%{"needs" => ^name, "needs_by_path" => true}] = Programs.missing(Programs.seen())
@@ -210,6 +214,7 @@ defmodule Hub.ProgramsTest do
       refute fix =~ "restart"
       assert fix =~ "install `amp` again"
       refute why <> fix =~ ctx.tmp_dir
+      refute why <> fix =~ dir
       # and so it is: the system does not start it
       assert {_, code} = System.cmd("/bin/sh", ["-c", ctx.there], stderr_to_stdout: true)
       assert code in [126, 127]
@@ -220,12 +225,48 @@ defmodule Hub.ProgramsTest do
     assert Programs.missing(Programs.seen()) == []
   end
 
-  test "the hub's `held` answer carries them, without a path", ctx do
-    thread!("p-amp", "amp_thread", @amp, ctx.tmp_dir)
+  defp held! do
     socket = {:local, Hub.Socket.socket_path()}
     {:ok, sock} = :gen_tcp.connect(socket, 0, [:binary, packet: :line, active: false])
     send_line(sock, %{"type" => "held"})
-    assert %{"type" => "held_list", "programs" => rows} = reply = recv(sock)
+    recv(sock)
+  end
+
+  test "a first line with any bytes costs the hub's `held` answer nothing", ctx do
+    thread!("p-amp", "amp_thread", @amp, ctx.tmp_dir)
+
+    for {line, needs} <- [
+          # not UTF-8: nothing is said of it
+          {"#!/no/such/\xFF/node", nil},
+          {"#!/no/such/nod\xE9", nil},
+          {"#!/usr/bin/env nod\xE9", nil},
+          # letters whose UTF-8 holds the bytes A0 and 85, white space in Latin-1
+          {"#!/no/such/\u{E0}/node", "node"},
+          {"#!/no/such/\u{C5}/node", "node"},
+          {"#!/no/such/nod\u{160}", "nod\u{160}"}
+        ] do
+      File.write!(ctx.there, line <> "\nrest\n")
+      assert %{"type" => "held_list", "programs" => rows} = held!(), inspect(line)
+      assert %{"found" => true, "needs" => ^needs} = row(rows, "HUB_AMP_BIN")
+    end
+  end
+
+  test "a lookup that fails is left out of the `held` answer, which comes all the same", ctx do
+    thread!("p-amp", "amp_thread", @amp, ctx.tmp_dir)
+    Application.put_env(:hub, :amp_bin, "/no/such/\xFF")
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{"type" => "held_list", "calls" => []} = reply = held!()
+        refute Map.has_key?(reply, "programs")
+      end)
+
+    assert log =~ "hub held: the thread endpoints' programs were not read"
+  end
+
+  test "the hub's `held` answer carries them, without a path", ctx do
+    thread!("p-amp", "amp_thread", @amp, ctx.tmp_dir)
+    assert %{"type" => "held_list", "programs" => rows} = reply = held!()
     assert Map.has_key?(reply, "service")
     assert %{"found" => true, "endpoints" => ["p-amp"]} = row(rows, "HUB_AMP_BIN")
     assert %{"found" => false, "endpoints" => []} = row(rows, "HUB_CODEX_BIN")

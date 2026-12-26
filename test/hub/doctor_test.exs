@@ -85,7 +85,11 @@ defmodule Hub.DoctorTest do
 
   defp data_lines(checks), do: Enum.filter(checks, &String.starts_with?(&1.id, "data."))
 
-  defp by_id(checks, id), do: Enum.find(checks, &(&1.id == id)) || flunk("no check #{id}")
+  defp by_id(checks, id),
+    do:
+      Enum.find(checks, &(&1.id == id)) ||
+        flunk("no check #{id}; there are: #{Enum.map_join(checks, ", ", & &1.id)}")
+
   defp rearm_check(opts), do: Enum.find(Hub.Doctor.checks(opts), &(&1.id == "claude.rearm"))
 
   defp write!(path, text) do
@@ -187,7 +191,12 @@ defmodule Hub.DoctorTest do
   defp not_set_up!(opts, harness, flag) do
     checks = Hub.Doctor.checks(opts)
     assert %{status: :skipped, fix: nil, found: found} = by_id(checks, harness)
-    assert found =~ "the hub is not set up for it (hubctl hub.setup #{flag} does that)"
+
+    assert String.ends_with?(
+             found,
+             "the hub is not set up for it (hubctl hub.setup #{flag} does that)"
+           )
+
     assert for(%{id: id} <- checks, String.starts_with?(id, harness <> "."), do: id) == []
   end
 
@@ -204,6 +213,25 @@ defmodule Hub.DoctorTest do
     dir = Hub.Setup.Antigravity.config_dir(ctx.home)
     write!(Path.join(dir, "mcp_config.json"), "")
     not_set_up!(opts(ctx), "antigravity", "--antigravity")
+
+    # nothing there, with a choice an earlier setup recorded: said, no warning
+    record = Path.join(ctx.data, "hub-setup.json")
+    write!(config, "model = \"x\"\n")
+
+    for {harness, choice} <- [
+          {"codex", %{"codex_allow" => %{"tier" => "read"}}},
+          {"antigravity", %{"antigravity_listen" => true}},
+          {"antigravity", %{"allow_tools" => ["ask"]}},
+          {"opencode", %{"opencode_allow" => %{"tier" => "read"}}}
+        ] do
+      write!(record, Jason.encode!(choice))
+      checks = Hub.Doctor.checks(opts(ctx, %{opencode_exe: "/unused/opencode"}))
+      said = for %{status: :skipped, found: f} = c <- checks, f =~ "still records", do: {c.id, f}
+      assert [{^harness, found}] = said
+      assert found =~ "hub-setup.json still records a choice for it"
+    end
+
+    File.rm!(record)
     entry = %{"hub" => Hub.Setup.Antigravity.hook(@client, false)}
     write!(Path.join(dir, "hooks.json"), Jason.encode!(entry))
     checks = Hub.Doctor.checks(opts(ctx))
@@ -312,7 +340,8 @@ defmodule Hub.DoctorTest do
 
     assert_receive {^port, {:data, "ready\n"}}, 5_000
     {:os_pid, pid} = Port.info(port, :os_pid)
-    checks = Hub.Doctor.checks(opts(ctx, %{socket: socket}))
+    # `ps` as long as it takes on a busy machine: without its list there is no such check
+    checks = Hub.Doctor.checks(opts(ctx, %{socket: socket, ps_ms: 8_000, group_ms: 9_500}))
     Port.close(port)
 
     warning = by_id(checks, "hub.session")
@@ -785,6 +814,20 @@ defmodule Hub.DoctorTest do
                "`codex` found, but NOT the `node` it needs, so it cannot run a turn for codex-a"
 
       assert fix =~ "prints in a shell where `node` runs"
+    end
+
+    test "the same for one named by a path: with the variable and the file", ctx do
+      assert %{status: :warn, found: found} =
+               programs!(ctx, %{}, %{
+                 "by_path" => true,
+                 "file" => "codex.js",
+                 "found" => true,
+                 "needs" => "node",
+                 "endpoints" => ["codex-a"]
+               })
+
+      assert found =~
+               "`codex` found where HUB_CODEX_BIN names it, the file `codex.js`, but NOT the `node` it needs"
     end
 
     test "a hub that does not say: skipped", ctx do

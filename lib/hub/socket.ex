@@ -1830,12 +1830,17 @@ defmodule Hub.Conn do
   end
 
   # The programs this hub finds for its thread endpoints (`Hub.Programs`), for the doctor: its
-  # own process has another PATH. Left out when the read fails, as above.
+  # own process has another PATH. Left out when the read fails, as above, whatever it fails on:
+  # it looks at files and settings of the person's, which can hold anything.
   defp with_programs(reply) do
     Map.merge(reply, %{"programs" => Hub.Programs.seen(), "service" => Hub.Programs.service()})
   rescue
-    e in [DBConnection.ConnectionError, Exqlite.Error] ->
-      Logger.warning("hub held: the thread endpoints were not read: #{Exception.message(e)}")
+    e ->
+      # the kind only: a message can hold a path
+      Logger.warning(
+        "hub held: the thread endpoints' programs were not read (#{inspect(e.__struct__)})"
+      )
+
       reply
   end
 

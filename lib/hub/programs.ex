@@ -52,13 +52,17 @@ defmodule Hub.Programs do
 
   # What a script's first line starts it with, if the hub does not find that: `node` in
   # `#!/usr/bin/env node`, or the program at a full path (`true` beside it). Such a turn ends at
-  # once. Any other first line says nothing.
+  # once. Any other first line says nothing. Read as bytes, which need be no text: only ASCII
+  # white space ends a word (`\s` would also take a byte inside a letter), and a path that is
+  # not UTF-8 cannot be looked up.
   defp needs({:ok, path}) do
     case File.open(path, [:read], &IO.binread(&1, 200)) do
       {:ok, "#!" <> _ = head} ->
-        case Regex.run(~r{\A#!\s*/usr/bin/env\s+(?:-S\s+)?([a-zA-Z][\w.+-]*)\s}, head) do
+        env = ~r{\A#![ \t]*/usr/bin/env[ \t]+(?:-S[ \t]+)?([a-zA-Z][a-zA-Z0-9_.+-]*)[ \t\r\n]}
+
+        case Regex.run(env, head) do
           [_, program] -> {if(!System.find_executable(program), do: program), false}
-          nil -> needs_by_path(Regex.run(~r{\A#![ \t]*(/\S+)\s}, head))
+          nil -> needs_by_path(Regex.run(~r{\A#![ \t]*(/[^ \t\r\n]+)[ \t\r\n]}, head))
         end
 
       _ ->
@@ -69,10 +73,9 @@ defmodule Hub.Programs do
   defp needs(_not_found), do: {nil, false}
 
   defp needs_by_path([_, path]) do
-    case Hub.Proc.find(path) do
-      {:ok, _} -> {nil, false}
-      _ -> {Path.basename(path), true}
-    end
+    if not String.valid?(path) or match?({:ok, _}, Hub.Proc.find(path)),
+      do: {nil, false},
+      else: {Path.basename(path), true}
   end
 
   defp needs_by_path(nil), do: {nil, false}

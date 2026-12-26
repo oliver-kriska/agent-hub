@@ -1311,6 +1311,8 @@ writes nothing. It refuses, with nothing changed, when:
 - a server or hook named `hub` is there that is not the hub's own, or a `skills/hub` of
   yours (`--force` replaces that one);
 - one of the files is not a JSON object, or `mcpServers` is not one;
+- the `timeoutSeconds` of the hub's own server is not a limit (a whole number above 0, or -1), or
+  `--listen` meets a number of your own there;
 - a file is a link that leads nowhere or to another user's file, belongs to another user,
   or cannot be written.
 
@@ -2656,7 +2658,9 @@ What it looks at:
   server entry and the hook agree about `--listen`, whether the settings `--listen` needs
   are there, and whether the files match the choice setup recorded. A harness you do not
   have is one `skipped` line. So are Codex, OpenCode and Antigravity when none of the hub's
-  parts is there: you never set the hub up for it, or took it out again.
+  parts is there: you never set the hub up for it, or took it out again. When
+  `hub-setup.json` still records a choice for it, such as `--allow-tools`, the line says so: the
+  hub's part may then have been lost, for example with a config file that was replaced.
 - **Who is online** (asked of the hub, which registers nothing for it). One line per
   harness with someone online: how many names, their sessions and how many listen; one
   `sessions` line when nobody is. And, when the Antigravity hook asks for `listen` and an
