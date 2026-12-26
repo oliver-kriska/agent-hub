@@ -303,6 +303,10 @@ defmodule HubCli do
       args == ["doctor"] -> HubDoctor.run(socket, opts)
       args == ["mcp"] ->
         preload()
+        # stdin and stdout share a device. Keep UTF-8 bytes intact in both directions;
+        # changing this device's encoding also changes stderr on OTP 29.
+        :io.setopts(:standard_io, encoding: :latin1)
+        :io.setopts(:standard_error, encoding: :unicode)
         HubMcp.watch_main()
         # One server serves several conversations. Each call must identify its own session.
         if opts[:harness] in ~w(antigravity opencode),
@@ -866,11 +870,21 @@ defmodule HubCli do
     end
   end
 
-  # A pipe whose command printed nothing (it failed, or its file was not there) sends nothing:
-  # `IO.read/2` gives `:eof` for it, which would go out as the word "eof".
+  # Read bytes before the tty driver can reinterpret invalid input or drop a partial
+  # character at EOF. Restore the shared device before printing any result.
   defp text("-") do
-    case IO.read(:stdio, :eof) do
-      t when is_binary(t) -> if String.trim(t) == "", do: die("nothing on stdin; nothing was sent"), else: t
+    :io.setopts(:standard_io, encoding: :latin1)
+    input = IO.binread(:stdio, :eof)
+    :io.setopts(:standard_io, encoding: :unicode)
+
+    case input do
+      t when is_binary(t) ->
+        cond do
+          not String.valid?(t) -> die("stdin is not valid UTF-8; nothing was sent")
+          String.trim(t) == "" -> die("nothing on stdin; nothing was sent")
+          true -> t
+        end
+
       :eof -> die("nothing on stdin; nothing was sent")
       {:error, why} -> die("stdin could not be read (#{inspect(why)}); nothing was sent")
     end

@@ -339,8 +339,8 @@ defmodule Hub.McpReconnectTest do
 
   defp lines_to(test, conv) do
     receive do
-      {:io_request, from, ref, {:put_chars, :unicode, chars}} ->
-        line = chars |> IO.chardata_to_string() |> String.trim_trailing("\n")
+      {:io_request, from, ref, {:put_chars, :latin1, bytes}} ->
+        line = String.trim_trailing(bytes, "\n")
         send(test, {conv, {:data, {:eol, line}}})
         send(from, {:io_reply, ref, :ok})
 

@@ -37,7 +37,7 @@ defmodule HubMcpRouted do
 
   def main(socket, explicit, opts) do
     parent = self()
-    spawn_link(fn -> stdin_loop(parent) end)
+    spawn_link(fn -> HubMcp.stdin_loop(parent) end)
     opts = Keyword.put(opts, :push, false)
     opts = if opts[:harness] == "opencode", do: Keyword.delete(opts, :listen), else: opts
     chain = HubProcs.chain()

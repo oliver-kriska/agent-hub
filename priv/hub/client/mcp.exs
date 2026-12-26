@@ -68,7 +68,7 @@ defmodule HubMcp do
   # JSON.decode/1 returns its parse errors but raises on some lines (SystemLimitError on an
   # integer of over a million digits); such a line is one this server cannot read either.
   defp decode(line) do
-    JSON.decode(line)
+    if String.valid?(line), do: JSON.decode(line), else: {:error, :utf8}
   rescue
     _ -> {:error, :raised}
   end
@@ -337,8 +337,9 @@ defmodule HubMcp do
     end
   end
 
-  defp stdin_loop(parent) do
-    case IO.read(:stdio, :line) do
+  @doc false
+  def stdin_loop(parent) do
+    case IO.binread(:stdio, :line) do
       line when is_binary(line) -> send(parent, {:stdin, line}); stdin_loop(parent)
       _ -> send(parent, :eof)
     end
@@ -1213,7 +1214,8 @@ defmodule HubMcp do
   # A failed stdout ends the transport. Do not send an error down the same pipe
   # (safely/3), or acknowledge a push that could not be written.
   def out(map) do
-    case :io.request(:standard_io, {:put_chars, :unicode, [JSON.encode!(map), "\n"]}) do
+    # Pass a binary: :io.request converts a latin1 list to UTF-8 a second time.
+    case :io.request(:standard_io, {:put_chars, :latin1, JSON.encode!(map) <> "\n"}) do
       :ok -> :ok
       {:error, _} -> fatal("write failed")
     end

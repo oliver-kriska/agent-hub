@@ -75,6 +75,30 @@ defmodule Hub.McpJsonrpcTest do
     assert %{"result" => %{}} = rpc(port, 7, "ping", %{})
   end
 
+  test "a bad UTF-8 line gets a parse error without corrupting later JSON on the pipe" do
+    port = open("jr-utf8")
+    Port.command(port, <<255, ?\n>>)
+    assert %{"id" => nil, "error" => %{"code" => -32700}} = next_frame(port)
+    Port.command(port, ~s({"jsonrpc":"2.0","id":1,"method":"tools/list"}\n))
+    assert_receive {^port, {:data, {:eol, line}}}, child_wait_ms()
+    refute line =~ "\\x{"
+    assert %{"id" => 1, "result" => %{"tools" => tools}} = JSON.decode!(line)
+    assert Enum.any?(tools, &(&1["name"] == "agents"))
+    assert line =~ "block:…"
+
+    # A byte inside a quoted string must not turn into a valid request. Send the next
+    # frame in the same write so it can already be buffered when the first one fails.
+    Port.command(port, [
+      ~s({"jsonrpc":"2.0","id":"),
+      <<0xC3>>,
+      ~s(","method":"ping"}\n),
+      ~s({"jsonrpc":"2.0","id":"č🙂","method":"ping"}\n)
+    ])
+
+    assert %{"id" => nil, "error" => %{"code" => -32700}} = next_frame(port)
+    assert %{"id" => "č🙂", "result" => %{}} = next_frame(port)
+  end
+
   test "a line that is no request it can read gets an error with id null, and the server goes on" do
     port = open("jr")
 

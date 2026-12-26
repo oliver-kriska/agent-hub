@@ -48,6 +48,24 @@ defmodule Hub.ClientLocaleTest do
 
   defp call!(id), do: Hub.repo().get!(Hub.Call, id)
 
+  test "ask and answer reject invalid UTF-8 on stdin before writing anything", %{tmp_dir: tmp} do
+    {:ok, %{id: id}} =
+      Hub.call(%{from: %{name: "boss", kind: "session"}, to: "w", body: @text}, dispatch: :none)
+
+    results =
+      for {args, bad} <- [
+            {["--as", "boss", "ask", "w", "-"], <<255>>},
+            {["--as", "w", "answer", "#{id}", "-"], <<0xE2, 0x82>>}
+          ] do
+        {out, code} = hub(args, @text <> bad, @no_locale, tmp)
+        {out, code, File.read!(Path.join(tmp, "err"))}
+      end
+
+    assert {results, Hub.repo().aggregate(Hub.Call, :count), call!(id).answer} ==
+             {List.duplicate({"", 1, "hub: stdin is not valid UTF-8; nothing was sent\n"}, 2), 1,
+              nil}
+  end
+
   # one Claude Code session (perl under the name `claude`, as wait_hook_test.exs has it) that runs
   # `hub --as w wait-hook` once: what the hook printed, and its exit status
   defp wait_hook(locale, tmp) do
