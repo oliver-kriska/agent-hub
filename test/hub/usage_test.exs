@@ -370,7 +370,10 @@ defmodule Hub.UsageTest do
     call(asked: 90, taken: 90)
     {_, queries} = Hub.Test.QueryPlans.capture(fn -> summary(%{days: 7}) end)
     [events] = Enum.filter(queries, &(&1.sql =~ ~s("sender_principal", h0."inserted_at")))
-    [texts] = Enum.filter(queries, &(&1.sql =~ ~r/^SELECT \S+\."body" FROM "hub_calls"/))
+
+    [texts] =
+      Enum.filter(queries, &(&1.sql =~ ~r/^SELECT \S+\."id", \S+\."body" FROM "hub_calls"/))
+
     assert Hub.Test.QueryPlans.full_scans([events, texts]) == []
 
     assert Enum.join(Hub.Test.QueryPlans.plan(events), "\n") =~
