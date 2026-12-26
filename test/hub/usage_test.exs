@@ -449,7 +449,7 @@ defmodule Hub.UsageTest do
       stats = summary() |> Map.drop([:used, :ignored, :trouble])
 
       spawn(fn ->
-        for _ <- 1..2 do
+        for _ <- 1..3 do
           {:ok, s} = :gen_tcp.accept(l)
           {:ok, _line} = :gen_tcp.recv(s, 0, 20_000)
           :gen_tcp.send(s, [JSON.encode!(%{"type" => "stats", "stats" => stats}), "\n"])
@@ -464,6 +464,9 @@ defmodule Hub.UsageTest do
 
       {out, 1} = hub(["stats", "--by", "day"], path)
       assert out =~ "the hub at #{path} runs a version that does not count by day"
+
+      {out, 1} = hub(["stats", "--since", "00:00", "--json"], path)
+      assert out =~ "runs a version without stats --since"
     end
   end
 end

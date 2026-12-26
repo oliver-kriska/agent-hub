@@ -60,9 +60,11 @@
 #                          read-only, takes no name; Ctrl-C ends it)
 #   hub.exs held [--json]   (for people: every call held now for a person's decision, oldest
 #                         first, with the session that holds it; read-only, takes no name)
-#   hub.exs stats [--days N] [--older MIN] [--attempts N] [--overdue MIN]
+#   hub.exs stats [--days N | --since TIME] [--older MIN] [--attempts N] [--overdue MIN]
 #                         [--by day|name|problem] [--json]   (for people: is the hub
-#                         working; requests, lines and their times for the last N days (1),
+#                         working; requests, lines and their times for the last N days (1)
+#                         or since TIME (today's local HH:MM or an ISO time with an offset,
+#                         within the last 90 days),
 #                         open calls older than MIN minutes (60), requests with N delivery
 #                         attempts or more (10), names with mail nobody takes, the directory;
 #                         how often it is used, what got no reaction in --overdue MIN minutes
@@ -201,7 +203,7 @@ defmodule HubCli do
     channel: :string, full: :boolean, json: :boolean, all: :boolean, timeline: :boolean,
     # `agents --block ID`: the names with a session from that Rex pane (`HubBlock`)
     block: :string,
-    # export
+    # export (since also starts the stats window)
     since: :string, until: :string, in_repo: :boolean
   ]
 

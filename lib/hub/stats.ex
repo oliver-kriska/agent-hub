@@ -4,7 +4,7 @@ defmodule Hub.Stats do
   names only, never a request's, answer's or line's text; this hub's ledger, including calls
   peers sent here.
 
-  For a window of `days` (the calls made since then):
+  For the last `days` days or the window starting at `since`:
   - `requests` and `lines`: how many, and how they stand now;
   - `delivery`: from `ask` to the callee taking it, by the callee's harness;
   - `answer`: from delivery to the answer; `answer_back`: from the answer to the asker
@@ -57,18 +57,35 @@ defmodule Hub.Stats do
   """
   def defaults, do: %{days: 1, older_minutes: 60, attempts: 10, overdue_minutes: 30}
 
+  @max_days 90
   @ranges %{
-    "days" => 1..90,
+    "days" => 1..@max_days,
     "older_minutes" => 1..10_080,
     "attempts" => 1..10_000,
     "overdue_minutes" => 1..10_080
   }
 
   @doc """
-  The options of a `stats` question (`days`, `older_minutes`, `attempts`,
-  `overdue_minutes`; each left out is its default): `{:ok, opts}`, or `{:error, why}` for one that is not a whole number in its
-  range.
+  The options of a `stats` question (`days` or `since`, `older_minutes`, `attempts`,
+  `overdue_minutes`; each left out is its default): `{:ok, opts}` or `{:error, why}`.
   """
+  def options(%{"since" => since, "days" => days}) when not is_nil(since) and not is_nil(days),
+    do: {:error, "stats: use either --since or --days, not both"}
+
+  def options(%{"since" => text} = msg) when not is_nil(text) do
+    with {:ok, opts} <- options(Map.delete(msg, "since")),
+         {:ok, since} <- start_time(text) do
+      now = DateTime.utc_now()
+
+      if DateTime.compare(since, now) == :gt or
+           DateTime.compare(since, DateTime.add(now, -@max_days, :day)) == :lt do
+        {:error, "stats: --since must be within the last #{@max_days} days"}
+      else
+        {:ok, Map.put(opts, :since, since)}
+      end
+    end
+  end
+
   def options(msg) when is_map(msg) do
     Enum.reduce_while(@ranges, {:ok, %{}}, fn {key, range}, {:ok, acc} ->
       case msg[key] do
@@ -89,15 +106,36 @@ defmodule Hub.Stats do
   defp out_of_range(key, first..last//_),
     do: "stats: #{key} is a whole number from #{first} to #{last}"
 
+  @bad_time "stats: --since takes today's local HH:MM or an ISO 8601 time with an offset"
+
+  defp start_time(<<_::16, ?:, _::16>> = clock) do
+    {today, _} = :calendar.local_time()
+
+    with {:ok, time} <- Time.from_iso8601(clock <> ":00"),
+         [utc] <- :calendar.local_time_to_universal_time_dst({today, Time.to_erl(time)}) do
+      DateTime.from_naive(NaiveDateTime.from_erl!(utc), "Etc/UTC")
+    else
+      # A skipped or repeated local minute needs an explicit offset.
+      _ -> {:error, @bad_time}
+    end
+  end
+
+  defp start_time(text) do
+    case is_binary(text) && DateTime.from_iso8601(text) do
+      {:ok, at, _} -> {:ok, at}
+      _ -> {:error, @bad_time}
+    end
+  end
+
   @doc """
-  The summary as a map of plain values (JSON-ready). `opts`: `days` (1 to 90),
+  The summary as a map of plain values (JSON-ready). `opts`: `days` (1 to 90) or `since` (UTC),
   `older_minutes` and `overdue_minutes` (1 to 10 080), `attempts` (1 to 10 000), `now` and
   `log_dir` (for tests).
   """
   def summary(opts \\ %{}) do
     o = Map.merge(defaults(), Map.new(opts))
     now = Map.get(o, :now) || DateTime.utc_now()
-    since = DateTime.add(now, -o.days * 86_400, :second)
+    since = o[:since] || DateTime.add(now, -o.days, :day)
 
     calls =
       repo().all(
@@ -139,7 +177,7 @@ defmodule Hub.Stats do
       host: Hub.host(),
       now: now,
       since: since,
-      days: o.days,
+      days: if(is_nil(o[:since]), do: o.days),
       older_minutes: o.older_minutes,
       attempts: o.attempts,
       requests: request_counts(requests),

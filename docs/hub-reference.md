@@ -2156,6 +2156,8 @@ something waits.
 ```sh
 hub stats
 hub stats --days 7
+hub stats --since 11:53
+hub stats --since 2026-12-09T11:53:00+01:00 --by name
 hub stats --by name
 hub stats --json
 ```
@@ -2193,8 +2195,11 @@ trouble   0 requests failed, 21 met a delivery problem (2 not over), 0 asks refu
 names     187 known: 35 connected now, 152 not connected (87 not seen for 7 days)
 ```
 
-- The window is the last day; `--days N` takes N days (1 to 90). Requests, lines and their
-  times count the calls made in the window.
+- The default window is the last 24 hours. Use `--days N` (1 to 90) or `--since TIME`
+  to include calls made at or after a specific time in the last 90 days. `11:53` means
+  11:53 today on the hub's clock. For another day or a repeated hour when clocks go back,
+  give the date and time with an offset, such as `2026-12-09T10:53:00Z`. With `--since`,
+  the JSON gives the start in `since` and sets `days` to `null`.
 - `delivery` is from `ask` to the callee taking the request, by the callee's harness; "not
   yet" is a request never taken, still open or closed without it. A request that waits for
   a turn's end is slow here by design.

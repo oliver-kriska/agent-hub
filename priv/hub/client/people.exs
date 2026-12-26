@@ -944,13 +944,17 @@ defmodule HubStats do
     if why = HubCli.trust_error(socket), do: HubCli.die(HubCli.untrusted(socket, why))
 
     question =
-      %{"type" => "stats", "days" => opts[:days], "older_minutes" => opts[:older], "attempts" => opts[:attempts],
-        "overdue_minutes" => opts[:overdue]}
+      %{"type" => "stats", "days" => opts[:days], "since" => opts[:since], "older_minutes" => opts[:older],
+        "attempts" => opts[:attempts], "overdue_minutes" => opts[:overdue]}
       |> Map.reject(fn {_, v} -> is_nil(v) end)
 
     with :ok <- HubCli.send_line(sock, question),
          {:ok, %{"type" => "stats", "stats" => %{} = stats}} <- HubCli.recv(sock, 60_000) do
       cond do
+        # An older hub ignores since and returns its default day instead.
+        opts[:since] && stats["days"] ->
+          HubCli.die("the hub at #{socket} runs a version without stats --since; restart it on this version")
+
         opts[:json] ->
           IO.puts(Tail.json(stats))
 
@@ -1019,6 +1023,8 @@ defmodule HubStats do
       ]
     |> Enum.join("\n")
   end
+
+  defp window(%{"days" => nil} = s), do: "#{name(s["host"])}: since #{Tail.time(s["since"])}"
 
   defp window(s) do
     days = s["days"]

@@ -472,6 +472,21 @@ defmodule Hub.StatsTest do
         assert why =~ "stats: #{k} is a whole number from"
       end
     end
+
+    test "since refuses an invalid clock, an unbounded window or a second start" do
+      for value <- [
+            "24:00",
+            "12:60",
+            42,
+            DateTime.to_iso8601(ago(-3600)),
+            DateTime.to_iso8601(ago(91 * 86_400))
+          ] do
+        assert {:error, "stats: --since" <> _} = Hub.Stats.options(%{"since" => value})
+      end
+
+      assert {:error, reason} = Hub.Stats.options(%{"days" => 1, "since" => "00:00"})
+      assert reason =~ "either --since or --days"
+    end
   end
 
   describe "names taken again and again" do
@@ -629,6 +644,23 @@ defmodule Hub.StatsTest do
       s = JSON.decode!(json)
       assert s["requests"]["total"] == 6
       assert s["retried"]["calls"] == []
+    end
+
+    test "--since starts at the given instant, including it, or at a local minute today" do
+      at = ago(3600)
+      row(inserted_at: later(at, -1))
+      row(inserted_at: at)
+      offset = NaiveDateTime.to_iso8601(DateTime.to_naive(later(at, 3600))) <> "+01:00"
+
+      {json, 0} = hub(["stats", "--since", offset, "--json"])
+
+      assert %{"days" => nil, "since" => since, "requests" => %{"total" => 1}} =
+               JSON.decode!(json)
+
+      assert since == DateTime.to_iso8601(at)
+
+      {out, 0} = hub(["stats", "--since", "00:00", "--by", "day"])
+      assert out =~ ~r/^hub stats by day for .+: since 00:00:00\n/
     end
 
     test "stats prints the requests taken late, by kind of session" do
