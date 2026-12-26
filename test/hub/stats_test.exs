@@ -487,6 +487,37 @@ defmodule Hub.StatsTest do
       assert {:error, reason} = Hub.Stats.options(%{"days" => 1, "since" => "00:00"})
       assert reason =~ "either --since or --days"
     end
+
+    test "since later than now says so, and how to write yesterday's" do
+      # at noon UTC no zone's clock is at 23:59, so today's 23:59 is later than now everywhere
+      now = ~U[2026-12-26 12:00:00Z]
+
+      local = fn at ->
+        at
+        |> DateTime.to_naive()
+        |> NaiveDateTime.to_erl()
+        |> :calendar.universal_time_to_local_time()
+      end
+
+      assert {:error, why} = Hub.Stats.options(%{"since" => "23:59"}, now)
+      assert why =~ "stats: --since 23:59 is later than now ("
+      refute why =~ "90 days"
+
+      # what it says to type is taken, and is the same minute a day earlier
+      assert [_, typed] = Regex.run(~r/for yesterday give the date too: --since (\S+)\z/, why)
+      assert {:ok, %{since: since}} = Hub.Stats.options(%{"since" => typed}, now)
+      {today, _} = local.(now)
+      yesterday = today |> Date.from_erl!() |> Date.add(-1) |> Date.to_erl()
+      assert local.(since) == {yesterday, {23, 59, 0}}
+
+      # a full time names its own day: no word about yesterday
+      assert Hub.Stats.options(%{"since" => "2026-12-26T14:30:00+01:00"}, now) ==
+               {:error,
+                "stats: --since 2026-12-26T13:30:00Z is later than now (2026-12-26T12:00:00Z)"}
+
+      assert Hub.Stats.options(%{"since" => "2026-09-01T00:00:00Z"}, now) ==
+               {:error, "stats: --since must be within the last 90 days"}
+    end
   end
 
   describe "names taken again and again" do

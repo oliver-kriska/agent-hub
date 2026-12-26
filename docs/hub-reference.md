@@ -1615,10 +1615,12 @@ session when it is back (its name was taken over), every tool result names the a
 have not gone. A `hub answer` in a shell is
 not kept: it ends with exit status 1.
 
-A command that finds the hub going away as it connects tries to connect again for about 2
-seconds, and sends its request only once the hub has welcomed it. If the hub is not back by
-then it ends with exit status 1 and "no welcome from the hub (:closed); nothing was sent, run
-the command again".
+A command whose connection the hub closes before welcoming it tries again for about 2 seconds
+from that moment, and sends its request only once the hub has welcomed it. This happens when
+the hub restarts, or when the machine is so loaded that the command needs more than 10 seconds
+from connecting to saying who it is: the hub waits no longer for that. If no try gets a welcome
+the command ends with exit status 1 and "no welcome from the hub (:closed); nothing was sent,
+run the command again". With no hub at all it fails at once ("cannot reach the hub at …").
 
 An answer that arrives while the ask is away is pushed to any other connection of alice's
 that takes pushes, such as an MCP server started with `--push`. Back, the ask then prints

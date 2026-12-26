@@ -953,24 +953,33 @@ defmodule HubCli do
 
   # A one-shot command's connection, attached: `{sock, name, secret}`. An attach that failed for
   # now (`retry_attach?/1`: the hub restarts, or is busy) is made again on a new connection,
-  # until 2 s after the first one. Nothing but the attach was sent by then, so no tool call can
-  # reach the hub twice.
+  # until 2 s after the first one. The first connection that the hub closed starts those 2 s
+  # anew, once: `id`, `ps` and `git` run between a connect and its attach line, and on a loaded
+  # machine they can outlast the 10 s the hub waits for that line. What they found is
+  # remembered, so the next attach follows its connect at once. (Not looked up before the
+  # connect: a hub that is gone is then said at once.) Nothing but the attach was sent by then,
+  # so no tool call can reach the hub twice.
   @attach_again_ms 2_000
   @attach_pause_ms 250
+  @closed_early "no welcome from the hub (:closed)"
   defp attach!(socket, plan, a),
-    do: attach!(connect!(socket), socket, plan, a, System.monotonic_time(:millisecond) + @attach_again_ms)
+    do: attach!(connect!(socket), socket, plan, a, attach_until(), false)
 
-  defp attach!(sock, socket, plan, a, until) do
+  defp attach_until, do: System.monotonic_time(:millisecond) + @attach_again_ms
+
+  defp attach!(sock, socket, plan, a, until, closed?) do
     case attach_plan(sock, socket, plan, a) do
       {:ok, name, secret} ->
         {sock, name, secret}
 
       {:error, why} ->
         :gen_tcp.close(sock)
+        until = if why == @closed_early and not closed?, do: attach_until(), else: until
+        closed? = closed? or why == @closed_early
 
         cond do
           not retry_attach?(why) -> die(why)
-          sock = connect_again(socket, until) -> attach!(sock, socket, plan, a, until)
+          sock = connect_again(socket, until) -> attach!(sock, socket, plan, a, until, closed?)
           true -> die(why <> "; nothing was sent, run the command again")
         end
     end

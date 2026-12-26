@@ -118,7 +118,10 @@ defmodule Hub.HeldTest do
 
       {:ok, pending} = Hub.call(%{from: %{name: "r-me", kind: "session"}, to: "r-bob", body: "q"})
       {reply, true} = hold(bob, pending.id)
-      assert reply =~ "has not been delivered to you yet"
+      assert reply =~ "has not been delivered to you yet; read it first (`inbox`), then hold it"
+      # a progress line it takes, as it takes an answer
+      {_, false} = call_tool(bob, "progress", %{"call_id" => pending.id, "text" => "on it"})
+      assert %{status: "pending"} = Hub.repo().get!(Hub.Call, pending.id)
 
       {said, false} = call_tool(me, "say", %{"to" => "r-bob", "text" => "fyi"})
       [_, line] = Regex.run(~r/line sent: (\d+)/, said)

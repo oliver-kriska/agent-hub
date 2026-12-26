@@ -725,7 +725,11 @@ defmodule Hub do
         {:ok, %{kind: ep.kind, name: ep.name}}
 
       true ->
-        {:error, "no endpoint named #{inspect(name)}; check the directory (`agents`)"}
+        # NAME as it is, not the name asked for: that text came from an agent, and a command
+        # to run must not be made of it
+        {:error,
+         "no endpoint named #{inspect(name)}; check the directory (`agents`). A name exists once " <>
+           "its session has run `hub --as NAME inbox` or attached its MCP server"}
     end
   end
 
@@ -2159,7 +2163,9 @@ defmodule Hub do
   printable line of at most 96 characters, kept in the ledger as a `progress` event and shown
   by `status`. A longer text is kept whole (at most #{@max_progress_bytes} bytes) in the event's
   meta, for `status` with the call's id. It never changes the call (status, retries, expiry) and is never put into a
-  prompt. It ends a hold (`hold_call/3`). Up to #{@max_progress} per call (checked, not
+  prompt. It ends a hold (`hold_call/3`). A call not delivered yet (`pending`) takes one too, as
+  it takes an answer: its callee may act on a request before the hub knows that it arrived. (A
+  hold it does not take.) Up to #{@max_progress} per call (checked, not
   locked: a race may add one more). Returns `{:ok, line}`.
   """
   def progress(call_id, %{name: name, kind: _} = by, text)
@@ -2310,7 +2316,8 @@ defmodule Hub do
       call.status != "delivered" ->
         {:error,
          if(call.status == "pending",
-           do: "call #{id} has not been delivered to you yet; a hold is for a call you have",
+           do:
+             "call #{id} has not been delivered to you yet; read it first (`inbox`), then hold it",
            else: "call #{id} is already #{call.status}"
          )}
 

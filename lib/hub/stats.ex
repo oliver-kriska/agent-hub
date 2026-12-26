@@ -68,25 +68,31 @@ defmodule Hub.Stats do
   @doc """
   The options of a `stats` question (`days` or `since`, `older_minutes`, `attempts`,
   `overdue_minutes`; each left out is its default): `{:ok, opts}` or `{:error, why}`.
+  `now` (UTC) is for tests.
   """
-  def options(%{"since" => since, "days" => days}) when not is_nil(since) and not is_nil(days),
-    do: {:error, "stats: use either --since or --days, not both"}
+  def options(msg, now \\ DateTime.utc_now())
 
-  def options(%{"since" => text} = msg) when not is_nil(text) do
-    with {:ok, opts} <- options(Map.delete(msg, "since")),
-         {:ok, since} <- start_time(text) do
-      now = DateTime.utc_now()
+  def options(%{"since" => since, "days" => days}, _now)
+      when not is_nil(since) and not is_nil(days),
+      do: {:error, "stats: use either --since or --days, not both"}
 
-      if DateTime.compare(since, now) == :gt or
-           DateTime.compare(since, DateTime.add(now, -@max_days, :day)) == :lt do
-        {:error, "stats: --since must be within the last #{@max_days} days"}
-      else
-        {:ok, Map.put(opts, :since, since)}
+  def options(%{"since" => text} = msg, now) when not is_nil(text) do
+    with {:ok, opts} <- options(Map.delete(msg, "since"), now),
+         {:ok, since} <- start_time(text, now) do
+      cond do
+        DateTime.compare(since, now) == :gt ->
+          {:error, later_than_now(text, since, now)}
+
+        DateTime.compare(since, DateTime.add(now, -@max_days, :day)) == :lt ->
+          {:error, "stats: --since must be within the last #{@max_days} days"}
+
+        true ->
+          {:ok, Map.put(opts, :since, since)}
       end
     end
   end
 
-  def options(msg) when is_map(msg) do
+  def options(msg, _now) when is_map(msg) do
     Enum.reduce_while(@ranges, {:ok, %{}}, fn {key, range}, {:ok, acc} ->
       case msg[key] do
         nil ->
@@ -108,8 +114,8 @@ defmodule Hub.Stats do
 
   @bad_time "stats: --since takes today's local HH:MM or an ISO 8601 time with an offset"
 
-  defp start_time(<<_::16, ?:, _::16>> = clock) do
-    {today, _} = :calendar.local_time()
+  defp start_time(<<_::16, ?:, _::16>> = clock, now) do
+    {today, _} = local(now)
 
     with {:ok, time} <- Time.from_iso8601(clock <> ":00"),
          [utc] <- :calendar.local_time_to_universal_time_dst({today, Time.to_erl(time)}) do
@@ -120,12 +126,52 @@ defmodule Hub.Stats do
     end
   end
 
-  defp start_time(text) do
+  defp start_time(text, _now) do
     case is_binary(text) && DateTime.from_iso8601(text) do
       {:ok, at, _} -> {:ok, at}
       _ -> {:error, @bad_time}
     end
   end
+
+  # HH:MM is today's, so one later than now most likely means yesterday's: written out, as
+  # `options/2` takes it.
+  defp later_than_now(<<_::16, ?:, _::16>> = clock, _since, now) do
+    {today, {hour, minute, _}} = local(now)
+    yesterday = today |> Date.from_erl!() |> Date.add(-1)
+
+    "stats: --since #{clock} is later than now (#{two(hour)}:#{two(minute)}), and HH:MM is " <>
+      "today's; for yesterday give the date too: --since #{with_offset(yesterday, clock)}"
+  end
+
+  defp later_than_now(_text, since, now) do
+    "stats: --since #{DateTime.to_iso8601(since)} is later than now " <>
+      "(#{now |> DateTime.truncate(:second) |> DateTime.to_iso8601()})"
+  end
+
+  # A local minute as ISO 8601. One that the clocks skipped has no offset of its own: UTC's.
+  defp with_offset(date, clock) do
+    local = NaiveDateTime.new!(date, Time.from_iso8601!(clock <> ":00"))
+
+    case local |> NaiveDateTime.to_erl() |> :calendar.local_time_to_universal_time_dst() do
+      [utc | _] ->
+        minutes = local |> NaiveDateTime.diff(NaiveDateTime.from_erl!(utc)) |> div(60)
+        sign = if minutes < 0, do: "-", else: "+"
+        ahead = abs(minutes)
+        "#{NaiveDateTime.to_iso8601(local)}#{sign}#{two(div(ahead, 60))}:#{two(rem(ahead, 60))}"
+
+      [] ->
+        NaiveDateTime.to_iso8601(local) <> "Z"
+    end
+  end
+
+  defp local(%DateTime{} = at) do
+    at
+    |> DateTime.to_naive()
+    |> NaiveDateTime.to_erl()
+    |> :calendar.universal_time_to_local_time()
+  end
+
+  defp two(n), do: n |> Integer.to_string() |> String.pad_leading(2, "0")
 
   @doc """
   The summary as a map of plain values (JSON-ready). `opts`: `days` (1 to 90) or `since` (UTC),

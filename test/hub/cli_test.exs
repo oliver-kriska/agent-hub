@@ -61,7 +61,9 @@ defmodule Hub.CliTest do
     eventually(fn -> Hub.repo().get!(Hub.Call, String.to_integer(id)).status == "answered" end)
 
     assert {out, 1} = hub(["--as", "shell-a", "ask", "nobody", "x"])
-    assert out =~ "no endpoint named"
+    assert out =~ ~s(no endpoint named "nobody"; check the directory)
+    # how a name comes to exist, with no command made of the name asked for
+    assert out =~ "A name exists once its session has run `hub --as NAME inbox`"
   end
 
   @tag timeout: 6 * child_wait_ms()
@@ -545,6 +547,40 @@ defmodule Hub.CliTest do
       if code == 0, do: assert_received({:tool, ^how, "ask"})
       refute_received {:tool, _, _}
     end
+  end
+
+  # A loaded machine: the client is held up between its connect and its attach line, and finds
+  # the connection closed. The `git` it runs there stops it (SIGSTOP), once, for longer than the
+  # hub here waits for a first line and than the 2 s of tries after the first connect.
+  @tag :tmp_dir
+  test "a command held up before its attach line attaches again; its ask is sent once",
+       %{tmp_dir: tmp} do
+    put_hub_env(hello_timeout_ms: 1_500)
+    {:ok, _} = Hub.register_session("held-up-b", "held-up-b")
+    git = Path.join(tmp, "git")
+
+    File.write!(git, """
+    #!/bin/sh
+    mkdir "$0.ran" 2>/dev/null || exit 1
+    client=$(ps -o ppid= -p $PPID)
+    kill -STOP $client
+    sleep 4
+    kill -CONT $client
+    exit 1
+    """)
+
+    File.chmod!(git, 0o755)
+
+    assert {out, 0} =
+             hub(["--as", "held-up-a", "ask", "held-up-b", "only once"], [
+               {"PATH", tmp <> ":" <> System.get_env("PATH")}
+             ])
+
+    assert File.dir?(git <> ".ran")
+    assert out =~ "sent to held-up-b"
+
+    assert [%{body: "only once"}] =
+             Hub.repo().all(from(c in Hub.Call, where: c.from_name == "held-up-a"))
   end
 
   test "a waiting ask's number is there before its answer: on stderr, and in status without an id" do
