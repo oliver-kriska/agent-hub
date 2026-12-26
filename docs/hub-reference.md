@@ -1482,7 +1482,10 @@ restarted. Add `--allow-tools` if you do not want to be asked for the new tool.
   Antigravity ends any tool call after 3 minutes by default (after 630 seconds with the setup
   that has no `--listen`), and a call it ends comes back as an error that starts a turn, so the
   limit has to be off. If you set a number of your own there, `--listen` refuses to replace
-  it: take that line out first (a -1 of your own is fine). It is one setting per server: it is
+  it: take that line out first (a -1 of your own is fine). An entry that already listens and
+  whose `timeoutSeconds` was changed by hand is refused whole ("is not what --antigravity
+  writes"): run `hub setup --remove-antigravity`, then `hub setup --antigravity --listen`.
+  It is one setting per server: it is
   off for every hub tool call of that `agy` and for connecting. The hub's server bounds its other calls itself: a call the hub does not answer ends with an error after
   180 seconds, a waiting one (`inbox`, `ask` or `status` with `wait_seconds`) after its wait plus 60
   (the hub tools of every harness, from this release; not the `hub` command).
