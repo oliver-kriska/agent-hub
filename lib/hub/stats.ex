@@ -179,6 +179,118 @@ defmodule Hub.Stats do
   `log_dir` (for tests).
   """
   def summary(opts \\ %{}) do
+    %{opts: o, now: now, since: since, requests: requests, lines: lines} = read = read(opts)
+    %{shown: shown, how: how, harness: harness, usage: usage} = read
+
+    %{
+      host: Hub.host(),
+      now: now,
+      since: since,
+      days: if(is_nil(o[:since]), do: o.days),
+      older_minutes: o.older_minutes,
+      attempts: o.attempts,
+      requests: request_counts(requests),
+      lines: line_counts(lines, shown),
+      delivery: delivery(requests, harness),
+      # answered calls only: every close stamps `answered_at` (expiry, cancel, failure) and a
+      # cancel hands back at once; the rest count as not answered
+      answer: buckets(requests, &answer_span/1, @answer),
+      answer_back:
+        buckets(
+          Enum.filter(requests, &(&1.status == "answered")),
+          &span(&1.answered_at, &1.answer_delivered_at),
+          @back,
+          "not_yet"
+        ),
+      line_shown: line_shown(lines, shown),
+      line_delay: line_delay(lines, shown, quiet_ids(since)),
+      taken: taken(requests, how),
+      open_old: open_old(now, o.older_minutes),
+      retried: retried(since, o.attempts),
+      unheard: unheard(),
+      directory: directory(now),
+      reclaimed_often: %{over_per_hour: @reclaims_per_hour, names: reclaimed_often(now)}
+    }
+    |> Map.merge(usage)
+  end
+
+  @doc """
+  The same window for showing to others (`hub stats --share`), with nothing in it that names
+  anything of this machine: no hub name, host, folder, session, call id or text. `opts` as in
+  `summary/1`, whose numbers these are.
+
+  Every field is written out here, none copied from `summary/1`: what is added there does not
+  get out through here. The only texts are dates and the harness names of `shared_harness/2`.
+  - `period`: `days` (nil with `since`), and the local dates `from` and `to`;
+  - `requests`, `names`, `sessions`: counts;
+  - `harnesses`: by the callee's harness, the requests, how long until they were taken, and the
+    median and 90th percentile of it; `answer`: the same from there to the answer;
+  - `lines`: how many, and for waking and quiet ones the median until shown;
+  - `days`: for each local day the requests asked on it, and how many of them are answered.
+  """
+  def share(opts \\ %{}) do
+    %{opts: o, now: now, since: since, requests: requests, lines: lines} = read = read(opts)
+    %{shown: shown, harness: harness, usage: %{used: used}} = read
+    period = %{from: Hub.Usage.local_day(since), to: Hub.Usage.local_day(now)}
+    delay = line_delay(lines, shown, quiet_ids(since))
+
+    %{
+      period: Map.put(period, :days, if(is_nil(o[:since]), do: o.days)),
+      requests: request_counts(requests),
+      names: used.names,
+      sessions: used.sessions,
+      harnesses:
+        requests
+        |> Enum.group_by(&shared_harness(harness[&1.to_name], &1.to_kind))
+        |> Map.new(fn {h, rows} ->
+          times = times(rows, &span(&1.inserted_at, &1.delivered_at), @delivery, "not_taken")
+          {h, Map.put(times, "requests", length(rows))}
+        end),
+      answer: times(requests, &answer_span/1, @answer, "not_answered"),
+      lines: %{
+        total: length(lines),
+        shown: map_size(shown),
+        waking: Map.take(delay["waking"], [:shown, :median_s]),
+        quiet: Map.take(delay["quiet"], [:shown, :median_s])
+      },
+      days: per_day(requests, period)
+    }
+  end
+
+  @shared_harnesses ~w(claude amp codex antigravity opencode cli)
+
+  # A harness is what its client says it is (`hub mcp --harness X`), so it can be a name of the
+  # person's own: only the known ones are given.
+  defp shared_harness(harness, _kind) when harness in @shared_harnesses, do: harness
+  defp shared_harness(_harness, "amp_thread"), do: "amp"
+  defp shared_harness(_harness, "codex_thread"), do: "codex"
+  defp shared_harness(_harness, _kind), do: "other"
+
+  defp times(rows, span, limits, missing) do
+    spans = rows |> Enum.map(span) |> Enum.reject(&is_nil/1) |> Enum.sort()
+
+    rows
+    |> buckets(span, limits, missing)
+    |> Map.merge(%{"median_s" => percentile(spans, 50), "p90_s" => percentile(spans, 90)})
+  end
+
+  defp per_day(requests, %{from: from, to: to}) do
+    by = Enum.group_by(requests, &Hub.Usage.local_day(&1.inserted_at))
+
+    for date <- Date.range(Date.from_iso8601!(from), Date.from_iso8601!(to)) do
+      date = Date.to_iso8601(date)
+      rows = by[date] || []
+
+      %{
+        date: date,
+        requests: length(rows),
+        answered: Enum.count(rows, &(&1.status == "answered"))
+      }
+    end
+  end
+
+  # the window's rows, read once for all the parts
+  defp read(opts) do
     o = Map.merge(defaults(), Map.new(opts))
     now = Map.get(o, :now) || DateTime.utc_now()
     since = o[:since] || DateTime.add(now, -o.days, :day)
@@ -220,35 +332,16 @@ defmodule Hub.Stats do
       })
 
     %{
-      host: Hub.host(),
+      opts: o,
       now: now,
       since: since,
-      days: if(is_nil(o[:since]), do: o.days),
-      older_minutes: o.older_minutes,
-      attempts: o.attempts,
-      requests: request_counts(requests),
-      lines: line_counts(lines, shown),
-      delivery: delivery(requests, harness),
-      # answered calls only: every close stamps `answered_at` (expiry, cancel, failure) and a
-      # cancel hands back at once; the rest count as not answered
-      answer: buckets(requests, &answer_span/1, @answer),
-      answer_back:
-        buckets(
-          Enum.filter(requests, &(&1.status == "answered")),
-          &span(&1.answered_at, &1.answer_delivered_at),
-          @back,
-          "not_yet"
-        ),
-      line_shown: line_shown(lines, shown),
-      line_delay: line_delay(lines, shown, quiet_ids(since)),
-      taken: taken(requests, how),
-      open_old: open_old(now, o.older_minutes),
-      retried: retried(since, o.attempts),
-      unheard: unheard(),
-      directory: directory(now),
-      reclaimed_often: %{over_per_hour: @reclaims_per_hour, names: reclaimed_often(now)}
+      requests: requests,
+      lines: lines,
+      harness: harness,
+      shown: shown,
+      how: how,
+      usage: usage
     }
-    |> Map.merge(usage)
   end
 
   @doc "How many times in an hour a name may be taken again before `reclaimed_often/1` names it."

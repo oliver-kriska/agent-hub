@@ -922,7 +922,8 @@ defmodule HubStats do
   # old, requests retried many times, names with mail nobody takes, and the directory. Counts,
   # times and names only, never a message's text. Takes no name (--as and HUB_NAME are not
   # used), sends no secret and changes nothing. --json prints the hub's summary as one object;
-  # --by day|name|problem one table of it, with what the few lines only count.
+  # --by day|name|problem one table of it, with what the few lines only count; --share a
+  # Markdown block to show to others, from a summary the hub makes without any name.
 
   @by ~w(day name problem)
 
@@ -945,12 +946,18 @@ defmodule HubStats do
 
     question =
       %{"type" => "stats", "days" => opts[:days], "since" => opts[:since], "older_minutes" => opts[:older],
-        "attempts" => opts[:attempts], "overdue_minutes" => opts[:overdue]}
+        "attempts" => opts[:attempts], "overdue_minutes" => opts[:overdue], "share" => opts[:share]}
       |> Map.reject(fn {_, v} -> is_nil(v) end)
 
+    # its own reply (`share`): an older hub ignores the word and sends the summary, names and all
+    key = if opts[:share], do: "share", else: "stats"
+
     with :ok <- HubCli.send_line(sock, question),
-         {:ok, %{"type" => "stats", "stats" => %{} = stats}} <- HubCli.recv(sock, 60_000) do
+         {:ok, %{"type" => "stats", ^key => %{} = stats}} <- HubCli.recv(sock, 60_000) do
       cond do
+        opts[:share] ->
+          IO.puts(if(opts[:json], do: Tail.json(stats), else: shared(stats)))
+
         # An older hub ignores since and returns its default day instead.
         opts[:since] && stats["days"] ->
           HubCli.die("the hub at #{socket} runs a version without stats --since; restart it on this version")
@@ -976,12 +983,73 @@ defmodule HubStats do
       {:ok, %{"type" => "rejected", "reason" => why}} ->
         HubCli.die("hub refused: #{why}")
 
+      {:ok, %{"type" => "stats"}} when key == "share" ->
+        HubCli.die("the hub at #{socket} runs a version without stats --share; restart it on this version")
+
       {:ok, other} ->
         HubCli.die("unexpected reply from the hub: #{inspect(other)}")
 
       {:error, reason} ->
         HubCli.die("connection lost (#{inspect(reason)})")
     end
+  end
+
+  @harnesses %{"claude" => "Claude Code", "amp" => "Amp", "codex" => "Codex", "antigravity" => "Antigravity",
+               "opencode" => "OpenCode", "cli" => "command line"}
+
+  @doc "The summary for showing to others (`--share`), as Markdown."
+  def shared(s) do
+    {r, a, l} = {s["requests"], s["answer"], s["lines"]}
+
+    ([
+       "**Agent hub, #{period(s["period"])}**",
+       "",
+       "- #{many(r["total"], "request")}: #{r["answered"]} answered, #{r["open"]} open, #{r["expired"]} expired, " <>
+         "#{r["cancelled"]} cancelled, #{r["failed"]} failed",
+       "- #{many(s["names"], "agent name")} in #{many(s["sessions"], "session")} took part",
+       "- From a request's arrival to its answer: median #{took(a["median_s"])}, 90th percentile #{took(a["p90_s"])} (" <>
+         buckets(a, [{"under_1min", "under 1 min"}, {"1_to_10min", "1 to 10 min"}, {"10_to_60min", "10 to 60 min"}, {"over_1h", "over 1 h"}, {"not_answered", "not answered"}]) <>
+         ")",
+       "- #{many(l["total"], "line")} (messages that need no answer), #{l["shown"]} shown: those that wake their reader " <>
+         "after a median of #{took(l["waking"]["median_s"])}, quiet ones after #{took(l["quiet"]["median_s"])}"
+     ] ++
+       table(
+         "How long a request took to arrive, by the harness it went to:",
+         ["Harness", "Requests", "Median", "90th percentile", "Under 10 s", "10 s to 5 min", "Over 5 min", "Not taken"],
+         for {h, b} <- Enum.sort_by(s["harnesses"], fn {h, b} -> {-b["requests"], h} end) do
+           [@harnesses[h] || name(h), b["requests"], took(b["median_s"]), took(b["p90_s"])] ++
+             Enum.map(~w(under_10s 10s_to_5min over_5min not_taken), &b[&1])
+         end
+       ) ++
+       table(
+         "Requests per day, and how many of them are answered:",
+         ["Day", "Requests", "Answered"],
+         days(s)
+       ))
+    |> Enum.join("\n")
+  end
+
+  # From the first day with a request: a long window can begin well before the hub was used.
+  # `--json` has them all.
+  defp days(s),
+    do: for(d <- Enum.drop_while(s["days"], &(&1["requests"] == 0)), do: [name(d["date"]), d["requests"], d["answered"]])
+
+  defp period(%{"days" => nil} = p), do: "since #{name(p["from"])}"
+  defp period(%{"days" => 1}), do: "the last day"
+  defp period(p), do: "the last #{p["days"]} days"
+
+  defp many(1, what), do: "1 #{what}"
+  defp many(n, what), do: "#{n} #{what}s"
+
+  defp took(nil), do: "-"
+  defp took(s) when s < 1, do: "under 1 s"
+  defp took(s), do: dur(s)
+
+  defp table(_title, _head, []), do: []
+
+  defp table(title, head, rows) do
+    rule = [":--" | List.duplicate("--:", length(head) - 1)]
+    ["", title, "" | Enum.map([head, rule | rows], &"| #{Enum.join(&1, " | ")} |")]
   end
 
   @doc "The summary for a person: a few lines, the lists below their counts."

@@ -66,7 +66,7 @@
 #   hub.exs held [--json]   (for people: every call held now for a person's decision, oldest
 #                         first, with the session that holds it; read-only, takes no name)
 #   hub.exs stats [--days N | --since TIME] [--older MIN] [--attempts N] [--overdue MIN]
-#                         [--by day|name|problem] [--json]   (for people: is the hub
+#                         [--by day|name|problem | --share] [--json]   (for people: is the hub
 #                         working; requests, lines and their times for the last N days (1)
 #                         or since TIME (today's local HH:MM or an ISO time with an offset,
 #                         within the last 90 days),
@@ -75,6 +75,8 @@
 #                         how often it is used, what got no reaction in --overdue MIN minutes
 #                         (30), what failed; --by: one table, per day, per name, or the
 #                         problems with their calls, reasons and the hub's log;
+#                         --share: a Markdown block to show to others, with no name, folder,
+#                         host or call id in it (with --json one object, for a chart);
 #                         counts, times and names only; read-only, takes no name)
 #   hub.exs export DIR [--since TIME] [--until TIME] [--in-repo]
 #                         (for people: every conversation on this hub as Markdown files in DIR,
@@ -195,7 +197,7 @@ defmodule HubCli do
     quiet: :boolean,
     overdue: :integer,
     # stats
-    days: :integer, older: :integer, attempts: :integer, by: :string,
+    days: :integer, older: :integer, attempts: :integer, by: :string, share: :boolean,
     retry_for: :integer, deadline: :string,
     push: :boolean, description: :string, socket: :string, takeover: :boolean,
     # Antigravity: the server offers `listen`, the Stop hook may say to call it
@@ -298,6 +300,9 @@ defmodule HubCli do
       why = opts[:block] && HubBlock.id_error(opts[:block]) -> bad_usage(why)
       opts[:by] != nil and args != ["stats"] -> bad_usage("--by is an option of stats only")
       why = opts[:by] && HubStats.by_error(opts[:by]) -> bad_usage(why)
+      opts[:share] != nil and args != ["stats"] -> bad_usage("--share is an option of stats only")
+      opts[:share] == true and opts[:by] != nil ->
+        bad_usage("stats takes either --share or --by: what --share prints has one form, without names")
       args == ["doctor"] -> HubDoctor.run(socket, opts)
       args == ["mcp"] ->
         preload()

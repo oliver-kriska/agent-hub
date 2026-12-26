@@ -2234,6 +2234,7 @@ hub stats --days 7
 hub stats --since 11:53
 hub stats --since 2026-12-09T11:53:00+01:00 --by name
 hub stats --by name
+hub stats --share --days 7
 hub stats --json
 ```
 
@@ -2338,6 +2339,47 @@ here included) and covers this machine's hub only. `--json` prints all of it as 
 the tables of `--by` included (lists cut at 50, with how many more).
 A hub older than the client says so: "runs a version without stats; restart it on this
 version".
+
+### Numbers to show to others: `hub stats --share`
+
+`hub stats --share` prints a Markdown block to paste into a README or a post, for the same
+window (`--days N` or `--since TIME`):
+
+```text
+**Agent hub, the last 7 days**
+
+- 201 requests: 190 answered, 8 open, 2 expired, 1 cancelled, 0 failed
+- 12 agent names in 9 sessions took part
+- From a request's arrival to its answer: median 2 min 5 s, 90th percentile 31 min 0 s (under 1 min 80, 1 to 10 min 70, 10 to 60 min 30, over 1 h 10, not answered 11)
+- 40 lines (messages that need no answer), 39 shown: those that wake their reader after a median of under 1 s, quiet ones after 13 min 40 s
+
+How long a request took to arrive, by the harness it went to:
+
+| Harness | Requests | Median | 90th percentile | Under 10 s | 10 s to 5 min | Over 5 min | Not taken |
+| :-- | --: | --: | --: | --: | --: | --: | --: |
+| Claude Code | 130 | 3 s | 3 min 5 s | 105 | 12 | 9 | 4 |
+| Amp | 71 | 1 s | 4 s | 68 | 2 | 0 | 1 |
+
+Requests per day, and how many of them are answered:
+
+| Day | Requests | Answered |
+| :-- | --: | --: |
+| 2026-12-08 | 88 | 86 |
+| 2026-12-09 | 113 | 104 |
+```
+
+Nothing in it names anything of this machine: no hub name, host, folder, channel, session, call
+id or text. The hub makes this form itself from a fixed list of fields, so a name does not reach
+the command. What it does show is how much you used the hub, on which dates and with which
+harnesses. A harness the hub does not know is `other`, since a client can call itself anything.
+
+Days are this machine's. The window is N times 24 hours, so its first day is only partly in it.
+The table of days begins with the first one that has a request; `--json` has every day of the
+window. `--json` prints the same as one object, for a chart:
+`period`, `requests`, `names`, `sessions`, `harnesses`, `answer`, `lines` and `days` (an array of
+`date`, `requests` and `answered`), with times in seconds. `--share` does not go with `--by`, and
+`--older`, `--attempts` and `--overdue` change nothing in it. A hub without `--share` is named as
+such, and nothing it sent is printed.
 
 ## Reading along: `hub tail`
 

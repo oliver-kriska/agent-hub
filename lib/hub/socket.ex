@@ -1898,11 +1898,17 @@ defmodule Hub.Conn do
 
   # `hub stats`: a read-only summary of this hub's ledger (`Hub.Stats`): counts, times and
   # names, never a message's text. One reply, then the connection closes: no name, no
-  # presence, nothing written.
+  # presence, nothing written. With `share` the same without a name of anything here, under a
+  # key of its own: a client that asked for it takes no other reply for it.
   defp stats(msg, state) do
     case Hub.Stats.options(msg) do
       {:ok, opts} ->
-        write(state.sock, %{"type" => "stats", "stats" => Hub.Stats.summary(opts)})
+        part =
+          if msg["share"] == true,
+            do: %{"share" => Hub.Stats.share(opts)},
+            else: %{"stats" => Hub.Stats.summary(opts)}
+
+        write(state.sock, Map.put(part, "type", "stats"))
         :gen_tcp.close(state.sock)
         nil
 
