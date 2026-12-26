@@ -106,7 +106,7 @@ MCP entries, or Claude Code, Codex or OpenCode permission rules at startup.
 | Amp | Plain setup links `~/.config/amp/plugins/hub-inbox.ts` and prints `amp mcp add hub -- <hub> mcp --harness amp` for you to run. | `hub setup --remove` removes only the Amp plugin and Claude Code skill that setup linked or copied. Use `amp mcp remove hub` for the server. |
 | Antigravity CLI | `--antigravity` adds the server `hub` in `~/.gemini/config/mcp_config.json`, a hook `hub` on PreInvocation and Stop in `hooks.json`, and the skill link `~/.gemini/config/skills/hub`. | `hub setup --remove-antigravity` |
 | Antigravity CLI | `--antigravity --allow-tools` adds `mcp(hub/TOOL)` rules in `~/.gemini/antigravity-cli/settings.json`. | `hub setup --remove-antigravity` removes all hub tool rules, including ones you added by hand. |
-| OpenCode | `--opencode` adds `mcp.hub` to `opencode.json` or `opencode.jsonc` and links `plugins/hub-inbox.ts` and `skills/hub` under `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`). `--allow-tools` adds exact `hub_TOOL` permissions. | `hub setup --opencode --no-allow-tools` removes recorded allows. `hub setup --remove-opencode` also removes the server and links. |
+| OpenCode | `--opencode` adds `mcp.hub`, with a `timeout` above the hub's longest wait, to `opencode.json` or `opencode.jsonc` and links `plugins/hub-inbox.ts` and `skills/hub` under `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`). `--allow-tools` adds exact `hub_TOOL` permissions. | `hub setup --opencode --no-allow-tools` removes recorded allows. `hub setup --remove-opencode` also removes the server and links. |
 
 Without `--allow-tools`, setup adds no tool permissions. See [which tools each level
 allows](#allowing-the-hubs-own-tools-in-claude-code-and-codex-opt-in) before choosing one.
@@ -643,7 +643,8 @@ codex exec --skip-git-repo-check -s read-only -C DIR \
 
   To allow fewer tools, approve them one by one instead:
   `-c 'mcp_servers.hub.tools.ask.approval_mode="approve"'` and so on.
-- **Timeout.** `tool_timeout_sec` is 60 s by default. Raise it above the longest
+- **Timeout.** Without `tool_timeout_sec` Codex ends a tool call after 300 s (see
+  [What ends a wait first](#what-ends-a-wait-first-by-harness)). Set it above the longest
   `wait_seconds` an `ask`, `inbox` or `status` uses.
 - `-s read-only` and `--skip-git-repo-check` are what that run used. A Codex that asks the hub
   needs neither; the turns the hub starts for a registered session pass
@@ -798,8 +799,8 @@ setup's links:
   tool_timeout_sec = 630
   ```
 
-  `tool_timeout_sec` is in seconds (Codex's configuration reference). Codex ends a tool call
-  after 60 s by default; 630 lets an `ask` or `inbox` wait up to the hub's 600 s. A table
+  `tool_timeout_sec` is in seconds. Without it Codex ends a tool call after 300 s, or sooner
+  before 0.141; 630 lets an `ask`, `inbox` or `status` wait up to the hub's 600 s. A table
   from an earlier setup, without the line, gets it added after its last key; `--dry-run`
   shows it. Another whole number there is yours, and a second run leaves it.
 
@@ -1251,6 +1252,12 @@ check `hub_inbox`: the plugin doesn't resubmit a prompt that may have reached Op
 If the listener stops, OpenCode retries after 5 seconds. Repeated failed starts stretch
 the delay to at most a minute. Calling a hub tool retries immediately.
 
+The server's entry has `"timeout": 630000`, in milliseconds. Without it OpenCode 1.17 ends a
+tool call after 60 seconds, and a hub wait can last 600. Setups before 0.1.13 didn't write
+it: `hub doctor` says so, and `hub setup --opencode` adds it (`--dry-run` shows it first).
+Restart OpenCode after that. The hub never adds it by itself. Another whole number there is
+yours, and setup leaves it.
+
 Setup keeps existing comments and backs up the config before editing. If both config files
 exist or `mcp.hub` already points elsewhere, it stops. Permissions stay unchanged unless
 you opt in with `--allow-tools` (read and reply), `--allow-tools=read` or `--allow-tools=all`.
@@ -1688,6 +1695,24 @@ the hub to deliver the request, the callee to answer, or the callee's user to de
 Once the call closes, the hub owes the hand-back until it records it; then no reply is owed.
 Hold notices also show `next_move`. Request and outcome deliveries omit it because receiving
 one can change whose move it is.
+
+### What ends a wait first, by harness
+
+An `ask`, `inbox` or `status` with `wait_seconds` holds its tool call open for up to 600
+seconds, and some harnesses end a tool call sooner. The request you sent stays open then:
+don't send it again, look with `status` or `inbox`.
+
+| Harness | Its own limit for one tool call | What setup does |
+|---|---|---|
+| Claude Code | About 28 hours, or 30 minutes without a response. In the main conversation, a call that runs for more than 2 minutes moves to a background task and its result comes when it ends. | Nothing: a hub wait fits. |
+| Codex | 300 s since 0.141.0, 120 s from 0.105, 60 s before. | `--codex` writes `tool_timeout_sec = 630`. |
+| OpenCode 1.17 | 60 s. | `--opencode` writes `"timeout": 630000` (milliseconds). |
+| OpenCode 2.x | 12 hours. | The same entry, which makes it 630 s. |
+| Antigravity CLI | 180 s. | `--antigravity` leaves it, so wait for at most 170 seconds. `--listen` turns it off. |
+| Amp | Not documented. | Nothing: no setting is known. |
+
+These limits come from each harness's source or documentation, read on 2026-12-26, not from
+timed calls. A `hub` command run in a harness's shell has that shell tool's limit instead.
 
 ## Who is on the hub: `hub agents`
 
@@ -2589,8 +2614,8 @@ What it looks at:
 - **Each harness** (Claude Code, Amp, Codex, OpenCode, the Antigravity CLI). Whether it is
   there; the skill or plugin link (right, missing, dangling, another install's, an outdated copy,
   or something setup did not make); the MCP entry and the hook entries. For OpenCode, it also
-  checks the `mcp.hub` entry (`opencode.mcp`) and the allow rules (`opencode.allow`) in
-  `opencode.json` or `opencode.jsonc`. For Amp the MCP
+  checks the `mcp.hub` entry (`opencode.mcp`, its `timeout` too) and the allow rules
+  (`opencode.allow`) in `opencode.json` or `opencode.jsonc`. For Amp the MCP
   entry
   is read from Amp's settings file (`amp.mcp`): setup never writes it, so the fix is the
   `amp mcp add` line setup prints. Of an entry's command only the first word is shown, and

@@ -147,7 +147,8 @@ defmodule Hub.Setup.CodexTest do
 
     assert out =~
              "codex:  #{at(ctx)}/config.toml: would add to [mcp_servers.hub] (from an earlier " <>
-               "setup) the tool timeout, so a wait up to 600 s is not cut at Codex's default 60 s:\n" <>
+               "setup) the tool timeout, so a wait up to 600 s is not cut at Codex's default " <>
+               "(300 s, less before 0.141):\n" <>
                "    tool_timeout_sec = 630"
 
     assert File.read!(config(ctx)) == earlier

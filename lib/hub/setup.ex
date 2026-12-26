@@ -2115,7 +2115,7 @@ defmodule Hub.Setup do
   # A config directory alone doesn't mean the hub was set up. Also catch partial installs
   # such as an OpenCode server whose plugin an older --remove took out.
   defp report_kept(opts, antigravity) do
-    if opencode_items(opts) != [] or match?({:ok, _, _, _, :same}, OpenCode.status(opts)) do
+    if opencode_items(opts) != [] or OpenCode.installed?(OpenCode.status(opts)) do
       Hub.CLI.info(
         "opencode: hub setup stays. `#{opts.command} --remove-opencode` removes the hub " <>
           "server, recorded allow rules, plugin and skill."

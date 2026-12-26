@@ -312,7 +312,7 @@ defmodule Hub.Setup.Codex do
                 {:timeout, line} ->
                   "#{pad}#{where}: #{would.("added", "would add")} to [mcp_servers.hub] (from " <>
                     "an earlier setup) the tool timeout, so a wait up to 600 s is not cut at " <>
-                    "Codex's default 60 s:\n" <> indent(line)
+                    "Codex's default (300 s, less before 0.141):\n" <> indent(line)
 
                 table ->
                   "#{pad}#{where}: #{would.("appended", "would append")}:\n" <> indent(table)
@@ -417,8 +417,8 @@ defmodule Hub.Setup.Codex do
           "#{config}: the hub MCP server is there (Codex holds #{n} tool approvals for it)"
 
         {:ok, :no_timeout} ->
-          "#{config}: the hub MCP server is there without its tool timeout (a wait is cut " <>
-            "at 60 s)"
+          "#{config}: the hub MCP server is there without its tool timeout (Codex cuts a " <>
+            "wait at 300 s, before 0.141 sooner)"
 
         {:ok, {:older, what}} ->
           "#{config}: an older table of the hub's MCP server (#{what})"

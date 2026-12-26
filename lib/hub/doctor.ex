@@ -1259,7 +1259,10 @@ defmodule Hub.Doctor do
       server = Hub.Setup.OpenCode.status(opts)
 
       install =
-        Map.merge(opts, %{opencode: :add, opencode_server: match?({:ok, _, _, _, :same}, server)})
+        Map.merge(opts, %{
+          opencode: :add,
+          opencode_server: Hub.Setup.OpenCode.installed?(server)
+        })
 
       checks =
         case server do
@@ -1268,6 +1271,14 @@ defmodule Hub.Doctor do
               case state do
                 :same ->
                   check("opencode.mcp", :ok, "#{file}: mcp.hub runs this install's client", nil)
+
+                :no_timeout ->
+                  check(
+                    "opencode.mcp",
+                    :warn,
+                    "#{file}: mcp.hub of an earlier setup, without timeout (OpenCode 1.x cuts a wait at 60 s)",
+                    add
+                  )
 
                 :absent ->
                   check("opencode.mcp", :warn, "#{file}: no mcp.hub", add)
@@ -1357,7 +1368,7 @@ defmodule Hub.Doctor do
         check(
           "codex.mcp",
           :warn,
-          "#{file}: [mcp_servers.hub] of an earlier setup, without tool_timeout_sec (a wait over 60 s is cut)",
+          "#{file}: [mcp_servers.hub] of an earlier setup, without tool_timeout_sec (Codex cuts a wait at 300 s, before 0.141 at 120 s or 60 s)",
           add
         )
 

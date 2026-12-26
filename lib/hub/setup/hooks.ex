@@ -713,6 +713,18 @@ defmodule Hub.Setup.Hooks do
     end
   end
 
+  # The same reader and offsets: adds `key` at the end of the object at `path`, which is there.
+  @doc false
+  def add_member(text, json, path, key, value) do
+    node =
+      Enum.reduce(path, parse!(json), fn k, object ->
+        {_, node} = member(object, k)
+        node
+      end)
+
+    insert(text, node, member_text(key, value))
+  end
+
   defp insert_entry(text, event, entry) do
     root = parse!(text)
 

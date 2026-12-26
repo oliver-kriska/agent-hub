@@ -14,9 +14,9 @@ defmodule Hub.Setup.CodexConfig do
   - `env_vars`: Codex hands an MCP server only a few variables, and these are the ones the
     client reads (its name, the hub's socket and data folder, the Rex pane, and the CODEX_HOME that
     `codex queue` must use);
-  - `tool_timeout_sec`: Codex ends a tool call after 60 s by default (its configuration
-    reference: `mcp_servers.<id>.tool_timeout_sec`, a number of seconds, "Override the
-    default 60s per-tool timeout"), and an `ask` or `inbox` may wait up to 600 s
+  - `tool_timeout_sec`: a number of seconds. Without it Codex ends a tool call after 300 s
+    (its source since 0.141.0; 120 s from 0.105, 60 s before, which its configuration
+    reference still says), and an `ask`, `inbox` or `status` may wait up to 600 s
     (`wait_seconds`); 630 leaves the hub's answer time to arrive. Any whole number there is
     the user's choice and counts as the same table; a table of an earlier setup, with the
     first three keys only, gets the line added after its last key.

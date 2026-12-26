@@ -107,8 +107,8 @@ defmodule Mix.Tasks.Hub.Setup do
 
   - `--codex` adds, after the usual setup, the hub's MCP server to `config.toml` (the table
     `[mcp_servers.hub]`, appended; every other byte stays; with `tool_timeout_sec = 630`, so
-    a wait up to the hub's 600 s is not cut at Codex's default 60 s, a line it also adds to
-    the table of an earlier setup) and two hooks to `hooks.json`, on
+    a wait up to the hub's 600 s is not cut at Codex's default (300 s, less before 0.141), a
+    line it also adds to the table of an earlier setup) and two hooks to `hooks.json`, on
     SessionStart and UserPromptSubmit: `<hub> codex-hook`, async. A Codex session started as
     `codex --no-daemon` then starts a turn when a request, an answer, or word that one of its
     calls was not picked up or waits for a session that is not running, arrives for it, under its HUB_NAME or else its folder name (`<folder>-codex`); a plain
@@ -124,7 +124,9 @@ defmodule Mix.Tasks.Hub.Setup do
   OpenCode 1.x (opt-in), under `$XDG_CONFIG_HOME/opencode` (else `~/.config/opencode`):
 
   - `--opencode` adds the local server `mcp.hub` to `opencode.json` (or the existing
-    `opencode.jsonc`), keeping comments and backing up a file before changing it. It links
+    `opencode.jsonc`), keeping comments and backing up a file before changing it. The server
+    gets `"timeout": 630000` (ms), so a wait up to the hub's 600 s is not cut at OpenCode
+    1.x's default 60 s; the entry of an earlier setup gets it added. It links
     `plugins/hub-inbox.ts` and `skills/hub`. Restart OpenCode to load the plugin.
   - `--allow-tools` uses the tiers below and exact `permission.hub_TOOL` rules, leaving
     existing rules and denials alone. `--no-allow-tools` takes out only recorded allows.

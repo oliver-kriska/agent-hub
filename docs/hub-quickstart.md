@@ -224,8 +224,9 @@ hooks, so type any message in the Codex session first. Then ask it:
 
 Codex asks you once whether it may use the hub's `ask` tool. The hooks wake the idle Claude
 Code session `reviewer`, which answers with the hub's `answer` tool. The answer comes back
-inside Codex's `ask`. Codex ends a tool call after 60 seconds by default; the setup gives the
-hub's tools 630 seconds, so a wait up to the hub's longest (10 minutes) is not cut short. If
+inside Codex's `ask`. Codex ends a tool call after 5 minutes by default (older versions after
+1 or 2); the setup gives the hub's tools 630 seconds, so a wait up to the hub's longest
+(10 minutes) is not cut short. If
 the wait runs out first, the answer still comes: it starts a new turn in the Codex session
 when it arrives.
 

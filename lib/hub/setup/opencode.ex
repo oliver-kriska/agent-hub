@@ -3,9 +3,20 @@ defmodule Hub.Setup.OpenCode do
   OpenCode 1.x global config. Plan the local server and the exact tool permissions as
   one edit, so there is one backup and one checked rename. Never run OpenCode or edit a
   project config. The plugin and skill go through `Hub.Setup`'s normal link checks.
+
+  The server's `timeout` (ms) is there because a hub wait lasts up to 600 s and OpenCode 1.17
+  ends a tool call after 60 s without it; 630 s leaves the answer time to arrive. It has to be
+  a number: that is the only form this flat `mcp.NAME` entry takes (read in OpenCode's source
+  at 1.0.0, 1.4.0, 1.17.0, 1.17.20, 2.0.13, 2.0.25 and 2.6.7), and OpenCode 2.x drops a
+  server whose flat entry holds an object there. OpenCode 2.x allows 12 hours by itself; the
+  number lowers that to 630 s. It also limits connecting and listing the tools.
+  An entry of an earlier setup has none: `--opencode` adds it. Another whole number is the
+  user's choice and stays.
   """
 
   alias Hub.Setup.{Allow, Hooks}
+
+  @timeout_ms 630_000
 
   def config_dir(home, xdg \\ System.get_env("XDG_CONFIG_HOME")) do
     case xdg do
@@ -18,8 +29,21 @@ defmodule Hub.Setup.OpenCode do
     do: %{
       "type" => "local",
       "command" => [client, "mcp", "--harness", "opencode"],
-      "enabled" => true
+      "enabled" => true,
+      "timeout" => @timeout_ms
     }
+
+  # `:no_timeout` is the entry an earlier setup wrote.
+  defp state(entry, client) do
+    {ms, rest} = if is_map(entry), do: Map.pop(entry, "timeout"), else: {nil, entry}
+
+    cond do
+      rest != Map.delete(server(client), "timeout") -> :other
+      is_integer(ms) and ms > 0 -> :same
+      Map.has_key?(entry, "timeout") -> :other
+      true -> :no_timeout
+    end
+  end
 
   # Two config layers could disagree about a server or a denial. Don't write either.
   defp path(dir) do
@@ -48,14 +72,22 @@ defmodule Hub.Setup.OpenCode do
         cond do
           not is_map(mcp) -> {:error, "#{path}: mcp is not an object"}
           not Map.has_key?(mcp, "hub") -> {:ok, path, old, config, :absent}
-          mcp["hub"] == server(opts.client) -> {:ok, path, old, config, :same}
-          true -> {:error, "#{path}: mcp.hub is different; edit it by hand"}
+          true -> server_status(path, old, config, state(mcp["hub"], opts.client))
         end
       else
         {:error, why} -> {:error, "#{path}: #{why}"}
       end
     end
   end
+
+  defp server_status(path, _old, _config, :other),
+    do: {:error, "#{path}: mcp.hub is different; edit it by hand"}
+
+  defp server_status(path, old, config, state), do: {:ok, path, old, config, state}
+
+  @doc "Whether `status/1` found this install's server, of this setup or an earlier one."
+  def installed?({:ok, _, _, _, state}), do: state in [:same, :no_timeout]
+  def installed?(_), do: false
 
   def plan(opts, prior) do
     with {:ok, path, old, config, state} <- status(opts) do
@@ -65,7 +97,8 @@ defmodule Hub.Setup.OpenCode do
       mcp =
         case {opts.opencode, state} do
           {:add, :absent} -> [{"mcp", "hub", server(opts.client)}]
-          {:remove, :same} -> [{"mcp", "hub", nil}]
+          {:add, :no_timeout} -> [{["mcp", "hub"], "timeout", @timeout_ms}]
+          {:remove, state} when state != :absent -> [{"mcp", "hub", nil}]
           _ -> []
         end
 
@@ -170,10 +203,21 @@ defmodule Hub.Setup.OpenCode do
 
     server =
       case plan.mcp do
-        [{_, _, nil}] -> "#{verb.("removed", "remove")} mcp.hub"
-        [{_, _, entry}] -> "#{verb.("added", "add")} mcp.hub: #{Jason.encode!(entry)}"
-        [] when opts.opencode == :remove -> "no mcp.hub to remove"
-        [] -> "mcp.hub already there"
+        [{_, "timeout", ms}] ->
+          "#{verb.("added", "add")} to mcp.hub (from an earlier setup) the tool timeout, so a " <>
+            "wait up to 600 s is not cut at OpenCode 1.x's default 60 s: \"timeout\": #{ms}"
+
+        [{_, _, nil}] ->
+          "#{verb.("removed", "remove")} mcp.hub"
+
+        [{_, _, entry}] ->
+          "#{verb.("added", "add")} mcp.hub: #{Jason.encode!(entry)}"
+
+        [] when opts.opencode == :remove ->
+          "no mcp.hub to remove"
+
+        [] ->
+          "mcp.hub already there"
       end
 
     [
@@ -248,11 +292,16 @@ defmodule Hub.Setup.OpenCode do
 
   defp edit(old, config, edits) do
     {new, expected} =
-      Enum.reduce(edits, {old || "{}\n", config}, fn {group, key, value}, {text, map} ->
-        text = Hooks.edit_member(text, json(text), group, key, value, &comments/1)
-        items = Map.get(map, group, %{})
-        items = if value == nil, do: Map.delete(items, key), else: Map.put(items, key, value)
-        {text, if(items == %{}, do: Map.delete(map, group), else: Map.put(map, group, items))}
+      Enum.reduce(edits, {old || "{}\n", config}, fn
+        {path, key, value}, {text, map} when is_list(path) ->
+          {Hooks.add_member(text, json(text), path, key, value),
+           put_in(map, path ++ [key], value)}
+
+        {group, key, value}, {text, map} ->
+          text = Hooks.edit_member(text, json(text), group, key, value, &comments/1)
+          items = Map.get(map, group, %{})
+          items = if value == nil, do: Map.delete(items, key), else: Map.put(items, key, value)
+          {text, if(items == %{}, do: Map.delete(map, group), else: Map.put(map, group, items))}
       end)
 
     if decode(new) == {:ok, expected},

@@ -146,7 +146,8 @@ defmodule Hub.SetupTest do
                  "hub" => %{
                    "type" => "local",
                    "command" => [ctx.install.client, "mcp", "--harness", "opencode"],
-                   "enabled" => true
+                   "enabled" => true,
+                   "timeout" => 630_000
                  }
                }
              }
@@ -268,6 +269,84 @@ defmodule Hub.SetupTest do
       assert Bitwise.band(File.stat!(backup).mode, 0o777) == 0o600
       run(ctx.remove)
       assert File.read!(path) == original
+    end
+
+    # an entry as a setup before the timeout wrote it, with a person's comments around it
+    defp earlier_entry(ctx, timeout \\ "") do
+      """
+      {
+        // servers
+        "mcp": {
+          "hub": {
+            "type": "local", // ours
+            "command": ["#{ctx.install.client}", "mcp", "--harness", "opencode"],
+            "enabled": true#{timeout},
+          },
+          "mine": {"type": "remote", "url": "https://example.org"},
+        },
+      }
+      """
+    end
+
+    test "an earlier setup's server gets the timeout, and nothing else in the file changes",
+         ctx do
+      path = ctx.json <> "c"
+      File.mkdir_p!(ctx.config)
+      File.write!(path, earlier_entry(ctx))
+      assert {:ok, _, _, _, :no_timeout} = OpenCode.status(ctx.install)
+
+      out = run(%{ctx.install | dry_run: true})
+      assert out =~ "would add to mcp.hub (from an earlier setup) the tool timeout"
+      assert out =~ ~s("timeout": 630000)
+      assert out =~ "would back up"
+      assert File.read!(path) == earlier_entry(ctx)
+
+      out = run(ctx.install)
+      assert out =~ "opencode.jsonc: added to mcp.hub (from an earlier setup)"
+      assert File.read!(path) == earlier_entry(ctx, ~s(,\n      "timeout": 630000))
+      assert [backup] = Path.wildcard(path <> "*.bak")
+      assert File.read!(backup) == earlier_entry(ctx)
+
+      assert run(ctx.install) =~ "mcp.hub already there"
+      assert [^backup] = Path.wildcard(path <> "*.bak")
+    end
+
+    test "an earlier setup's server is still ours: named by --remove, taken out by --remove-opencode",
+         ctx do
+      path = ctx.json <> "c"
+      File.mkdir_p!(ctx.config)
+      File.write!(path, earlier_entry(ctx))
+      plain = %{ctx.install | mode: :remove, opencode: nil}
+      assert run(plain) =~ "hubctl hub.setup --remove-opencode"
+      assert File.read!(path) == earlier_entry(ctx)
+
+      assert run(ctx.remove) =~ "removed mcp.hub"
+      refute File.read!(path) =~ ctx.install.client
+      assert File.read!(path) =~ "https://example.org"
+    end
+
+    test "a whole number of the user's stays; any other timeout is a different server", ctx do
+      path = ctx.json <> "c"
+      File.mkdir_p!(ctx.config)
+
+      mine = earlier_entry(ctx, ~s(, "timeout": 90000))
+      File.write!(path, mine)
+      assert run(ctx.install) =~ "mcp.hub already there"
+      assert File.read!(path) == mine
+      assert run(ctx.remove) =~ "removed mcp.hub"
+
+      for bad <- [~s({"execution": 630000}), ~s("630000"), "0", "null"] do
+        text = earlier_entry(ctx, ~s(, "timeout": #{bad}))
+        File.write!(path, text)
+
+        capture_io(fn ->
+          assert_raise Mix.Error, ~r/mcp\.hub is different; edit it by hand/, fn ->
+            Hub.Setup.run(ctx.install)
+          end
+        end)
+
+        assert File.read!(path) == text
+      end
     end
 
     test "exact tier exceptions only; never override wildcard denials, legacy false, or exact ask",

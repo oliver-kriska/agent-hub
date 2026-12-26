@@ -140,6 +140,18 @@ defmodule Hub.DoctorTest do
     assert fix =~ "hubctl hub.setup --opencode"
     assert fix =~ "hubctl hub.setup --remove-opencode"
 
+    # an entry of a setup before the timeout: still this install's server, with the fix
+    config = File.read!(path)
+    File.write!(path, Regex.replace(~r/,\s*"timeout": ?630000/, config, ""))
+    refute File.read!(path) == config
+    checks = Hub.Doctor.checks(o)
+
+    assert %{status: :warn, fix: "hubctl hub.setup --opencode", found: found} =
+             by_id(checks, "opencode.mcp")
+
+    assert found =~ "without timeout (OpenCode 1.x cuts a wait at 60 s)"
+    assert by_id(checks, "opencode.plugin").fix =~ "hubctl hub.setup --remove-opencode"
+
     other = ~s({"mcp":{"hub":{"type":"remote","url":"do-not-print"}}})
     File.write!(path, other)
     checks = Hub.Doctor.checks(o)
