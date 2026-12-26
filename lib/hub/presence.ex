@@ -268,13 +268,11 @@ defmodule Hub.Presence do
           send(pid, :changed)
 
         %{"kind" => "answer", "call_id" => cid, "status" => status} ->
-          send(pid, {:other_mail, {"answer", cid, status}})
+          send(pid, {:other_mail, {"answer", cid, status}, to})
 
         %{"kind" => kind, "call_id" => cid} = meta ->
-          send(
-            pid,
-            {:other_mail, {kind, cid, meta["note_id"] || meta["held_at"] || meta["notice"]}}
-          )
+          item = {kind, cid, meta["note_id"] || meta["held_at"] || meta["notice"]}
+          send(pid, {:other_mail, item, to})
 
         _ ->
           :ok

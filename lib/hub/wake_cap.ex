@@ -72,12 +72,10 @@ defmodule Hub.WakeCap do
   def counted?(kind), do: kind in @counted
 
   @doc "Whose cap a connection's hand-overs count against: its session number, else its name."
-  def key(ep) do
-    case Hub.Numbers.of(ep) do
-      nil -> {:name, ep.name}
-      number -> {:session, number}
-    end
-  end
+  def key(ep), do: key(ep.name, Hub.Numbers.of(ep))
+
+  defp key(name, nil), do: {:name, name}
+  defp key(_name, number), do: {:session, number}
 
   def start_link(_), do: GenServer.start_link(__MODULE__, %{}, name: __MODULE__)
 
@@ -85,9 +83,12 @@ defmodule Hub.WakeCap do
   What identifies one offered item (an event's `meta`), so two connections of one session
   count it once: its kind, its call, and its note or hold. Nil for a kind that is not counted.
   """
-  def item(%{"kind" => kind} = meta) do
-    with true <- counted?(kind), id when is_integer(id) <- int(meta["call_id"]) do
-      {kind, id, meta["note_id"] || meta["held_at"]}
+  def item(%{"kind" => kind} = meta),
+    do: item({kind, meta["call_id"], meta["note_id"] || meta["held_at"]})
+
+  def item({kind, call_id, detail}) do
+    with true <- counted?(kind), id when is_integer(id) <- int(call_id) do
+      {kind, id, detail}
     else
       _ -> nil
     end
@@ -116,6 +117,18 @@ defmodule Hub.WakeCap do
   - `:uncounted`: the cap is off, or the counter did not answer: deliver, nothing to give back.
   """
   def take(key, name, item \\ nil), do: ask({:take, key, name, item}, :uncounted)
+
+  @doc """
+  One passive status signal. Any uncounted or already counted item can wake it for free.
+  It takes no mail, so it must leave held calls and their notices for the listener.
+  """
+  def signal(name, number, items) do
+    items = MapSet.new(items, &item/1)
+
+    if nil in items,
+      do: :uncounted,
+      else: ask({:signal, key(name, number), name, items}, :uncounted)
+  end
 
   @doc """
   The wake `take/3` counted as `token` was not used (the item was late, or the write failed):
@@ -545,11 +558,15 @@ defmodule Hub.WakeCap do
         drain: nil
       })
 
-  defp run({:take, key, name, item}, now, max, window, state) do
+  defp run({mode, key, name, offered}, now, max, window, state) when mode in [:take, :signal] do
     entry = entry(state, key, name)
-    call_id = item && elem(item, 1)
+    item = if mode == :take, do: offered, else: Enum.at(offered, 0)
+    call_id = if mode == :take && item, do: elem(item, 1)
 
     cond do
+      mode == :signal and Enum.any?(entry.wakes, &(&1.item in offered)) ->
+        {:already, state}
+
       # this item was counted for the session already (another of its connections)
       item && Enum.any?(entry.wakes, &(&1.item == item)) ->
         {:already, Map.put(state, key, drop_held(entry, call_id))}

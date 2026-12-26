@@ -161,9 +161,10 @@ paths, the question and what you want back.
 - Already have the call number? Use `status ID --wait 60` instead of polling (MCP: `status`
   with `call_id` and `wait_seconds`, up to 600). It returns on an outcome, the start or end
   of a hold, other mail or timeout (`timed_out: true`). A hold `status ID` hasn't shown you
-  yet returns immediately, once. The wait takes nothing. On `other_mail: true`,
+  yet returns once, subject to the wake cap. The wait takes nothing. On `other_mail: true`,
   read `inbox` before waiting again: the same mail won't wake this session twice for this
-  call. Progress ends the wait only when it ends a hold.
+  call. Without a session number, hold and mail reminders are once per name.
+  Progress ends the wait only when it ends a hold.
 - `cancel ID` withdraws a call you made. `status ID` shows it with its last progress line,
   its deadline (`deadline_at`, and `deadline_in` for what is left) and, while it has not been
   delivered to a session, `listening` for that session now, `callee` (where it stands now,

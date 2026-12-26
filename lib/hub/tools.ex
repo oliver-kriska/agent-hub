@@ -575,6 +575,13 @@ defmodule Hub.Tools do
   Whether `name` is still held with `hash`: a connection checks it once it is present, so a
   takeover that committed before that (and found nobody to tell) is not missed.
   """
+  # A read-only attach can also have found an unclaimed name.
+  def holds?(name, nil),
+    do:
+      not Hub.repo().exists?(
+        from e in Endpoint, where: e.name == ^name and not is_nil(e.secret_hash)
+      )
+
   def holds?(name, hash),
     do: Hub.repo().exists?(from e in Endpoint, where: e.name == ^name and e.secret_hash == ^hash)
 
@@ -1549,43 +1556,50 @@ defmodule Hub.Tools do
     number = Hub.Numbers.of(ep)
     Hub.Presence.watch_status(ep.name, number, id)
 
-    initial = Hub.call_id?(id) && status_open(id, ep.name)
     key = {ep.name, number, id}
 
     reason =
-      case initial do
+      case Hub.call_id?(id) && status_open(id, ep.name) do
         {held_at} ->
-          if held_at && Hub.Presence.status_seen({:held, key}) != held_at,
-            do: :changed,
-            else: wait_status_mail(key, until, held_at)
+          cond do
+            is_nil(held_at) or Hub.Presence.status_seen({:held, key}) == held_at ->
+              wait_status_mail(key, until, held_at)
+
+            hold_capped?(key, DateTime.to_iso8601(held_at)) ->
+              # Its end must not wake us for a hold we never reported.
+              wait_status_mail(key, until, nil)
+
+            true ->
+              :changed
+          end
 
         _ ->
           :immediate
       end
 
-    unless reason == :stop, do: call_status(%{"call_id" => raw_id}, ep, {initial, key, reason})
+    unless reason == :stop, do: call_status(%{"call_id" => raw_id}, ep, {key, reason})
   end
 
   defp wait_status_mail({name, number, id} = key, until, held_at) do
     mail = status_mail(Hub.inbox(name, number), id)
     seen = Hub.Presence.status_seen({:mail, key}) || MapSet.new()
 
-    if MapSet.subset?(mail, seen) do
-      # An inbox read between waits can only shrink the set. Forget what it took.
-      if mail != seen, do: Hub.Presence.remember_status({:mail, key}, mail)
+    # Forget only what an inbox read took. Capped mail is still new when a wake frees.
+    known = MapSet.intersection(mail, seen)
+    if known != seen, do: Hub.Presence.remember_status({:mail, key}, known)
+    new = MapSet.difference(mail, seen)
 
-      case status_change(id, name, until, held_at, mail) do
-        {:offered, item} ->
-          # Include everything waiting now, even if one listener already took the offer.
-          current = status_mail(Hub.inbox(name, number), id)
-          {:other_mail, MapSet.put(current, item)}
-
-        reason ->
-          reason
-      end
-    else
-      {:other_mail, mail}
+    case MapSet.size(new) > 0 && Hub.WakeCap.signal(name, number, new) do
+      false -> status_change(key, until, held_at, mail, until)
+      {:capped, ms} -> status_change(key, until, held_at, mail, retry_at(until, ms))
+      _ -> {:other_mail, mail}
     end
+  end
+
+  defp retry_at(deadline, ms), do: min(deadline, System.monotonic_time(:millisecond) + ms)
+
+  defp hold_capped?({name, number, id}, at) do
+    match?({:capped, _}, Hub.WakeCap.signal(name, number, [{"held", id, at}]))
   end
 
   # The tuple distinguishes an open call with no hold from a closed or inaccessible call.
@@ -1627,10 +1641,9 @@ defmodule Hub.Tools do
     |> MapSet.new()
   end
 
-  # A replacement, expiry or a change made outside this VM need not offer the watcher
-  # anything. Check just this row as a fallback; neither read nor take another inbox.
-  defp status_change(id, name, until, held_at, mail) do
-    left = max(0, until - System.monotonic_time(:millisecond))
+  # Check just the watched row each second. Only a freed wake needs another inbox read.
+  defp status_change({name, number, id} = key, until, held_at, mail, check_at) do
+    left = max(0, check_at - System.monotonic_time(:millisecond))
     held = held_at && DateTime.to_iso8601(held_at)
 
     receive do
@@ -1644,24 +1657,50 @@ defmodule Hub.Tools do
         :changed
 
       {:held, at} when at != held ->
-        :changed
+        if hold_capped?(key, at),
+          do: status_change(key, until, held_at, mail, check_at),
+          else: :changed
 
-      {:other_mail, item} ->
-        if MapSet.member?(mail, item),
-          do: status_change(id, name, until, held_at, mail),
-          else: {:offered, item}
+      {:other_mail, {kind, _, _} = item, to} ->
+        # Presence already matched numbered readers. For bound mail to a reader without
+        # a number, resolve the same folder scope as inbox here, off the delivery path.
+        # Notices use by_number/3, so they keep reaching all unnumbered readers.
+        cond do
+          MapSet.member?(mail, item) ->
+            status_change(key, until, held_at, mail, check_at)
+
+          is_nil(number) and is_binary(to) and kind in ~w(request answer line note) and
+              Hub.inbox_number(name) not in [nil, to] ->
+            status_change(key, until, held_at, mail, check_at)
+
+          true ->
+            case Hub.WakeCap.signal(name, number, [item]) do
+              {:capped, ms} ->
+                status_change(key, until, held_at, mail, retry_at(check_at, ms))
+
+              _ ->
+                # A listener may already have taken this offer. Include it either way.
+                current = status_mail(Hub.inbox(name, number), id)
+                {:other_mail, MapSet.put(current, item)}
+            end
+        end
     after
       min(left, 1_000) ->
         cond do
-          left <= 1_000 -> :timeout
-          status_unchanged?(id, name, held_at) -> status_change(id, name, until, held_at, mail)
-          true -> :changed
+          not status_unchanged?(key, held_at) -> :changed
+          left <= 1_000 and check_at == until -> :timeout
+          left <= 1_000 -> wait_status_mail(key, until, held_at)
+          true -> status_change(key, until, held_at, mail, check_at)
         end
     end
   end
 
-  defp status_unchanged?(id, name, held_at) do
-    status_open(id, name) == {held_at}
+  defp status_unchanged?({name, _, id} = key, held_at) do
+    case status_open(id, name) do
+      {^held_at} -> true
+      {%DateTime{} = at} -> hold_capped?(key, DateTime.to_iso8601(at))
+      _ -> false
+    end
   rescue
     _ in [DBConnection.ConnectionError, Exqlite.Error] -> true
   end
@@ -1722,7 +1761,7 @@ defmodule Hub.Tools do
           key =
             case reason do
               :plain -> {ep.name, Hub.Numbers.of(ep), id}
-              {_, key, _} -> key
+              {key, _} -> key
             end
 
           Hub.Presence.remember_status({:held, key}, c.held_at)
@@ -1750,13 +1789,13 @@ defmodule Hub.Tools do
     {:reply, Jason.encode!(view), false}
   end
 
-  defp status_reply(view, c, _ep, {initial, key, reason}) do
-    unchanged = c.status in Call.open_statuses() and initial == {c.held_at}
-    view = Map.put(view, :timed_out, unchanged and reason == :timeout)
+  defp status_reply(view, c, _ep, {key, reason}) do
+    open = c.status in Call.open_statuses()
+    view = Map.put(view, :timed_out, open and reason == :timeout)
 
     view =
       case reason do
-        {:other_mail, items} when unchanged ->
+        {:other_mail, items} when open ->
           Hub.Presence.remember_status({:mail, key}, items)
           Map.put(view, :other_mail, true)
 

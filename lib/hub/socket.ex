@@ -402,6 +402,8 @@ defmodule Hub.Conn do
          taken_over: false,
          overflow: false,
          waits: %{},
+         # `unwait` frees the wire ref, but its task can still be reading the database.
+         stopping: %{},
          # `agents` replies being made in a task (`{:async, fun}`), not sent yet: monitor by task
          async: %{},
          # what a listener that confirms (`ack`) was sent and has not confirmed, by ref:
@@ -730,9 +732,10 @@ defmodule Hub.Conn do
     end
   end
 
-  def handle_info({{:status_down, ref}, _, :process, pid, _}, state),
-    do:
-      handle_info({:status_result, ref, pid, {:reply, "hub error handling status", true}}, state)
+  def handle_info({{:status_down, ref}, _, :process, pid, _}, state) do
+    state = %{state | stopping: Map.delete(state.stopping, pid)}
+    handle_info({:status_result, ref, pid, {:reply, "hub error handling status", true}}, state)
+  end
 
   def handle_info({:async_result, task, ref, text, error?}, state) do
     result(state.sock, ref, text, error?)
@@ -1249,10 +1252,7 @@ defmodule Hub.Conn do
     %{state | waits: waits}
   end
 
-  defp stop_timers(%{type: :status, pid: pid, monitor: mon}) do
-    Process.demonitor(mon, [:flush])
-    send(pid, :stop)
-  end
+  defp stop_timers(%{type: :status, pid: pid}), do: send(pid, :stop)
 
   # a wait's own timer and its cap timer, if it has one
   defp stop_timers(wait) do
@@ -1488,6 +1488,7 @@ defmodule Hub.Conn do
   defp handle_msg(%{"type" => "unwait", "ref" => ref}, %{mode: :attached} = state) do
     {wait, waits} = Map.pop(state.waits, ref)
     if wait, do: stop_timers(wait)
+    state = if wait[:type] == :status, do: put_in(state.stopping[wait.pid], true), else: state
     if wait[:type] in [:any, :listen], do: Hub.Presence.done_waiting(state.ep.name, ref)
     if wait[:type] == :any, do: wait_ended(state, wait, "cancelled")
     if wait[:type] == :listen, do: Hub.Presence.done_listening(wait.number, ref)
@@ -1536,7 +1537,8 @@ defmodule Hub.Conn do
           state.read_only and name not in Hub.Tools.read_only() ->
             {:reply, "#{tool_name(name)} needs an attached (registered) connection", true}
 
-          map_size(state.waits) >= @max_waits and Hub.Tools.waits?(name, msg["args"] || %{}) ->
+          map_size(state.waits) + map_size(state.stopping) >= @max_waits and
+              Hub.Tools.waits?(name, msg["args"] || %{}) ->
             {:reply,
              "#{name} refused: this connection already holds #{@max_waits} open waits, the " <>
                "most one connection may; let one end first (its answer, its time, or `unwait`)",
@@ -1601,9 +1603,19 @@ defmodule Hub.Conn do
       {:status_wait, id, ms} ->
         owner = self()
         ep = state.ep
+        read_only? = state.read_only
 
         case Task.Supervisor.start_child(Hub.TaskSup, fn ->
-               reply = db_safely("status", fn -> Hub.Tools.wait_status(id, ms, ep, owner) end)
+               reply =
+                 db_safely("status", fn ->
+                   reply = Hub.Tools.wait_status(id, ms, ep, owner)
+                   # Read-only connections are outside presence: no `:taken_over` reaches them.
+                   if read_only? and not is_nil(reply) and
+                        not Hub.Tools.holds?(ep.name, ep.secret_hash),
+                      do: {:reply, taken_over(ep), true},
+                      else: reply
+                 end)
+
                if reply, do: send(owner, {:status_result, ref, self(), reply})
              end) do
           {:ok, pid} ->
@@ -2232,7 +2244,8 @@ defmodule Hub.Conn do
 
     ep = %{
       ep
-      | number: number.number,
+      | secret_hash: Map.get(info, :hash, ep.secret_hash),
+        number: number.number,
         number_from: number.from,
         number_key: number.key,
         mcp: msg["role"] == "mcp"
