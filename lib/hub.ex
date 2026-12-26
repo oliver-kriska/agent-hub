@@ -2780,16 +2780,26 @@ defmodule Hub do
 
   # Lines to push connections that name `line`, not shown yet (offline or busy when said).
   defp show_missed_lines(now, only \\ nil) do
-    # lines go by name, few with a session number: the names alone leave out a capped session's
     case pass("line", only) do
       {[], _} ->
         :ok
 
-      {names, _capped} ->
+      {names, capped} ->
+        # A line bound to a session (`re_bound/1`) stays unshown while that one has no push
+        # connection: those a connection takes now come first, else 50 that nobody takes would
+        # fill every pass, for all names.
+        {any, bound} = Enum.split_with(Hub.Presence.push_keys("line"), &is_nil(elem(&1, 1)))
+        any = Enum.map(any, &elem(&1, 0))
+        numbers = Enum.map(bound, &elem(&1, 1))
+
         repo().all(
           from c in unseen_lines_query(now, :loud),
             where: c.to_name in ^names,
-            order_by: c.id,
+            where: is_nil(c.to_session) or c.to_session not in ^capped,
+            order_by: [
+              desc: is_nil(c.to_session) or c.to_session in ^numbers or c.to_name in ^any,
+              asc: c.id
+            ],
             limit: @lines_listed
         )
         |> Enum.each(&show_line_safely/1)

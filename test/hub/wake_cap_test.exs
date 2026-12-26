@@ -103,6 +103,10 @@ defmodule Hub.WakeCapTest do
     fun.()
   end
 
+  # another line like `line`, not shown yet, bound to session `number` (nil: to none)
+  defp line_copy(line, number),
+    do: Hub.repo().insert!(Ecto.put_meta(%{line | id: nil, to_session: number}, state: :built))
+
   # a delivered copy of `call` bound to session `number`, with a settled note not shown yet
   defp noted_copy(call, number) do
     copy =
@@ -686,6 +690,57 @@ defmodule Hub.WakeCapTest do
     assert {id, %{"meta" => %{"kind" => "line"}}} = pushed_id(v)
     assert id == for_v.id
     refute "line_shown" in kinds(line.id)
+  end
+
+  test "the sweep's pass leaves a capped session number's lines to its drain, not its name's" do
+    cap(1)
+    s1 = session("claude:one")
+    s2 = session("claude:two")
+    eventually(fn -> length(numbers()) == 2 end)
+    [n1, n2] = numbers()
+    {capped, free} = if n1 =~ "one", do: {n1, n2}, else: {n2, n1}
+    free_sock = if free =~ "two", do: s2, else: s1
+    assert {:ok, _, _} = Hub.WakeCap.take({:session, capped}, "w")
+    assert {:first, _} = Hub.WakeCap.held({:session, capped}, "w", [0], :sync)
+
+    # more lines about the capped session's calls than one pass takes, all older than the
+    # free session's
+    {:ok, [line]} = Hub.say(%{from: %{name: "b2", kind: "session"}, body: "fyi"}, ["w"])
+    line = Hub.repo().update!(Ecto.Changeset.change(line, to_session: capped))
+    for _ <- 1..50, do: line_copy(line, capped)
+    mine = line_copy(line, free)
+
+    Hub.sweep()
+    assert {id, %{"meta" => %{"kind" => "line"}}} = pushed_id(free_sock)
+    assert id == mine.id
+    refute "line_shown" in kinds(line.id)
+  end
+
+  test "lines bound to a session without a push connection do not fill the sweep's pass" do
+    s1 = session("claude:one")
+    eventually(fn -> length(numbers()) == 1 end)
+    [here] = numbers()
+    away = String.replace(here, "one", "two")
+
+    {:ok, [line]} = Hub.say(%{from: %{name: "b2", kind: "session"}, body: "fyi"}, ["w"])
+    line = Hub.repo().update!(Ecto.Changeset.change(line, to_session: away))
+    for _ <- 1..50, do: line_copy(line, away)
+    mine = line_copy(line, here)
+    by_name = line_copy(line, nil)
+
+    Hub.sweep()
+    assert {id, _} = pushed_id(s1)
+    assert id == mine.id
+    assert {id, _} = pushed_id(s1)
+    assert id == by_name.id
+    refute "line_shown" in kinds(line.id)
+
+    # they stay for that session, oldest first
+    s2 = session("claude:two")
+    eventually(fn -> length(numbers()) == 2 end)
+    Hub.sweep()
+    assert {id, _} = pushed_id(s2)
+    assert id == line.id
   end
 
   test "the sweep's pass leaves a capped session number's notes to its drain, not its name's" do
