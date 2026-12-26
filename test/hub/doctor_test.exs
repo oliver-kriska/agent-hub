@@ -132,6 +132,11 @@ defmodule Hub.DoctorTest do
 
     assert by_id(checks, "opencode.allow").found =~ "hub_inbox"
     assert by_id(checks, "opencode.mcp").found =~ "~/.config/opencode/opencode.jsonc"
+    File.rm!(Path.join(dir, "plugins/hub-inbox.ts"))
+    assert %{status: :warn, fix: fix} = by_id(Hub.Doctor.checks(o), "opencode.plugin")
+    assert fix =~ "hubctl hub.setup --opencode"
+    assert fix =~ "hubctl hub.setup --remove-opencode"
+
     other = ~s({"mcp":{"hub":{"type":"remote","url":"do-not-print"}}})
     File.write!(path, other)
     checks = Hub.Doctor.checks(o)

@@ -369,7 +369,7 @@ defmodule HubMcpRouted do
       state.refused -> result(id, state.refused); state
       p["name"] not in HubCli.tool_names() -> result(id, "unknown tool #{inspect_name(p["name"])}"); state
       not is_map(args) or not opencode_id?(args["_hub_session"]) or not opencode_id?(args["_hub_root"]) ->
-        result(id, "Missing OpenCode session ID. Check the hub plugin with `hub doctor` and restart OpenCode. Nothing was sent.")
+        result(id, "Missing OpenCode session ID. Nothing was sent. Check the plugin with `hub doctor`. Ask your user to restore it with `hub setup --opencode` or finish removing the hub with `hub setup --remove-opencode`, then restart OpenCode.")
         state
       true ->
         session = args["_hub_session"]

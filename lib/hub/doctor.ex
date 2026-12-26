@@ -1118,10 +1118,13 @@ defmodule Hub.Doctor do
 
     if File.dir?(dir) or opts[:opencode_exe] != nil do
       found = if File.dir?(dir), do: dir, else: "`opencode` on PATH"
-      install = Map.put(opts, :opencode, :add)
+      server = Hub.Setup.OpenCode.status(opts)
+
+      install =
+        Map.merge(opts, %{opencode: :add, opencode_server: match?({:ok, _, _, _, :same}, server)})
 
       checks =
-        case Hub.Setup.OpenCode.status(opts) do
+        case server do
           {:ok, file, _, config, state} ->
             mcp =
               case state do
@@ -1826,7 +1829,13 @@ defmodule Hub.Doctor do
         check(id, :ok, "#{dest}: this install's", nil)
 
       {:make, _, dest, _} ->
-        check(id, :warn, "#{dest}: missing", setup)
+        fix =
+          if id == "opencode.plugin" and opts[:opencode_server] == true,
+            do:
+              "#{setup} to restore it, or #{opts.command} --remove-opencode to remove the server",
+            else: setup
+
+        check(id, :warn, "#{dest}: missing", fix)
 
       {:replace, _, dest, _, what} ->
         found =

@@ -206,6 +206,8 @@ defmodule Hub.SetupTest do
       File.rm!(ctx.inbox)
       File.rm!(ctx.native_skill)
       assert run(plain) =~ "hubctl hub.setup --remove-opencode"
+      run(ctx.remove)
+      assert Jason.decode!(File.read!(ctx.json)) == %{}
 
       run(ctx.install)
       File.rm!(ctx.json)

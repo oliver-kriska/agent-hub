@@ -595,7 +595,9 @@ defmodule Hub.AntigravityClientTest do
     demo = attach("demo")
     port = opencode(ctx)
     ask = %{"name" => "ask", "arguments" => %{"to" => "demo", "request" => "ping"}}
-    assert %{"isError" => true} = rpc(port, 2, "tools/call", ask)
+    assert %{"isError" => true} = refusal = rpc(port, 2, "tools/call", ask)
+    assert tool_text(refusal) =~ "hub setup --opencode"
+    assert tool_text(refusal) =~ "hub setup --remove-opencode"
     assert Hub.repo().aggregate(Hub.Call, :count) == 0
 
     stamped = fn p, id ->
