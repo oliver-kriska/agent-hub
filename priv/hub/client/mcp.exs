@@ -496,7 +496,7 @@ defmodule HubMcp do
     end)
 
     # an answer sent and not confirmed goes again: the hub takes one answer to a call
-    again = state.sent_answers |> Enum.sort_by(fn {ref, _} -> ref_number(ref) end) |> Enum.map(&elem(&1, 1))
+    again = for {_, {args, _}} <- Enum.sort_by(state.sent_answers, fn {ref, _} -> ref_number(ref) end), do: {args, true}
     state = %{state | outbox: again ++ state.outbox, sent_answers: %{}}
 
     schedule(%{state | sock: nil, pending: %{}, accepted: %{}, parts: %{}, warnings: %{}, notes: %{}, untils: %{}, awaits: %{}, afters: %{}, acks: MapSet.new(),
@@ -549,11 +549,12 @@ defmodule HubMcp do
 
   # An `answer` while the hub is away: kept here and sent once it is back, as the agent rarely
   # tries again and its caller would wait for nothing. At most 20; it lasts as long as this
-  # server does, and the text says so. One for the same call replaces the one kept before.
+  # server does, and the text says so. One for the same call replaces the one kept before. Kept
+  # as `{args, again?}`: `again?` once an answer to that call was sent and not confirmed.
   @max_outbox 20
 
   defp keep_answer(state, id, args) do
-    others = Enum.reject(state.outbox, &(to_string(&1["call_id"]) == to_string(args["call_id"])))
+    {same, others} = Enum.split_with(state.outbox, fn {a, _} -> to_string(a["call_id"]) == to_string(args["call_id"]) end)
 
     if length(others) >= @max_outbox do
       result(id, unreachable(state), true)
@@ -562,7 +563,7 @@ defmodule HubMcp do
       result(id, "the hub is not reachable at #{state.socket}, so your answer to call #{args["call_id"]} is not " <>
                  "sent yet. This server keeps it and sends it once the hub is back, as long as this session " <>
                  "runs; do not send it again. A later tool result says when it went.", false)
-      %{state | outbox: others ++ [args]}
+      %{state | outbox: others ++ [{args, Enum.any?(same, &elem(&1, 1))}]}
     end
   end
 
@@ -573,13 +574,13 @@ defmodule HubMcp do
 
   defp send_outbox(%{outbox: []} = state), do: state
 
-  defp send_outbox(%{outbox: [args | rest]} = state) do
+  defp send_outbox(%{outbox: [{args, again?} | rest]} = state) do
     ref = "m#{state.next}"
     refusal = HubCli.re_refusal("answer", args)
 
     case refusal || HubCli.send_line(state.sock, %{"type" => "tool", "ref" => ref, "name" => "answer", "args" => args}) do
       :ok ->
-        send_outbox(%{state | outbox: rest, sent_answers: Map.put(state.sent_answers, ref, args), next: state.next + 1})
+        send_outbox(%{state | outbox: rest, sent_answers: Map.put(state.sent_answers, ref, {args, again?}), next: state.next + 1})
 
       why when is_binary(why) ->
         send_outbox(%{state | outbox: rest, news: state.news ++ [answer_news(args, why, true)]})
@@ -593,8 +594,32 @@ defmodule HubMcp do
     end
   end
 
+  # one sent again: the hub had recorded the first before the connection broke
+  defp answer_news(args, true, "call " <> _ = why, true) do
+    word = if args["status"] == "failed", do: "failed", else: "answered"
+
+    if String.starts_with?(why, "call #{args["call_id"]} is already #{word}"),
+      do: "your answer to call #{args["call_id"]}, sent when the hub went away and again now, found the call already " <>
+            "#{word}: most likely the hub had taken it the first time. `status #{args["call_id"]}` shows the answer " <>
+            "its caller gets; send nothing again if it is yours.",
+      else: answer_news(args, why, true)
+  end
+
+  defp answer_news(args, _again?, why, error?), do: answer_news(args, why, error?)
+
   defp answer_news(args, _text, false), do: "your answer to call #{args["call_id"]}, kept while the hub was away, is sent now."
   defp answer_news(args, why, true), do: "your answer to call #{args["call_id"]}, kept while the hub was away, was NOT taken: #{why}"
+
+  # The hub refuses this server: what it told the agent it would send has not gone, and the
+  # refusal is all a tool call returns until then.
+  defp unsent([]), do: ""
+
+  defp unsent(outbox) do
+    ids = Enum.map_join(outbox, ", ", fn {args, _} -> args["call_id"] end)
+
+    "\n\nNote: NOT sent yet: your answer to call #{ids}, kept while the hub was away. This server sends it only " <>
+      "when the hub takes this session back under its name; until then the caller waits. Tell your user."
+  end
 
   defp ref_number("m" <> n), do: String.to_integer(n)
 
@@ -704,7 +729,7 @@ defmodule HubMcp do
           p["name"] == "listen" and state.sock == nil ->
             key = "k#{state.next}"
             %{state | kept: Map.put(state.kept, key, %{id: id, listen: true, timer: nil}), next: state.next + 1}
-          state.sock == nil and state.refused != nil -> result(id, state.refused, true); state
+          state.sock == nil and state.refused != nil -> result(id, state.refused <> unsent(state.outbox), true); state
           state.sock == nil and p["name"] == "answer" and answer_args?(p["arguments"]) -> keep_answer(state, id, p["arguments"])
           state.sock == nil -> result(id, unreachable(state), true); state
           # a Rex block is no address: the ask is not sent, only the look-up of the name that
@@ -905,8 +930,8 @@ defmodule HubMcp do
   defp hub(line, state) do
     case JSON.decode(line) do
       {:ok, %{"type" => "tool_result", "ref" => ref} = r} when is_map_key(state.sent_answers, ref) ->
-        {args, sent} = Map.pop(state.sent_answers, ref)
-        %{state | sent_answers: sent, news: state.news ++ [answer_news(args, r["text"], r["is_error"] == true)]}
+        {{args, again?}, sent} = Map.pop(state.sent_answers, ref)
+        %{state | sent_answers: sent, news: state.news ++ [answer_news(args, again?, r["text"], r["is_error"] == true)]}
 
       {:ok, %{"type" => "tool_result", "ref" => ref} = r} ->
         case Map.pop(state.pending, ref) do

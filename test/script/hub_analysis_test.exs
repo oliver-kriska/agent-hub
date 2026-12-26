@@ -227,16 +227,25 @@ defmodule Script.HubAnalysisTest do
       result(61, "f", "Exit code 2\n" <> @text, true),
       # not the hub's tool
       use_(70, "g", "Read", %{}),
-      result(71, "g", "no call 7 of yours", true)
+      result(71, "g", "no call 7 of yours", true),
+      # a message on one line with the hub's words, its quotes escaped
+      use_(80, "h", "Bash", %{command: "hub status 5; false"}),
+      result(
+        81,
+        "h",
+        ~s({"answer":"he said \\"#{@text}\\" and call 4 is already answered, #{@text}"}),
+        true
+      )
     ])
 
     r = report(tmp)
 
     assert [
-             %{tool: "ask", count: 2, text: "too many open calls from boss (N); " <> _} = first,
+             %{tool: "ask", count: 2, text: "too many open calls from boss (N)"} = first,
              %{tool: "ask", count: 1, text: "(not one of the hub's known texts)"},
-             %{tool: "ask", count: 1, text: "request chain limit reached (N hops)" <> _},
-             %{tool: "status", count: 1, text: "hub: no call N of yours"}
+             %{tool: "ask", count: 1, text: "request chain limit reached (N hops)"},
+             %{tool: "status", count: 1, text: "call N is already answered"},
+             %{tool: "status", count: 1, text: "no call N of yours"}
            ] = r.errors
 
     assert first.first == at(11) and first.last == at(21)

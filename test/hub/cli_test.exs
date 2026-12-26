@@ -2816,6 +2816,103 @@ defmodule Hub.CliTest do
       Port.close(port)
     end
 
+    # an MCP server whose hub went away, and the answer it keeps for call `id`
+    defp keeps_answer(name) do
+      dir = Path.join(Path.dirname(Hub.Socket.socket_path()), name)
+      File.rm_rf!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+      File.mkdir_p!(dir)
+      sock = Path.join(dir, "h.sock")
+
+      fake_hub(sock, fn s -> pipe(s, upstream(s)) end)
+      port = mcp_port(name, sock)
+      await_child(fn -> Hub.Presence.online?(name) end)
+
+      {:ok, %{id: id}} =
+        Hub.call(%{from: %{name: "kept-asker", kind: "session"}, to: name, body: "one"},
+          dispatch: :none
+        )
+
+      File.rm!(sock)
+      stop_connections()
+      eventually(fn -> not Hub.Presence.online?(name) end, 300)
+      args = %{"name" => "answer", "arguments" => %{"call_id" => id, "text" => "the work"}}
+
+      # a call sent before the server read the close meets the drop itself: tried again
+      assert Enum.any?(1..10, fn n ->
+               Port.command(port, rpc_line(n, "tools/call", args))
+               r = await_line(port, &(&1["id"] == n))["result"]
+               hd(r["content"])["text"] =~ "This server keeps it" or (Process.sleep(200) && false)
+             end)
+
+      {port, sock, id}
+    end
+
+    defp upstream(s) do
+      {:ok, up} = :gen_tcp.connect({:local, Hub.Socket.socket_path()}, 0, [:binary])
+      :ok = :inet.setopts(s, active: true)
+      up
+    end
+
+    test "a kept answer the hub took as the connection broke is not said to be refused" do
+      {port, sock, id} = keeps_answer("mcp-twice")
+      served = :counters.new(1, [])
+
+      # the first connection breaks with the result of the answer; the next ones hold
+      fake_hub(sock, fn s ->
+        :counters.add(served, 1, 1)
+        up = upstream(s)
+        if :counters.get(served, 1) == 1, do: pipe_to_result(s, up), else: pipe(s, up)
+      end)
+
+      await_child(fn -> :counters.get(served, 1) >= 2 and Hub.Presence.online?("mcp-twice") end)
+      assert Hub.repo().get!(Hub.Call, id).answer == "the work"
+
+      said = Enum.map_join(30..32, "\n", &elem(whoami(port, &1), 0))
+      assert said =~ "found the call already answered: most likely the hub had taken it"
+      refute said =~ "NOT taken"
+      Port.close(port)
+    end
+
+    test "a kept answer is named while the hub refuses the server" do
+      {port, sock, id} = keeps_answer("mcp-barred")
+      {_, _} = attach_welcome("mcp-barred", secret: nil, takeover: true)
+      fake_hub(sock, fn s -> pipe(s, upstream(s)) end)
+
+      texts =
+        for n <- 30..60, reduce: [] do
+          [{_, true} | _] = got ->
+            got
+
+          got ->
+            Process.sleep(200)
+            text = whoami(port, n)
+            if elem(text, 0) =~ "NOT sent yet", do: [text | got], else: got
+        end
+
+      assert [{text, true}] = texts
+      assert text =~ "NOT sent yet: your answer to call #{id}, kept while the hub was away"
+      assert Hub.repo().get!(Hub.Call, id).status == "pending"
+      Port.close(port)
+    end
+
+    # as `pipe/2`, until the hub's first tool result, which is lost
+    defp pipe_to_result(a, up) do
+      receive do
+        {:tcp, ^up, data} ->
+          if data =~ "tool_result",
+            do: :gen_tcp.close(up),
+            else: :gen_tcp.send(a, data) && pipe_to_result(a, up)
+
+        {:tcp, _, data} ->
+          :gen_tcp.send(up, data)
+          pipe_to_result(a, up)
+
+        {:tcp_closed, _} ->
+          :gen_tcp.close(up)
+      end
+    end
+
     # until either side closes
     defp pipe(a, b) do
       receive do

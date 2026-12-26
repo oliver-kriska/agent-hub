@@ -1145,9 +1145,11 @@ defmodule Hub do
       answer would reach the new holder;
     * an answer to a call the old session asked, bound to no session and not delivered yet,
       is marked delivered (logged `answer_dropped`): its asker is gone;
-    * a line not shown yet is dropped (`line_dropped`), so `unseen_lines/1` skips it.
+    * a line not shown yet is dropped (`line_dropped`), so `unseen_lines/1` skips it: also
+      one bound to the old session (`re_bound/1`), which `free_lines/1` would else give to
+      the new holder.
 
-  What is bound to the old session's number is left as it is: it never reaches another
+  What else is bound to the old session's number is left as it is: it never reaches another
   number (`not_running/2` tells its asker). Returns what `reclaim_told/1` tells once the
   transaction has committed. Raises when a row cannot be closed: the claim is rolled back.
   """
@@ -1910,6 +1912,7 @@ defmodule Hub do
 
   An answer to a call that expired less than #{div(@late_answer_s, 86_400)} days ago is taken and
   handed back late: the work is done, and its caller can still use it (`frame_answer/1` says so).
+  Not when the caller is a session that stated no number: its name may be another session's by now.
 
   A note on the call that was not shown to the callee before this answer is named in the
   answer, so the caller does not take it as read.
@@ -1922,9 +1925,11 @@ defmodule Hub do
          :ok <- size(text),
          {:ok, also} <- also_calls(call, answerer, opts[:also]) do
       unseen = [call.id] |> notes() |> Enum.reject(& &1.shown)
+      added = hub_added(also, unseen)
 
       answer = %{
-        text: text <> hub_added(also, unseen),
+        # what the hub adds is never what the limit cuts: `with_main/3` counts on it
+        text: cut_text(text, @max_bytes - byte_size(added)) <> added,
         from: answerer,
         via: opts[:via],
         status: opts[:status] || "answered"
@@ -2082,7 +2087,7 @@ defmodule Hub do
   defp close_or_late(repo, %Call{id: id} = call, answer) do
     case close(repo, id, answer) do
       {:error, {:not_open, "expired"}} = refused ->
-        if call.to_kind == "session" and is_nil(call.origin_host),
+        if call.to_kind == "session" and is_nil(call.origin_host) and same_asker?(call),
           do: close_late(repo, id, answer) || refused,
           else: refused
 
@@ -2090,6 +2095,12 @@ defmodule Hub do
         result
     end
   end
+
+  # Whether the answer can only reach who asked. A session with no number is known by its name
+  # alone, and `reclaimed/1` hands a folder name on with nothing of the session before: it
+  # finds no expired call to withdraw, so this would reach the new holder.
+  defp same_asker?(%Call{from_kind: "session", from_session: number}), do: is_binary(number)
+  defp same_asker?(%Call{}), do: true
 
   defp close_late(repo, id, answer) do
     now = now()
@@ -2526,8 +2537,11 @@ defmodule Hub do
     end
   end
 
-  @doc "These notes came to their callee with the reply to its answer (`Hub.Tools`): shown."
-  def notes_told(notes), do: notes_shown(notes, "answer", "answer")
+  @doc """
+  These notes came to their callee with the result of its own tool call `tool` (`answer`, or
+  `status` with the call's id): shown.
+  """
+  def notes_told(notes, tool), do: notes_shown(notes, tool, tool)
 
   defp notes_shown(notes, component, with_item) do
     Enum.each(
@@ -3020,12 +3034,17 @@ defmodule Hub do
   # Every answer passes here, also those that skip `answer/4`'s check (a peer's; a thread's
   # turn is cut before, `Hub.ThreadTurn.fit/2`): one over the message limit
   # is cut with a line that says so, never refused, as a refusal would lose a finished answer.
-  defp cut_answer(%{text: text} = answer) when is_binary(text) and byte_size(text) > @max_bytes do
-    note = "\n\n[truncated by the hub: the answer was #{byte_size(text)} bytes]"
-    %{answer | text: whole_chars(binary_part(text, 0, @max_bytes - byte_size(note))) <> note}
-  end
+  defp cut_answer(%{text: text} = answer) when is_binary(text),
+    do: %{answer | text: cut_text(text, @max_bytes)}
 
   defp cut_answer(answer), do: answer
+
+  defp cut_text(text, max) when byte_size(text) <= max, do: text
+
+  defp cut_text(text, max) do
+    note = "\n\n[truncated by the hub: the answer was #{byte_size(text)} bytes]"
+    whole_chars(binary_part(text, 0, max - byte_size(note))) <> note
+  end
 
   # without the bytes of a character the cut split (at most 3; a text invalid before the cut
   # stays as it came)
@@ -4276,7 +4295,10 @@ defmodule Hub do
             c.from_session != ^number and
             not exists(
               from e in Event,
-                where: e.call_id == parent_as(:call).id and e.kind == "previous_listed",
+                # listed as it is now: a late answer comes after the expiry was (`close_late/3`)
+                where:
+                  e.call_id == parent_as(:call).id and e.kind == "previous_listed" and
+                    e.inserted_at >= parent_as(:call).answered_at,
                 select: 1
             ),
         order_by: c.id,

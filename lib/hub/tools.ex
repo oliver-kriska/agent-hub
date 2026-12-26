@@ -1172,7 +1172,7 @@ defmodule Hub.Tools do
            dispatch: :async
          ) do
       {:ok, call} ->
-        Hub.notes_told(unseen)
+        Hub.notes_told(unseen, "answer")
 
         {:reply,
          "answer to call #{call.id} recorded; the hub hands it back to #{call.from_name}" <>
@@ -1540,6 +1540,8 @@ defmodule Hub.Tools do
         {:reply, Jason.encode!(view), false}
 
       %Call{from_name: from, to_name: to} = c when ep.name in [from, to] ->
+        notes = Hub.notes([c.id])
+
         view =
           case Hub.last_progress(c.id) do
             nil ->
@@ -1555,7 +1557,7 @@ defmodule Hub.Tools do
               )
           end
           |> Map.put(:next_move, Call.next_move(c))
-          |> put_notes(Hub.notes([c.id]), &%{text: &1.text, at: &1.at, shown: &1.shown})
+          |> put_notes(notes, &%{text: &1.text, at: &1.at, shown: &1.shown})
           |> Map.merge(timing(c))
           |> Map.merge(callee_status(c))
           |> Map.merge(held_status(c))
@@ -1563,6 +1565,12 @@ defmodule Hub.Tools do
           |> Map.merge(waiting_status(c))
           |> Map.merge(delivery_status(c))
           |> Map.merge(wake_cap_status(c))
+
+        # read here by the session that has the call: its answer need not say it was not.
+        # Another session of the name, or one with no number, may be somebody else reading.
+        if c.to_name == ep.name and is_binary(c.to_session) and
+             c.to_session == Hub.Numbers.of(ep),
+           do: notes |> Enum.reject(& &1.shown) |> Hub.notes_told("status")
 
         {:reply, Jason.encode!(view), false}
 

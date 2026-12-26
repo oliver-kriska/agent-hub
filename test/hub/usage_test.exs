@@ -309,6 +309,11 @@ defmodule Hub.UsageTest do
 
       write.("hub.log.0", [
         line.(150, "error", "in Hub.Socket.x/1 line 7; the text is on the hub's pane"),
+        line.(
+          145,
+          "error",
+          "cannot read /Users/ann/Library/Application Support/a/b.json: enoent"
+        ),
         line.(140, "error", "a process crashed (MatchError) in Hub.Socket.x/1"),
         "a line that is not one of the log's\n",
         line.(
@@ -331,7 +336,7 @@ defmodule Hub.UsageTest do
 
       log = summary(%{log_dir: dir}).trouble.log
 
-      assert %{known: true, starts: 4, upgrades: 1, sudden: 1, crashes: 1, errors: 1} = log
+      assert %{known: true, starts: 4, upgrades: 1, sudden: 1, crashes: 1, errors: 2} = log
       assert %{warnings: 2, more: 0} = log
 
       assert log.from ==
@@ -354,7 +359,10 @@ defmodule Hub.UsageTest do
                log.lines
 
       assert last == before(90) |> local() |> NaiveDateTime.to_string() |> String.slice(0, 19)
-      assert Enum.map(rest, & &1.kind) |> Enum.sort() == [:crashes, :errors]
+      assert Enum.map(rest, & &1.kind) |> Enum.sort() == [:crashes, :errors, :errors]
+      # no path: it can name a person and their projects
+      assert "cannot read PATH: enoent" in Enum.map(rest, & &1.text)
+      refute inspect(log) =~ "/Users"
     end
   end
 

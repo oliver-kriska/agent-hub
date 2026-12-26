@@ -1,7 +1,8 @@
 defmodule Hub.Usage do
   @moduledoc """
   How the hub is used, for `hub stats`: three parts `Hub.Stats.summary/1` puts beside its
-  own. Counts, times, ids and names only.
+  own. Counts, times, ids and names only, and the hub's own log lines with paths and numbers
+  left out.
 
   - `used`: how often. The window's totals, the same per day (the hub's local days) and per
     name: requests, lines, notes, channel posts, answers, how many names and sessions.
@@ -467,7 +468,7 @@ defmodule Hub.Usage do
     kinds =
       rows
       |> Enum.reject(fn {_, kind, _} -> :starts in kind end)
-      |> Enum.group_by(fn {_, [kind], text} -> {kind, without_numbers(text)} end)
+      |> Enum.group_by(fn {_, [kind], text} -> {kind, bare(text)} end)
       |> Enum.map(fn {{kind, text}, rows} ->
         %{
           kind: kind,
@@ -503,9 +504,14 @@ defmodule Hub.Usage do
     for k <- ~w(starts upgrades sudden crashes errors warnings)a, into: %{}, do: {k, by[k] || 0}
   end
 
-  # a line OTP cut in the middle of a character would not go into the reply's JSON
-  defp without_numbers(text) do
-    text |> String.replace_invalid() |> String.replace(~r/\d+/, "N") |> String.slice(0, 200)
+  # Equal lines are one, and a report can be passed on: a path names a person and their
+  # projects. A line OTP cut in the middle of a character would not go into the reply's JSON.
+  defp bare(text) do
+    text
+    |> String.replace_invalid()
+    |> String.replace(~r/(?<![\w.])~?\/[^\s:;,]+(?: Support\/[^\s:;,]+)?/, "PATH")
+    |> String.replace(~r/\d+/, "N")
+    |> String.slice(0, 200)
   end
 
   # -- helpers ---------------------------------------------------------------------------------------

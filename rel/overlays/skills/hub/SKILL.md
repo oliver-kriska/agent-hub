@@ -231,8 +231,9 @@ Then:
 - `answer ID "text"` answers. Add `--failed` (MCP: `status: "failed"`) when you could not do it,
   and say why. "Not yet" is no answer: use `progress` or `hold`, and answer when it is done.
 - `answer ID "text" --also 12,13` (MCP: `also`) closes other requests of the same caller that the
-  text answers too. A request that expired in the last 7 days can still be answered: its caller
-  gets it as a late answer.
+  text answers too. A request that expired in the last 7 days can still be answered, and its
+  caller gets it as a late answer; the hub refuses it when it cannot tell that the caller is the same
+  session.
 - Each request in `inbox` or `next` carries `answer_with`, and a pushed request starts with an
   "answer with:" line: the exact way to answer it. Use that; the answer text goes on stdin.
 - `progress ID "on it, tests running"` puts a one-line note on a request you hold. Longer than

@@ -911,6 +911,31 @@ defmodule Hub.SessionNumbersTest do
       refute Hub.Numbers.ended?("claude:old")
     end
 
+    test "a late answer is listed again to the new session, which was told of the expiry" do
+      old_key = agent(4_000_050)
+      old = session("asker", "claude:old", agent: old_key)
+      callee = attach("callee", push: true, push_kinds: @kinds)
+      {id, _} = ask!(old, "callee")
+      delivered!(id)
+      :gen_tcp.close(old)
+      eventually(fn -> not Hub.Presence.serving?("claude:old") end)
+      Hub.Numbers.gone(key(old_key))
+
+      past = DateTime.add(DateTime.utc_now(), -60, :second)
+      Hub.repo().update_all(from(c in Call, where: c.id == ^id), set: [deadline_at: past])
+      Hub.sweep()
+      assert call(id).status == "expired"
+
+      new = session("asker", "claude:new", agent: agent(4_000_051))
+      line = "answers owed to an ended session of this label: #{id} (`status N`)"
+      assert inbox(new)["previous_session"] == line
+      refute Map.has_key?(inbox(new), "previous_session")
+
+      {_, false} = call_tool(callee, "answer", %{"call_id" => id, "text" => "42"})
+      assert inbox(new)["previous_session"] == line
+      refute Map.has_key?(inbox(new), "previous_session")
+    end
+
     test "an ask to a name with a new session says the earlier calls stayed behind" do
       caller = attach("caller")
       s1_key = agent(4_000_005)

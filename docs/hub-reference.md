@@ -1524,7 +1524,9 @@ session that lost its conversation to a compaction finds there what it was told 
 One text can answer several requests of the same caller: `hub --as bob answer 2 "…" --also 3,4`
 (MCP: `also`). All of them close, or none; the caller gets the text once, with the numbers. An
 answer to a call that expired less than 7 days ago is still taken, and handed back marked as
-late. If the caller had added a note that bob was not shown before the answer, the hub says so
+late, when the caller is a session whose number the hub knows. A caller known by its name alone
+(a plain shell, an Amp thread in a terminal) may have passed the name on since, so there the
+answer is refused as before. If the caller had added a note that bob was not shown before the answer, the hub says so
 to both. The result of a tool that sends something ends with one line on what has waited for
 you for more than 10 seconds, if anything has.
 
@@ -1581,7 +1583,9 @@ way, and its tool call gets the answer.
 
 An MCP `answer` given while the hub is away is kept by the session's MCP server and sent when
 the hub is back, as long as that session runs. The tool call says so at once, and a later
-tool result says that it was sent, or why the hub did not take it. A `hub answer` in a shell is
+tool result says that it was sent, or why the hub did not take it. If the hub refuses the
+session when it is back (its name was taken over), every tool result names the answers that
+have not gone. A `hub answer` in a shell is
 not kept: it ends with exit status 1.
 
 A command that finds the hub going away as it connects tries to connect again for about 2
@@ -2238,7 +2242,7 @@ names     187 known: 35 connected now, 152 not connected (87 not seen for 7 days
   5 MB at most; a hub that writes none says "none to read".
   `--by problem` lists the silent requests nobody has reacted to, the reasons, the refusals by
   limit, the log's starts without an upgrade, and its errors and warnings with their numbers
-  replaced by N.
+  replaced by N and their paths by PATH.
 - An older hub sends none of these three; the lines are left out, and `--by` says so.
 - `names`: every name the hub has a record of, connected now, not connected, and those not
   seen for 7 days. "Connected" is a live connection: `agents` also lists Amp and Codex

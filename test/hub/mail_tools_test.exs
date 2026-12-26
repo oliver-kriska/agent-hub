@@ -195,8 +195,23 @@ defmodule Hub.MailToolsTest do
       end
     end
 
-    test "to a call that expired while its callee worked on it is handed back late" do
+    test "with also, at the size limit: the callee's text is cut, never the hub's line" do
       a = attach("alice")
+      b = attach("bob")
+      [one, two] = for t <- ~w(1 2), do: ask!(a, "bob", t)
+      long = String.duplicate("ž", 100_000)
+      args = %{"call_id" => one, "text" => long, "also" => [two]}
+      assert {_, false} = call_tool(b, "answer", args)
+
+      kept = call(one).answer
+      assert byte_size(kept) in 199_990..200_000
+      assert String.valid?(kept)
+      assert kept =~ "[truncated by the hub: the answer was 200000 bytes]"
+      assert String.ends_with?(kept, "[hub: this also answers your calls #{two}]")
+    end
+
+    test "to a call that expired while its callee worked on it is handed back late" do
+      a = attach("alice", seen("claude:late-1"))
       b = attach("bob")
       id = ask!(a, "bob")
       inbox(b)
@@ -214,8 +229,26 @@ defmodule Hub.MailToolsTest do
       assert text =~ "`hub say --re #{id} TEXT`"
     end
 
-    test "to a call that expired long ago is refused" do
+    # the name is all that is known of such an asker, and another session may have it by now
+    test "to an expired call of a session with no number is refused" do
       a = attach("alice")
+      b = attach("bob")
+      id = ask!(a, "bob")
+      inbox(b)
+      set(id, deadline_at: ago(60))
+      Hub.sweep()
+      inbox(a)
+      handed = call(id).answer_delivered_at
+      assert handed
+
+      assert {text, true} = call_tool(b, "answer", %{"call_id" => id, "text" => "the work"})
+      assert text =~ "call #{id} is already expired"
+      assert %{status: "expired", answer_delivered_at: ^handed} = call(id)
+      assert inbox(a)["answers"] == []
+    end
+
+    test "to a call that expired long ago is refused" do
+      a = attach("alice", seen("claude:late-2"))
       b = attach("bob")
       id = ask!(a, "bob")
       set(id, deadline_at: ago(8 * 86_400))
@@ -236,6 +269,29 @@ defmodule Hub.MailToolsTest do
       assert [%{"answer" => text}] = inbox(a)["answers"]
       assert text =~ "1 of your notes on this call had not been shown"
       assert Enum.all?(Hub.notes([id]), & &1.shown)
+    end
+
+    test "says nothing of a note its session read with status; another session's look counts not" do
+      a = attach("alice")
+      b = attach("bob", seen("claude:notes-1"))
+      other = attach("bob", seen("claude:notes-2"))
+      id = ask!(a, "bob")
+      inbox(b)
+      assert call(id).to_session == "claude:notes-1"
+      {_, false} = call_tool(a, "note", %{"call_id" => id, "text" => "use main, not dev"})
+
+      for reader <- [a, other] do
+        assert {text, false} = call_tool(reader, "status", %{"call_id" => id})
+        assert text =~ "use main, not dev"
+        assert [%{shown: false}] = Hub.notes([id])
+      end
+
+      assert {text, false} = call_tool(b, "status", %{"call_id" => id})
+      assert [%{"text" => "use main, not dev", "shown" => false}] = JSON.decode!(text)["notes"]
+      assert [%{shown: true}] = Hub.notes([id])
+
+      assert {_, false} = call_tool(b, "answer", %{"call_id" => id, "text" => "on main"})
+      assert [%{"answer" => "on main"}] = inbox(a)["answers"]
     end
   end
 

@@ -20,8 +20,8 @@
 # meet; and which names do not fit the session behind them. `hub stats` has the counts that need
 # the ledger alone.
 #
-# The output holds counts, ids, names, times and the hub's own error texts, never a message's
-# text. What it reads in a transcript is Claude Code's own format, which changes between
+# The output holds counts, ids, names, times and the words the hub refuses with, never a
+# message's text. What it reads in a transcript is Claude Code's own format, which changes between
 # versions: a count of 0 where the ledger has deliveries (`no wake`) may mean that it changed.
 #
 # The last line runs it; test/script/hub_analysis_test.exs compiles the file without it.
@@ -619,44 +619,36 @@ defmodule HubAnalysis.Transcript do
 
   # -- errors ------------------------------------------------------------------------------------------
 
-  # The hub's and its client's own words. A shell command's output holds other programs' too, so
-  # only a line with one of these is kept, and none of the rest; a failed shell command without
-  # one is not counted, as the failure was most likely another program's in the same line.
+  # The hub's and its client's own words, and all that is kept of a text: the rest of the line
+  # can be a message (the answer of a failed call, the JSON of `hub status N`) or another
+  # program's output. A failed shell command without one of them is not counted, as the failure
+  # was most likely another program's in the same line.
   @own [
-    "too many open calls",
-    "request chain limit reached",
-    "rate limit: ",
-    "the hub is not reachable",
-    "no call ",
-    "is already ",
-    "is not yours",
-    "hub refused: ",
-    "connection lost",
-    "lists the commands",
-    "does not declare",
-    "no endpoint",
-    "is not registered"
+    ~r/too many open calls from [\w.@-]{1,80} \(\d+\)/,
+    ~r/request chain limit reached \(\d+ hops\)/,
+    ~r/rate limit: /,
+    ~r/the hub is not reachable/,
+    ~r/no call \d+(?: of yours)?/,
+    ~r/call \d+ (?:in `also` )?is already [a-z]{1,12}/,
+    ~r/call \d+ is not (?:yours|addressed to you)/,
+    ~r/hub refused: /,
+    ~r/connection lost/,
+    ~r/lists the commands/,
+    ~r/does not declare `\w{1,40}`/,
+    ~r/no endpoint named/,
+    ~r/is not registered/
   ]
 
   defp error(st, tool, by, text, at) do
-    line = text |> String.split("\n", trim: true) |> Enum.find(&String.contains?(&1, @own))
+    words = Enum.find_value(@own, &Regex.run(&1, text))
     add = &%{st | errors: [%{tool: tool, text: &1, at: iso(at)} | st.errors]}
 
     cond do
-      line != nil -> add.(plain(line))
+      # numbers as N, so that equal errors are one line
+      words != nil -> add.(words |> hd() |> String.replace(~r/\d+/, "N"))
       by == :mcp -> add.("(not one of the hub's known texts)")
       true -> st
     end
-  end
-
-  # ids and numbers as N, and what a text quotes or a path left out, so that equal errors are
-  # one line and nothing of a message goes along
-  defp plain(line) do
-    line
-    |> String.replace(~r/"[^"]*"/, ~s("…"))
-    |> String.replace(~r/(?<![\w.])~?\/[^\s:;,]+(?: Support\/[^\s:;,]+)?/, "PATH")
-    |> String.replace(~r/\d+/, "N")
-    |> String.slice(0, 160)
   end
 
   defp iso(ms), do: ms |> DateTime.from_unix!(:millisecond) |> DateTime.to_iso8601()
