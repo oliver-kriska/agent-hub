@@ -48,8 +48,10 @@
 #                         in the last day; read-only, takes no name)
 #   hub.exs [--as NAME] cancel CALL_ID | status CALL_ID [--wait SECONDS | --timeline [--json]]
 #                         (--wait: 1 to 600 seconds for an outcome, a hold starting or ending,
-#                         or other mail; 0 is plain status. A hold status hasn't shown you
-#                         yet returns immediately, once. Takes nothing. On other_mail: true,
+#                         a delivery notice or other mail; 0 is plain status. For this call,
+#                         notice is "undelivered" if it hasn't arrived or "not_running" if
+#                         the callee's session ended. A hold status hasn't shown you yet
+#                         returns immediately, once. Takes nothing. On other_mail: true,
 #                         read inbox before waiting again: the same mail won't wake this
 #                         session twice for this call. Time up: timed_out: true.)
 #   hub.exs [--as NAME] status [--overdue MIN]   (your open calls, newest first: the one a

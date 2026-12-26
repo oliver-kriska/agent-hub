@@ -182,14 +182,16 @@ defmodule Hub.StatusWaitTest do
   test "a full cap lets the watched hold start and end, but keeps other mail waiting", ctx do
     one_wake()
     assert {:ok, _, _} = Hub.WakeCap.take({:name, "status-watcher"}, "status-watcher")
-    ref = start_wait(ctx.alice, ctx.args)
+    # The test must give up before the wait can return a hold at its deadline.
+    args = %{ctx.args | "wait_seconds" => 600}
+    ref = start_wait(ctx.alice, args)
     {_, false} = call_tool(ctx.bob, "say", %{"to" => "status-watcher", "text" => "capped"})
     {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => ctx.id, "text" => "Hold?"})
     reply = finish_wait(ctx.alice, ref)
     assert %{"timed_out" => false, "held" => %{"question" => "Hold?"}} = reply
     refute reply["other_mail"]
 
-    ref = start_wait(ctx.alice, ctx.args)
+    ref = start_wait(ctx.alice, args)
     {_, false} = call_tool(ctx.bob, "progress", %{"call_id" => ctx.id, "text" => "resumed"})
     reply = finish_wait(ctx.alice, ref)
     assert %{"timed_out" => false, "progress" => %{"text" => "resumed"}} = reply
@@ -199,7 +201,7 @@ defmodule Hub.StatusWaitTest do
     {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => ctx.id, "text" => "Again?"})
 
     assert %{"timed_out" => false, "held" => %{"question" => "Again?"}} =
-             status(ctx.alice, ctx.args)
+             status(ctx.alice, args)
   end
 
   test "a read-only wait and its listener share one wake for the same request", ctx do
@@ -598,6 +600,22 @@ defmodule Hub.StatusWaitTest do
     assert %{"notice" => "not_running", "timed_out" => false, "status" => "pending"} = reply
     refute reply["other_mail"]
     assert [%{id: ^id}] = Hub.inbox("status-watcher").not_running
+  end
+
+  test "a folder session ending takes precedence over an unread undelivered notice", ctx do
+    {folder, %{"name" => name}} = folder_session("claude:status-ended-5")
+    {_, false} = call_tool(ctx.alice, "ask", %{"to" => name, "request" => "ping"})
+    id = Hub.repo().get_by!(Hub.Call, to_name: name).id
+    await_dispatches()
+    Hub.sweep(DateTime.add(DateTime.utc_now(), Hub.undelivered_after_s() + 1))
+    :gen_tcp.close(folder)
+    eventually(fn -> not Hub.Presence.online?(name) end)
+    Hub.tell_unheld()
+
+    assert %{undelivered: [%{id: ^id}], not_running: [%{id: ^id}]} = Hub.inbox("status-watcher")
+    reply = status(ctx.alice, %{ctx.args | "call_id" => id})
+    assert %{"notice" => "not_running", "undelivered_at" => _, "timed_out" => false} = reply
+    refute reply["other_mail"]
   end
 
   test "an unnumbered folder wait hears an answer bound to the present session", ctx do
