@@ -2413,11 +2413,10 @@ Upgrades and uninstalls leave the folder in place.
 | `logs/` | the hub's log file |
 | `hub.db.<build>.bak` | a copy of the ledger, made before an upgrade migrates it |
 
-A hub started with `brew services` also writes its output to
+The hub prints its output to the terminal or service log. With `brew services` this is
 `$(brew --prefix)/var/log/agent-hub/hub.log`. Nothing rotates that file.
 
-The hub prints its log to the terminal it was started in, and also writes it to a file in its
-data directory:
+The hub also writes a filtered log to a file in its data directory:
 - a Mac release: `~/Library/Application Support/agent-hub/logs/hub.log`;
 - a Linux release: `logs/hub.log` under `~/.local/share/agent-hub` or the absolute `$XDG_DATA_HOME/agent-hub`;
 - with `HUB_HOME`: `$HUB_HOME/logs/hub.log`;
@@ -2432,15 +2431,15 @@ grep "the last day" "$HOME/Library/Application Support/agent-hub/logs/hub.log"
 
 - **The lines.** Each line starts with its date and time. No line in the file holds a
   request's, answer's or note's text or a name's secret. Paths (the data directory's, from
-  `HUB_HOME` too) and process names do appear. Info lines are the same as in the terminal,
+  `HUB_HOME` too) and process names do appear. Info lines are the same as in the terminal or service log,
   except those that may quote another side's text (a peer machine, the database
   connection). Those, a crash, and a notice, warning or error from a place that may quote a
   message (an error's text, a value, a child's output) are written as where they happened:
   the module, function and line (for a crash, the kind of error and the process), then
-  `; the text is on the hub's pane`. The full line is only in the terminal. A notice,
+  `; see the hub's terminal or service log` for the full text. A notice,
   warning or error in the hub's own words, with names, ids, counts and paths only (a welcome
   that did not reach its client, a slow sweep), is written whole wherever it comes from. Debug lines, if you
-  turn them on, stay in the terminal too.
+  turn them on, stay in the terminal or service log too.
 - **Its size.** When `hub.log` reaches 1,000,000 bytes it becomes `hub.log.0`, and the older
   files move up to `hub.log.3`. Four older files are kept, so the log takes at most about
   5 MB.
@@ -2684,8 +2683,8 @@ one it finds), and only where:
   `~/.claude/local` or `/opt/homebrew/bin`, else the version setup last read (it may be
   stale; the line says so). No version at all: nothing.
 
-It says so in one line on the hub's pane and in its log file: "added the hub's re-arm hook
-entries to …". It adds nothing else and never the first two. It records the add and never
+The hub reports the change in its terminal or service log and in its own log file:
+"added the hub's re-arm hook entries to …". It adds nothing else and never the first two. It records the add and never
 adds them again: entries you take out by hand stay out, and `hub setup --hooks`
 puts them back. To say no beforehand, `hub setup --no-rearm`.
 

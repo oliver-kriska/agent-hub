@@ -37,7 +37,7 @@ defmodule Hub.LogFileTest do
       Logger.info("hubd: the hub is up on /x/hub.sock")
     end)
 
-    # debug lines stay on the pane (a checkout's SQL with its parameters)
+    # debug lines stay out of the file (a checkout's SQL with its parameters)
     refute read(dir) =~ "SECRET-BODY"
 
     assert read(dir) =~
@@ -57,7 +57,7 @@ defmodule Hub.LogFileTest do
     refute text =~ "SECRET-TEXT"
 
     assert text =~
-             ~r/\[warning\] in Hub\.LogFileTest\..+ line \d+; the text is on the hub's pane$/m
+             ~r/\[warning\] in Hub\.LogFileTest\..+ line \d+; see the hub's terminal or service log$/m
   end
 
   test "a line marked plain where it is written goes in whole, whatever its module",
@@ -74,7 +74,9 @@ defmodule Hub.LogFileTest do
     assert text =~ ~r/\[warning\] hub: the welcome for some-name did not reach the client$/m
     # the same line unmarked, from the same module: its place only
     refute text =~ "SECRET-TEXT"
-    assert text =~ ~r/\[warning\] in Hub\.LogFileTest\..+; the text is on the hub's pane$/m
+
+    assert text =~
+             ~r/\[warning\] in Hub\.LogFileTest\..+; see the hub's terminal or service log$/m
   end
 
   # The words of a marked line are the hub's own. Every Logger call in lib/ whose options hold
@@ -163,7 +165,7 @@ defmodule Hub.LogFileTest do
 
     # an info line that may quote a peer's text: where only
     assert line.(:info, %{mfa: {Hub.Rex.Client, :closed, 2}, line: 3}, "SECRET") ==
-             {:string, "in Hub.Rex.Client.closed/2 line 3; the text is on the hub's pane"}
+             {:string, "in Hub.Rex.Client.closed/2 line 3; see the hub's terminal or service log"}
 
     assert line.(:warning, %{mfa: {Hub.Release, :f, 1}}, "b") == {:string, "b"}
 
@@ -171,41 +173,42 @@ defmodule Hub.LogFileTest do
     assert line.(:warning, %{mfa: {Hub.Socket, :f, 1}, plain: true}, "c") == {:string, "c"}
 
     assert line.(:error, %{mfa: {Hub.Socket, :f, 1}, line: 4, plain: "true"}, "SECRET") ==
-             {:string, "in Hub.Socket.f/1 line 4; the text is on the hub's pane"}
+             {:string, "in Hub.Socket.f/1 line 4; see the hub's terminal or service log"}
 
     # any other warning or error: where, never its text
     assert line.(:error, %{mfa: {Hub, :show, 2}, line: 9}, "SECRET") ==
-             {:string, "in Hub.show/2 line 9; the text is on the hub's pane"}
+             {:string, "in Hub.show/2 line 9; see the hub's terminal or service log"}
 
     # a crash report: which process and the kind of its error, not its message or state
     crash = %{crash_reason: {%RuntimeError{message: "SECRET"}, []}, registered_name: Hub.Presence}
 
     assert line.(:error, crash, "SECRET state") ==
              {:string,
-              "a process crashed (RuntimeError) in Hub.Presence; the text is on the hub's pane"}
+              "a process crashed (RuntimeError) in Hub.Presence; see the hub's terminal or service log"}
 
     # OTP's crash report: its mfa is OTP's reporting code, the process is named
     crash = Map.put(crash, :mfa, {:gen_server, :error_info, 8})
 
     assert line.(:error, crash, "SECRET") ==
              {:string,
-              "a process crashed (RuntimeError) in Hub.Presence; the text is on the hub's pane"}
+              "a process crashed (RuntimeError) in Hub.Presence; see the hub's terminal or service log"}
 
     # a crash is never whole, whichever module or mark; a notice (why an application exited)
     # as a warning
     assert line.(:error, %{crash_reason: {:boom, []}, mfa: {Hub.Socket, :f, 1}, plain: true}, "X") ==
              {:string,
-              "a process crashed (:boom) in Hub.Socket.f/1; the text is on the hub's pane"}
+              "a process crashed (:boom) in Hub.Socket.f/1; see the hub's terminal or service log"}
 
     assert line.(:error, %{crash_reason: {:boom, []}, mfa: {Hub.Release, :f, 1}}, "SECRET") ==
              {:string,
-              "a process crashed (:boom) in Hub.Release.f/1; the text is on the hub's pane"}
+              "a process crashed (:boom) in Hub.Release.f/1; see the hub's terminal or service log"}
 
     assert line.(:notice, %{mfa: {:application_controller, :info_exited, 3}}, "SECRET") ==
-             {:string, "in :application_controller.info_exited/3; the text is on the hub's pane"}
+             {:string,
+              "in :application_controller.info_exited/3; see the hub's terminal or service log"}
 
     assert line.(:error, %{domain: [:otp, :sasl]}, "SECRET") ==
-             {:string, "in a report of otp.sasl; the text is on the hub's pane"}
+             {:string, "in a report of otp.sasl; see the hub's terminal or service log"}
   end
 
   test "bounded: at #{Hub.LogFile.max_bytes()} bytes the file moves aside, #{Hub.LogFile.archives()} such kept",
@@ -292,9 +295,11 @@ defmodule Hub.LogFileTest do
 
     text = read(dir)
     refute text =~ "SECRET"
-    assert text =~ ~r/\[warning\] a line of the hub; the text is on the hub's pane$/m
+    assert text =~ ~r/\[warning\] a line of the hub; see the hub's terminal or service log$/m
     # the filter is still there: the next line was read
-    assert text =~ ~r/\[warning\] in Hub\.LogFileTest\..+; the text is on the hub's pane$/m
+    assert text =~
+             ~r/\[warning\] in Hub\.LogFileTest\..+; see the hub's terminal or service log$/m
+
     assert {:ok, %{filters: filters}} = :logger.get_handler_config(:agent_hub_log)
     assert Keyword.has_key?(filters, :text)
   end
@@ -330,7 +335,7 @@ defmodule Hub.LogFileTest do
     refute text =~ "SECRET"
 
     assert text =~
-             "a process crashed (RuntimeError) in :hub_log_test_crasher; the text is on the hub's pane"
+             "a process crashed (RuntimeError) in :hub_log_test_crasher; see the hub's terminal or service log"
   end
 
   test "a whole line stays one line: control characters become spaces", %{tmp_dir: tmp} do
@@ -358,7 +363,8 @@ defmodule Hub.LogFileTest do
       msg: {:string, "missed message: SECRET"}
     }
 
-    assert {:string, "in DBConnection.Connection.handle_info/2; the text is on the hub's pane"} =
+    assert {:string,
+            "in DBConnection.Connection.handle_info/2; see the hub's terminal or service log"} =
              Hub.LogFile.text_filter(event, nil).msg
 
     assert Hub.LogFile.private_files(nil) == :ok

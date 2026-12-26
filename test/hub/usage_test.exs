@@ -308,7 +308,7 @@ defmodule Hub.UsageTest do
       ])
 
       write.("hub.log.0", [
-        line.(150, "error", "in Hub.Socket.x/1 line 7; the text is on the hub's pane"),
+        line.(150, "error", "in Hub.Socket.x/1 line 7; see the hub's terminal or service log"),
         line.(
           145,
           "error",

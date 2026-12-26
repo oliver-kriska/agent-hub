@@ -97,7 +97,8 @@ defmodule Mix.Tasks.Hub.Setup do
   after each tool call to the settings file `--hooks` recorded, and only when that file holds
   both of the first two, running this install's client, and not the two; when Claude Code
   reads 2.1.139 or newer (`claude --version`, else the version `--hooks` recorded); and
-  never after `--no-rearm`. It says so in one line on the hub's pane and in its log file.
+  never after `--no-rearm`. The hub reports the change in its terminal or service log
+  and in its own log file.
   Once they were added (by it or by `--hooks`), it does not add them again: entries taken
   out by hand stay out until `--hooks` puts them back.
 

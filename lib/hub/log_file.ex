@@ -1,7 +1,7 @@
 defmodule Hub.LogFile do
   @moduledoc """
   The hub's log, also in a file: `logs/hub.log` in the data folder (`var/logs/` in a
-  checkout), the same lines as the pane the hub was started in, each with its date and time.
+  checkout), a filtered copy of the terminal or service log, each line with its date and time.
 
   - Kept to a bounded size: at 1,000,000 bytes the file is moved to `hub.log.0` (the older
     ones to `.1` and on) and a new one is started; 4 such older files are kept, so the
@@ -16,7 +16,7 @@ defmodule Hub.LogFile do
     whole only from a module whose lines carry paths, names, ids, counts and statuses only
     (`full_text/0`), or when the line itself is marked `plain: true` where it is written (its
     text the hub's own words with such values only); any other line, a crash report included, goes in as where and when (the
-    module, function and line), its text left to the pane: an error's message, `inspect` of a
+    module, function and line), its text left out: an error's message, `inspect` of a
     reason or a child's output may hold a request's or an answer's text. Paths (the data
     folder's, from `HUB_HOME` too) and process names do appear.
   - The filter fails closed: a line it cannot read goes in as "a line of the hub", and if
@@ -52,7 +52,7 @@ defmodule Hub.LogFile do
 
   @doc """
   Adds the file handler (see the moduledoc). `:ok`, also when it is off or the folder
-  cannot be made (then one warning on the pane, and the hub starts without the file).
+  cannot be made (then one warning in the terminal or service log, and the hub starts without the file).
   Options: `:dir` (tests).
   """
   def attach(opts \\ []) do
@@ -101,7 +101,7 @@ defmodule Hub.LogFile do
   def detach, do: :logger.remove_handler(@handler)
 
   defp handler_config(dir) do
-    # the pane's own filters (no reports from other nodes, OTP's progress reports as there),
+    # the default handler's filters (no reports from other nodes, OTP's progress reports as there),
     # then this file's own (`text_filter/2`)
     filters =
       case :logger.get_handler_config(:default) do
@@ -157,7 +157,7 @@ defmodule Hub.LogFile do
   # except from a module in `@info_where_only`; a notice or worse (OTP says why an
   # application exited at notice) whole only from a module in `@full_text`, or when the line
   # itself is marked `plain: true` where it is written; a crash report never. Any other line
-  # goes in as where and when, its text left to the pane.
+  # goes in as where and when, its text left out.
   #
   # `plain: true` (a Logger option) is for a line of any module whose text
   # is the hub's own words with names, ids, counts and paths only: no error's message, no
@@ -179,7 +179,7 @@ defmodule Hub.LogFile do
   end
 
   defp masked(event, where),
-    do: %{event | msg: {:string, where <> "; the text is on the hub's pane"}}
+    do: %{event | msg: {:string, where <> "; see the hub's terminal or service log"}}
 
   # a line in the file is one line: a newline or an escape sequence in a whole line's text
   # (a path, a process name) becomes a space. A format and its arguments (an Erlang call) is
