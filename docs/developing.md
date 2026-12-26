@@ -97,7 +97,7 @@ Stop opens a process descriptor (pidfd), checks the peer and socket again, then 
 waits on that descriptor. If the kernel reuses the PID, the new process won't get the signal.
 This needs Linux 5.3 or newer, permission to use `pidfd_open` and `pidfd_send_signal`, and
 system Perl with `Socket` and `syscall.ph`. If unavailable, stop fails rather than signalling
-by PID. On macOS, stop uses `/usr/sbin/lsof` and `hubd pid` prints the lookup command.
+by PID. On macOS, stop and `hubd pid` use `/usr/sbin/lsof` to find the listener.
 
 For a small Linux image, install `procps` and `perl` (Debian package names). The clients read
 arguments and working folders from `/proc` where possible. Without `lsof` there is no fallback

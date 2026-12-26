@@ -149,7 +149,7 @@ defmodule Hub.Release do
     )
   end
 
-  @doc "`hubd pid` on Linux: ask the kernel which process listens on the configured socket."
+  @doc "`hubd pid`: print the PID listening on the configured socket."
   def hub_pid(socket \\ Hub.Socket.socket_path()) do
     case Hub.Stop.hub_pid(socket) do
       {:ok, pid} ->

@@ -69,9 +69,9 @@ To stop it, press Ctrl-C in its terminal (a `mix run` then asks: press `a`), or 
 terminal: `hubd stop` for a release, `mix hub.stop` from source.
 
 Both find the hub by its socket and send it SIGTERM, a clean shutdown. The release runs
-without Erlang distribution, so `rpc` and `remote` do not work. On Linux, `hubd pid`
-prints the hub's PID. On macOS, use `lsof -t "$HOME/Library/Application Support/agent-hub/hub.sock"`
-(from source: `lsof -t var/hub.sock`).
+without Erlang distribution, so `rpc` and `remote` do not work. On Linux and macOS,
+`hubd pid` prints the socket listener's PID or exits 1 if it can't identify one. Use
+`hubd status` to check that the hub is ready and can read its ledger.
 
 A hub that only connects sessions needs nothing more. One that runs Amp or Codex thread
 endpoints itself must find `amp` or `codex`, and the user manager's PATH is often shorter
