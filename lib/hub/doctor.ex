@@ -13,14 +13,14 @@ defmodule Hub.Doctor do
   environment value and no secret is printed.
 
   Each group of checks has #{1_500} ms; the hub's answer #{1_000} ms. A group that runs over is
-  one `fail` line, not a hang.
+  one `fail` line, not a hang (`hub.leftovers` a `skipped` one: a slow `ps` is no fault).
 
   The checks, first cut:
   - the hub: the socket (there, a socket, this user's, mode 600), its folders private, an
     answer, a hub running inside an agent session, the hub's build against this install's,
     sessions at their wake cap, and whether the hub itself finds the programs its thread
     endpoints need (`Hub.Programs`; its PATH is not this process's);
-  - client processes of a release whose agent is gone (`Hub.Leftovers`): named, never ended;
+  - hook runs of a release that should have ended long ago (`Hub.Leftovers`): only named;
   - the data folder, a line only when there is something in it to clear away: a crash dump an
     earlier hub left (it may hold calls' text), and database copies made by hand
     (`hub.db.before-…`, the reference's manual upgrade steps; the hub never removes them);
@@ -147,6 +147,9 @@ defmodule Hub.Doctor do
       {{:ok, checks}, _} ->
         checks
 
+      {{:exit, _}, {"hub.leftovers", _}} ->
+        [no_list()]
+
       {{:exit, _}, {name, _}} ->
         [check(name, :fail, "its checks did not finish within #{@group_ms} ms", nil)]
     end)
@@ -226,30 +229,36 @@ defmodule Hub.Doctor do
   @pids_named 5
   @pids_ended 20
 
-  # Client processes whose agent is gone (`Hub.Leftovers`), from one `ps`. They cost memory and
-  # nothing else, so a warning; the person ends them, as the check cannot know more than `ps`.
+  # Hook runs that never ended (`Hub.Leftovers`), from one `ps`. They cost memory and nothing
+  # else, so a warning; the person ends them, as the check cannot know more than `ps`.
   defp leftovers(opts) do
-    with uid when is_integer(uid) <- opts[:uid],
+    with {:uid, uid} when is_integer(uid) <- {:uid, opts[:uid]},
          list when is_function(list, 0) <- opts[:processes],
          {:ok, text} <- list.() do
       [leftovers_check(Hub.Leftovers.find(text, uid))]
     else
-      _ ->
-        [
-          check(
-            "hub.leftovers",
-            :skipped,
-            "not known: `ps` did not list the processes in time",
-            nil
-          )
-        ]
+      {:uid, _} -> [check("hub.leftovers", :skipped, "not known: `id -u` gave no user id", nil)]
+      _ -> [no_list()]
     end
   end
 
-  defp leftovers_check([]),
-    do: check("hub.leftovers", :ok, "no hub client process whose agent is gone", nil)
+  defp no_list,
+    do: check("hub.leftovers", :skipped, "not known: `ps` gave no list of the processes", nil)
 
-  defp leftovers_check(found) do
+  defp leftovers_check({[], []}),
+    do: check("hub.leftovers", :ok, "no hub hook run was left behind", nil)
+
+  defp leftovers_check({[], unsure}) do
+    check(
+      "hub.leftovers",
+      :skipped,
+      "not known: `ps` does not show the parent process of #{length(unsure)} hub hook run(s) " <>
+        "older than a minute",
+      nil
+    )
+  end
+
+  defp leftovers_check({found, _unsure}) do
     pids = Enum.map(found, & &1.pid)
     commands = found |> Enum.map(& &1.command) |> Enum.uniq() |> Enum.sort()
 
@@ -262,8 +271,8 @@ defmodule Hub.Doctor do
     check(
       "hub.leftovers",
       :warn,
-      "#{length(pids)} hub client process(es) whose agent is gone, still running " <>
-        "(#{Enum.join(commands, ", ")}; version #{Enum.join(versions, ", ")}): " <>
+      "#{length(pids)} hub hook run(s) that should have ended within seconds still run, their " <>
+        "parent process gone (#{Enum.join(commands, ", ")}; version #{Enum.join(versions, ", ")}): " <>
         "PID #{Enum.join(named, ", ")}" <> if(more > 0, do: " and #{more} more", else: ""),
       "they do nothing but hold memory, and do not end by themselves: " <>
         "`kill #{pids |> Enum.take(@pids_ended) |> Enum.join(" ")}`" <>

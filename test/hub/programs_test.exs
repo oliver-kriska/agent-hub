@@ -92,10 +92,59 @@ defmodule Hub.ProgramsTest do
                )
     end
 
+    # nor by an empty or `.` entry of PATH, which gives a path from the hub's own folder
+    path = System.get_env("PATH")
+    on_exit(fn -> System.put_env("PATH", path) end)
+
+    for entry <- ["", "."] do
+      System.put_env("PATH", entry <> ":" <> path)
+      assert {:error, _} = Hub.Proc.find(from_here)
+      assert {:ok, "/" <> _} = Hub.Proc.find("sh")
+    end
+
     # a link to a program is one
     link = Path.join(ctx.tmp_dir, "link")
     File.ln_s!(ctx.there, link)
     assert Hub.Proc.find(link) == {:ok, link}
+  end
+
+  test "a turn whose program is named by a path says that path, and the thread is not runnable",
+       ctx do
+    File.chmod!(ctx.there, 0o644)
+    {:error, why} = Hub.Proc.find(ctx.there)
+    assert {:error, text} = Hub.ThreadTurn.missing_cli({:error, why}, ctx.there, "HUB_AMP_BIN")
+
+    assert text ==
+             "#{ctx.there} (HUB_AMP_BIN) is not a program the hub can run; set HUB_AMP_BIN to " <>
+               "the full path of one, or take it out, and restart the hub"
+
+    refute text =~ "PATH"
+
+    {:ok, endpoint} = thread!("p-amp", "amp_thread", @amp, ctx.tmp_dir)
+    assert Hub.ThreadTurn.unrunnable(endpoint) == nil
+
+    {:ok, call} =
+      Hub.call(
+        %{
+          from: %{name: "p-me", kind: "session", via: "session", session: nil},
+          to: "p-amp",
+          body: "x",
+          deadline_s: 600
+        },
+        dispatch: :none
+      )
+
+    call
+    |> Ecto.Changeset.change(
+      status: "failed",
+      answer: "the Amp turn failed: " <> text,
+      answer_via: "amp",
+      answered_at: DateTime.utc_now()
+    )
+    |> Hub.repo().update!()
+
+    assert Hub.ThreadTurn.unrunnable(endpoint) ==
+             "Amp's CLI was not a program the hub could run at the last turn (call #{call.id})"
   end
 
   test "a script whose own program the hub does not find cannot run a turn", ctx do

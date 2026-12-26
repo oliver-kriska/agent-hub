@@ -1,6 +1,6 @@
 defmodule Hub.LeftoversTest do
-  # Hub client processes whose agent is gone. The process lists are written here, and the one
-  # case with a real `ps` asks it about its own stand-in and that one's parent only.
+  # Hub hook runs that never ended. The process lists are written here, and the one case with a
+  # real `ps` asks it about its own stand-in only.
   use ExUnit.Case, async: true
   alias Hub.Leftovers
 
@@ -22,54 +22,86 @@ defmodule Hub.LeftoversTest do
   end
 
   # with process 1 as on macOS, unless `one` says another
-  defp pids(text, one \\ "/sbin/launchd"),
-    do: (ps(1, one, uid: 0, ppid: 0) <> text) |> Leftovers.find(@uid) |> Enum.map(& &1.pid)
+  defp pids(text, one \\ "/sbin/launchd") do
+    {found, unsure} = Leftovers.find(ps(1, one, uid: 0, ppid: 0) <> text, @uid)
+    assert unsure == []
+    Enum.map(found, & &1.pid)
+  end
 
-  test "hooks and servers with no parent, oldest first, and only what may be shown of them" do
+  test "hooks with no parent, oldest first, and only what may be shown of them" do
     text =
       ps(1, "/sbin/launchd", uid: 0, ppid: 0) <>
         ps(10, client("antigravity-hook --listen"), age: "04-07:39:05") <>
-        ps(11, client("mcp --harness amp", "/h/me/.local/agent-hub/agent-hub-0.1.6-x"),
+        ps(11, client("antigravity-hook", "/h/me/.local/agent-hub/agent-hub-0.1.6-x"),
           age: "10-12:46:24"
         ) <>
         ps(12, client("codex-hook"), age: "06:07:23") <>
         ps(13, client("opencode-hook ses_1", @root, "?"), age: "01:01") <>
-        ps(14, client("opencode-listen", @root, " "), age: "01:01") <>
-        ps(15, client("mcp", "/h/a folder/agent-hub"), age: "01:01")
+        ps(14, client("opencode-hook", @root, " "), age: "01:01") <>
+        ps(15, client("codex-hook", "/h/a folder/agent-hub"), age: "01:01")
 
-    assert [
-             %{pid: 11, command: "mcp", version: "9.9.9", age: 909_984},
-             %{pid: 10, command: "antigravity-hook", version: "0.1.4"} = hook,
-             %{pid: 12, command: "codex-hook", age: 22_043},
-             %{pid: 13, command: "opencode-hook"},
-             %{pid: 14, command: "opencode-listen"},
-             %{pid: 15, command: "mcp"}
-           ] = Leftovers.find(text, @uid)
+    assert {[
+              %{pid: 11, command: "antigravity-hook", version: "9.9.9", age: 909_984},
+              %{pid: 10, command: "antigravity-hook", version: "0.1.4"} = hook,
+              %{pid: 12, command: "codex-hook", age: 22_043},
+              %{pid: 13, command: "opencode-hook"},
+              %{pid: 14, command: "opencode-hook"},
+              %{pid: 15, command: "codex-hook"}
+            ], []} = Leftovers.find(text, @uid)
 
     assert Map.keys(hook) |> Enum.sort() == [:age, :command, :pid, :version]
   end
 
   test "one with its parent, another user's, or a minute old at most is none" do
     hook = client("antigravity-hook --listen")
-    assert pids(ps(10, hook, ppid: 77)) == []
+    assert pids(ps(77, "agy") <> ps(10, hook, ppid: 77)) == []
     assert pids(ps(10, hook, uid: 502)) == []
     assert pids(ps(10, hook, age: "01:00")) == []
     assert pids(ps(10, hook, age: "01:01")) == [10]
   end
 
-  test "in a container process 1 can be the agent, and the server its own; or an init" do
-    server = ps(10, client("mcp --harness opencode"))
+  test "in a container process 1 can be the agent, and the hook its own; or an init" do
+    hook = ps(10, client("opencode-hook"))
 
     for agent <- ["opencode", "node /usr/bin/claude", "sh -c init"],
-        do: assert(pids(server, agent) == [])
+        do: assert(pids(hook, agent) == [])
 
     for init <- ["/sbin/init splash", "/sbin/docker-init -- opencode", "tini -- claude"],
-        do: assert(pids(server, init) == [10], init)
+        do: assert(pids(hook, init) == [10], init)
+  end
+
+  test "an init that is not process 1 is another program's: a relay, or a container's shim" do
+    hook = ps(10, client("antigravity-hook"), ppid: 77)
+
+    for other <- ["/init", "/sbin/launchd", "tini -- agy", "dumb-init agy"],
+        do: assert(pids(ps(77, other) <> hook) == [], other)
+  end
+
+  test "a server under an init is in use: it ends when its input closes" do
+    for words <- ["mcp", "mcp --harness amp", "opencode-listen"],
+        init <- ["/sbin/launchd", "/sbin/docker-init -- hub mcp", "/usr/lib/systemd/systemd"],
+        do: assert(pids(ps(10, client(words)), init) == [], words)
+  end
+
+  test "one whose parent the list does not show is not known, not none" do
+    hook = client("antigravity-hook")
+    text = ps(10, hook, ppid: 77, age: "02:00") <> ps(11, hook, age: "03:00", ppid: 78)
+
+    assert {[], [%{pid: 11}, %{pid: 10, command: "antigravity-hook"}]} =
+             Leftovers.find(text, @uid)
+
+    # nothing to be unsure about: too young, another user's, a server
+    text =
+      ps(10, hook, ppid: 77, age: "00:05") <>
+        ps(11, hook, ppid: 77, uid: 502) <> ps(12, client("mcp"), ppid: 77)
+
+    assert Leftovers.find(text, @uid) == {[], []}
   end
 
   test "the version is the release's, not another folder's of that name" do
-    text = ps(1, "init") <> ps(10, client("mcp", "/srv/releases/20240101/agent-hub/0.1.5"))
-    assert [%{version: "0.1.5"}] = Leftovers.find(text, @uid)
+    root = "/srv/releases/20240101/agent-hub/0.1.5"
+    text = ps(1, "init") <> ps(10, client("codex-hook", root))
+    assert {[%{version: "0.1.5"}], []} = Leftovers.find(text, @uid)
   end
 
   test "on Linux a user's systemd takes the orphans" do
@@ -84,10 +116,10 @@ defmodule Hub.LeftoversTest do
           "tail --channel ops",
           "next",
           "ask bob wait -- antigravity-hook",
-          "ask bob x -- mcp",
+          "ask bob x -- codex-hook",
           "wait-hook --rearm",
-          "--as me mcp",
-          "mcp-other",
+          "--as me codex-hook",
+          "codex-hook-other",
           ""
         ],
         do: assert(pids(ps(10, client(words))) == [], words)
@@ -95,9 +127,9 @@ defmodule Hub.LeftoversTest do
     # the hub itself, another program's runtime, a shell or an editor that names the client
     hub = "#{@root}/erts-17.0.5/bin/beam.smp -- -setcookie X -config #{@root}/releases/0.1.4/sys"
     assert pids(ps(10, hub <> " -extra --no-halt")) == []
-    assert pids(ps(10, "/x/erts-17.0.5/bin/beam.smp -extra --eval X -- mcp")) == []
-    assert pids(ps(10, "/bin/sh -c " <> client("mcp"))) == []
-    assert pids("not a line of ps\n\n 5 1 501 soon " <> client("mcp")) == []
+    assert pids(ps(10, "/x/erts-17.0.5/bin/beam.smp -extra --eval X -- codex-hook")) == []
+    assert pids(ps(10, "/bin/sh -c " <> client("codex-hook"))) == []
+    assert pids("not a line of ps\n\n 5 1 501 soon " <> client("codex-hook")) == []
   end
 
   @tag :tmp_dir
@@ -109,7 +141,7 @@ defmodule Hub.LeftoversTest do
     {out, 0} =
       System.cmd("bash", [
         "-c",
-        ~S|name=$1; shift; (exec -a "$name" perl -e 'sleep 60' -- "$@") </dev/null >/dev/null 2>&1 & echo $!|,
+        ~S|name=$1; shift; (exec -a "$name" perl -e 'sleep 600' -- "$@") </dev/null >/dev/null 2>&1 & echo $!|,
         "start",
         beam | words
       ])
@@ -121,29 +153,28 @@ defmodule Hub.LeftoversTest do
 
     # what takes an orphan differs (a container, a CI runner): init is written in as its parent
     [_, own, ppid] = Regex.run(~r/\A\s*(#{pid})\s+(\d+)\s/, text)
-    init = ps(String.to_integer(ppid), "/sbin/init", uid: 0, ppid: 0)
+    init = ps(String.to_integer(ppid), "/usr/lib/systemd/systemd", uid: 0, ppid: 0)
     assert own == "#{pid}"
     # too young yet
-    assert Leftovers.find(init <> text, uid) == []
+    assert Leftovers.find(init <> text, uid) == {[], []}
     aged = String.replace(text, ~r/\A(\s*\d+\s+\d+\s+\d+\s+)[\d:-]+/, "\\g{1}02:00")
 
     assert Leftovers.find(init <> aged, uid) ==
-             [%{pid: pid, command: "antigravity-hook", version: "0.1.4", age: 120}]
+             {[%{pid: pid, command: "antigravity-hook", version: "0.1.4", age: 120}], []}
   end
 
   # the stand-in's own line, once it runs under its name
-  defp listed(pid, tries \\ 100) do
-    case Hub.AgentProc.list(Leftovers.columns(), ["-p", "#{pid}"]) do
-      {:ok, text} when tries > 0 ->
-        if text =~ "beam.smp", do: text, else: listed_again(pid, tries)
+  defp listed(pid, until \\ System.monotonic_time(:millisecond) + 40_000) do
+    with {:ok, text} <- Hub.AgentProc.list(Leftovers.columns(), ["-p", "#{pid}"], 10_000),
+         true <- text =~ "beam.smp" do
+      text
+    else
+      _ ->
+        if System.monotonic_time(:millisecond) > until,
+          do: flunk("`ps` did not show the stand-in, PID #{pid}, within 40 s")
 
-      _ when tries > 0 ->
-        listed_again(pid, tries)
+        Process.sleep(50)
+        listed(pid, until)
     end
-  end
-
-  defp listed_again(pid, tries) do
-    Process.sleep(50)
-    listed(pid, tries - 1)
   end
 end

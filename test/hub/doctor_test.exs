@@ -517,9 +517,9 @@ defmodule Hub.DoctorTest do
              by_id(Hub.Doctor.checks(opts(ctx)), "hub.reclaims")
   end
 
-  describe "hub client processes whose agent is gone" do
+  describe "hub hook runs that never ended" do
     # `n` of them, as `ps` lists them, of three versions in turn
-    defp leftovers!(ctx, n) do
+    defp leftovers!(ctx, n, init \\ "1 0 0 10-00:00:00 /sbin/launchd\n") do
       uid = File.stat!(ctx.home).uid
 
       lines =
@@ -532,7 +532,7 @@ defmodule Hub.DoctorTest do
             "end) -- antigravity-hook --listen\n"
         end
 
-      text = Enum.join(["1 0 0 10-00:00:00 /sbin/launchd\n" | lines])
+      text = Enum.join([init | lines])
       by_id(Hub.Doctor.checks(opts(ctx, %{processes: fn -> {:ok, text} end})), "hub.leftovers")
     end
 
@@ -544,8 +544,9 @@ defmodule Hub.DoctorTest do
       assert %{status: :warn, found: found, fix: fix} = leftovers!(ctx, 7)
 
       assert found ==
-               "7 hub client process(es) whose agent is gone, still running (antigravity-hook; " <>
-                 "version 0.1.2, 0.1.4, 0.1.10): PID 101, 102, 103, 104, 105 and 2 more"
+               "7 hub hook run(s) that should have ended within seconds still run, their " <>
+                 "parent process gone (antigravity-hook; version 0.1.2, 0.1.4, 0.1.10): " <>
+                 "PID 101, 102, 103, 104, 105 and 2 more"
 
       assert fix =~ ~r/: `kill 101 102 103 104 105 106 107`\z/
       refute found <> fix =~ "SECRET"
@@ -558,9 +559,40 @@ defmodule Hub.DoctorTest do
     end
 
     test "no list, or no user to compare: skipped, not ok", ctx do
-      for extra <- [%{processes: fn -> :error end}, %{processes: nil}, %{uid: nil}] do
+      for {extra, why} <- [
+            {%{processes: fn -> :error end}, "`ps` gave no list of the processes"},
+            {%{processes: nil}, "`ps` gave no list of the processes"},
+            {%{uid: nil}, "`id -u` gave no user id"}
+          ] do
         checks = Hub.Doctor.checks(opts(ctx, extra))
-        assert %{status: :skipped} = by_id(checks, "hub.leftovers")
+
+        assert %{status: :skipped, found: "not known: " <> ^why, fix: nil} =
+                 by_id(checks, "hub.leftovers")
+      end
+    end
+
+    test "a list that takes too long is skipped, and does not make doctor fail", ctx do
+      checks = Hub.Doctor.checks(opts(ctx, %{processes: fn -> Process.sleep(:infinity) end}))
+
+      assert [%{status: :skipped, found: found}] =
+               for(%{id: "hub.leftovers"} = c <- checks, do: c)
+
+      assert found == "not known: `ps` gave no list of the processes"
+    end
+
+    test "a parent that `ps` does not show: skipped, not ok", ctx do
+      assert %{status: :skipped, found: found, fix: nil} = leftovers!(ctx, 2, "")
+      assert found =~ "does not show the parent process of 2 hub hook run(s)"
+    end
+
+    test "the real list has the columns the check reads" do
+      # this machine's own processes: read, never shown, not by a failed assertion either
+      %{processes: list} = Hub.Doctor.context(System.user_home!(), File.cwd!())
+      assert is_function(list, 0)
+
+      with {:ok, text} <- list.() do
+        own? = text =~ ~r/^\s*#{System.pid()}\s+\d+\s+\d+\s+[\d:-]+\s+\S/m
+        assert own?
       end
     end
   end

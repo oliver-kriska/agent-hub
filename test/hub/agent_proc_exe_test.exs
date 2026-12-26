@@ -31,6 +31,12 @@ defmodule Hub.AgentProcExeTest do
     end)
   end
 
+  test "a list that is not there in time, or that `ps` refuses, is none" do
+    assert Hub.AgentProc.list("pid=", ["-p", System.pid()], 10_000) |> elem(0) == :ok
+    assert Hub.AgentProc.list("pid=", ["-A"], 0) == :error
+    assert Hub.AgentProc.list("pid=", ["-p", "999999999"], 10_000) == :error
+  end
+
   test "a file that is not executable, or a folder, is passed over", ctx do
     plain = Path.join([ctx.tmp_dir, "plain", "ps"])
     File.mkdir_p!(Path.dirname(plain))

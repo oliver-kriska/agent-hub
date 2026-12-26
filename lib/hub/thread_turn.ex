@@ -223,34 +223,47 @@ defmodule Hub.ThreadTurn do
   def interrupted(_runtime, _args, _reason, _meta), do: :ok
 
   @not_found "was not found on the hub's PATH"
+  @not_run "is not a program the hub can run"
 
   @doc """
   A turn whose CLI the hub cannot find says what to do: the hub runs it from its own PATH, or
   from the path in `env` (`HUB_CODEX_BIN`, `HUB_AMP_BIN`, read at start).
   """
   def missing_cli({:error, "runtime executable not found: " <> _}, bin, env) do
-    todo =
-      if String.contains?(bin, "/"),
-        do: "set #{env} to the full path of a program that can be run, or take it out, and",
-        else: "start the hub where `#{bin}` runs, or set #{env} to its full path and"
-
-    {:error, "#{bin} #{@not_found}; #{todo} restart the hub"}
+    # by a path no PATH was searched, and the file can be there without its execute bit
+    if String.contains?(bin, "/"),
+      do:
+        {:error,
+         "#{bin} (#{env}) #{@not_run}; set #{env} to the full path of one, or take it out, " <>
+           "and restart the hub"},
+      else:
+        {:error,
+         "#{bin} #{@not_found}; start the hub where `#{bin}` runs, or set #{env} to its full " <>
+           "path and restart the hub"}
   end
 
   def missing_cli(result, _bin, _env), do: result
 
   @doc """
   Why a thread endpoint cannot be woken, or nil: its latest request turn failed because the
-  hub could not find the CLI. Read from the calls, so `mix hub.endpoints` (another VM) sees it
+  hub could not find or run the CLI. Read from the calls, so `mix hub.endpoints` (another VM) sees it
   too, and no binary is looked up per listing. A later turn that ran clears it.
   """
   def unrunnable(%Endpoint{kind: kind, name: name}) do
     with runtime when not is_nil(runtime) <- runtime(kind),
          %Call{id: id, status: "failed", answer: answer} <- last_turn(name, runtime.via()),
-         true <- String.contains?(answer || "", @not_found) do
-      "#{runtime.label()}'s CLI #{@not_found} at the last turn (call #{id})"
+         why when is_binary(why) <- not_started(answer || "") do
+      "#{runtime.label()}'s CLI #{why} at the last turn (call #{id})"
     else
       _ -> nil
+    end
+  end
+
+  defp not_started(answer) do
+    cond do
+      String.contains?(answer, @not_found) -> @not_found
+      String.contains?(answer, @not_run) -> "was not a program the hub could run"
+      true -> nil
     end
   end
 

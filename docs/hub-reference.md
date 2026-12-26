@@ -738,7 +738,8 @@ From a source checkout, the first line is `mix hub.register_codex reviewer SESSI
 - **Where `codex` comes from.** The hub runs the `codex` on its own PATH: the PATH that
   `hubd start` had, which is short when launchd starts it. Where `codex` is not found,
   each call fails with "codex was not found on the hub's PATH; start the hub where `codex`
-  runs, or set HUB_CODEX_BIN to its full path and restart the hub". `HUB_CODEX_BIN` and
+  runs, or set HUB_CODEX_BIN to its full path and restart the hub"; with a path in
+  HUB_CODEX_BIN that cannot be run, the text names that path instead. `HUB_CODEX_BIN` and
   `HUB_AMP_BIN` are read when the hub starts. `hub doctor` (`hub.programs`) and a warning in
   `hub.log` at the hub's start say it before a call fails, also when the hub misses the `node`
   that a CLI installed with npm needs. To give a service the PATH, see
@@ -2514,7 +2515,7 @@ ok       hub.build             the hub runs this install's build: agent-hub 0.2.
 ok       hub.wake_cap          no session is at its wake cap
 ok       hub.reclaims          no folder name was taken again more than 10 times in the last hour
 ok       hub.programs          for the hub itself: `amp` not found (no endpoint needs it); `codex` not found (no endpoint needs it)
-ok       hub.leftovers         no hub client process whose agent is gone
+ok       hub.leftovers         no hub hook run was left behind
 ok       caller.listen         listening is on in ~/work (no folder is turned off)
 ok       caller.name           a command here is work-claude: the name the hub holds for this claude session (pid 4242)
 ok       claude                found: `claude` on PATH (~/.local/bin/claude)
@@ -2551,14 +2552,18 @@ What it looks at:
   (`claude`, `codex`, `amp`, `opencode` or `agy`) above the process answering on that socket.
   It names the agent and its PID. An agent visible only as `node` or another runtime can
   go undetected: this check reads neither command arguments nor environment variables.
-- **Leftover client processes** (`hub.leftovers`, a `warn`). Hub hooks and MCP servers of a
-  release, of any version, that still run although the agent that started them is gone: up to
-  0.1.11 an Antigravity hook could stay like that until the machine restarted, about 30 MB
-  each, and an upgrade does not end it. The line gives their number, versions and PIDs, and the
-  `kill` that ends them; doctor ends none itself. It names only commands that an agent alone
-  runs, more than a minute old, whose parent is now launchd or an init. A command you may have started
-  detached yourself (`hub tail`, `hub next`, a waiting `ask`) is never named, nor is
-  `wait-hook`, which ends by itself when its session is gone, nor a source checkout's client.
+- **Leftover hook runs** (`hub.leftovers`, a `warn`). A hub hook of Antigravity, Codex or
+  OpenCode ends within seconds. Up to 0.1.11 an Antigravity hook could stay until the machine
+  restarted (six of them held 31 to 32 MB each when measured), and an upgrade does not end it.
+  The line gives the number, versions and PIDs of such runs, of any release, and the `kill`
+  for them; doctor ends none itself. It names one that is more than a minute old and whose
+  parent process is gone: launchd, an init or your user's systemd took it over. The agent
+  itself may still run. An MCP server (`hub mcp`) is never named: it ends when its input
+  closes, so one that still runs is in use. Nor is `wait-hook`, which ends by itself when its
+  session is gone, a command you may have started detached yourself (`hub tail`, `hub next`, a
+  waiting `ask`), or a source checkout's client. For this check doctor reads the command line
+  of every process with one `ps`, and prints none of them. It is `skipped` when `ps` gives no
+  list in time or does not show the parent.
 - **Linux** (on Linux only). `linux.systemd` (whether `agent-hub.service` is installed, enabled
   and active), `linux.perl` (`perl` for `hubd stop`), and `linux.ps` (`ps` from `procps`).
 - **The data folder**, a `warn` line only when there is something in it to clear away

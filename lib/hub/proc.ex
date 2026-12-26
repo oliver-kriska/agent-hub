@@ -271,9 +271,10 @@ defmodule Hub.Proc do
   folder are not found: a turn starts in its endpoint's folder, and could only fail there.
   """
   def find(exe) do
+    # an empty or `.` entry of PATH gives a path from the hub's own folder
     case System.find_executable(exe) do
-      nil -> {:error, "runtime executable not found: #{exe}"}
-      path -> {:ok, path}
+      "/" <> _ = path -> {:ok, path}
+      _ -> {:error, "runtime executable not found: #{exe}"}
     end
   end
 

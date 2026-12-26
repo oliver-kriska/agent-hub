@@ -97,13 +97,16 @@ defmodule Hub.DocsCliDriftTest do
   end
 
   test "the doctor sample uses real groups and the section mentions every group", ctx do
-    groups = captures(~r/^ +\{"(\w+)", &\w+\/1\}/m, read("lib/hub/doctor.ex"))
+    groups = captures(~r/^ +\{"([\w.]+)", &\w+\/1\}/m, read("lib/hub/doctor.ex"))
+    # a group of one check has that check's name
+    assert "hub.leftovers" in groups
     sample = captures(~r/^(?:ok|skipped|warn|fail) +([\w-]+)/m, ctx.doctor)
     assert sample != []
     assert Enum.uniq(sample) -- groups == []
 
     # The example is one installation. Other groups appear only in the explanation.
-    for group <- groups -- Enum.uniq(sample), do: assert(ctx.doctor =~ "`#{group}.", group)
+    for group <- groups -- Enum.uniq(sample),
+        do: assert(ctx.doctor =~ ~r/`#{Regex.escape(group)}[.`]/, group)
   end
 
   defp read(file), do: File.read!(Path.join(@root, file))
