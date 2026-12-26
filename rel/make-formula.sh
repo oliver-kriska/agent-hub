@@ -188,7 +188,9 @@ RB
         hubd start
       Or at login: \`brew services start agent-hub\` (log in #{var}/log/agent-hub). Not
       both: the second stops with "hubd: not starting: a hub is already listening on …".
-      Before \`brew uninstall\`: \`brew services stop agent-hub\`.
+      Before \`brew uninstall\`, stop the service with \`brew services stop agent-hub\`
+      and undo any \`hub setup\` options while the commands are still installed:
+      https://github.com/$repo/blob/main/rel/overlays/README.md#uninstall-without-deleting-your-calls
 
       Then set up Claude Code and Codex, once (--dry-run shows what it would do); it
       prints anything left to run by hand:
