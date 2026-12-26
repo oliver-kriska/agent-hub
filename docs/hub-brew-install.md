@@ -148,8 +148,8 @@ ln -s /opt/homebrew/opt/agent-hub/libexec/amp/hub-inbox.ts ~/.config/amp/plugins
 - A link that is already right is left alone; one of its own to another version is replaced.
   Anything else at either place (a directory, a file, someone else's link) stays, nothing
   changes and it exits 1; `--force` replaces it. `--remove` takes away only its own links.
-- `--copy` copies instead of linking, in case Claude Code or Amp do not follow links. Run it
-  again after every upgrade then.
+- `--copy` copies instead of linking, in case Claude Code or Amp do not follow links. The
+  installed hub renews these copies when it starts after an upgrade.
 - The plugin is at `amp/hub-inbox.ts` from v0.1.0-pre.7. Every release also
   has it under `libexec/lib/hub-*/priv/amp/`, a path that changes with each version.
 - The plugin uses the client of the release it sits in before looking elsewhere. It finds it
