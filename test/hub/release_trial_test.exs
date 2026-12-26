@@ -248,7 +248,7 @@ defmodule Hub.ReleaseTrialTest do
   case $allow in
     read) tools="agents channel inbox status whoami" ;;
     reply) tools="agents answer channel hold inbox progress status whoami" ;;
-    all) tools="agents answer ask cancel channel hold inbox note post progress status whoami" ;;
+    all) tools="agents answer ask cancel channel hold inbox note post progress status tell whoami" ;;
   esac
   # a hub table that is not this command's own: refused, nothing written
   if [ -n "$codex" ] && [ ! -f "$st/codex" ] && grep -qx '\[mcp_servers\.hub\]' "$ct" 2>/dev/null; then
@@ -549,7 +549,7 @@ defmodule Hub.ReleaseTrialTest do
     assert ["ok", "rules and approvals by exact name, the doctor's counts:" <> counts] =
              line(out, "allow")
 
-    assert counts =~ "--allow-tools 8, --allow-tools=all 12, --allow-tools=read 5"
+    assert counts =~ "--allow-tools 8, --allow-tools=all 13, --allow-tools=read 5"
     assert ["ok", "--remove-hooks, --remove-codex, --remove: " <> _] = line(out, "remove")
 
     assert ["ok", "follows HUB_HOME: " <> sock] = line(out, "socket")

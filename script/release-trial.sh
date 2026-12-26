@@ -550,7 +550,7 @@ hub_table() { sed -n '/^\[mcp_servers\.hub\]$/,/^\[/p' "$ct" 2>/dev/null | grep 
 # the tools of the tiers of --allow-tools
 read_t='agents channel inbox status whoami'
 reply_t='agents answer channel hold inbox progress status whoami'
-all_t='agents answer ask cancel channel hold inbox note post progress status whoami'
+all_t='agents answer ask cancel channel hold inbox note post progress status tell whoami'
 make_standins() {
   mkdir -p "$T/standin"
   for s in claude codex; do
