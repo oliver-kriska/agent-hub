@@ -5922,11 +5922,12 @@ defmodule Hub do
           |> Enum.find("", &(&1 != ""))
 
         short = head(first, @answer_request_chars, @answer_request_bytes)
+        cut? = short != String.trim(body)
         short = if short == first, do: short, else: short <> "…"
 
         view
         |> Map.merge(%{request: short, request_bytes: byte_size(body)})
-        |> then(&if(short == body, do: &1, else: Map.put(&1, :request_cut, true)))
+        |> then(&if(cut?, do: Map.put(&1, :request_cut, true), else: &1))
 
       _ ->
         view

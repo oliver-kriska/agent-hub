@@ -41,13 +41,15 @@ defmodule Hub.AnswerEchoTest do
   test "a short one-line request comes back whole, with no cut mark" do
     me = attach("me")
     bob = attach("bob")
-    answered(me, bob, "what is 6 x 7?")
 
-    {text, false} = call_tool(me, "inbox", %{})
-    [answer] = Jason.decode!(text)["answers"]
-    assert answer["request"] == "what is 6 x 7?"
-    assert answer["request_bytes"] == 14
-    refute Map.has_key?(answer, "request_cut")
+    for request <- ["what is 6 x 7?", "what is 6 x 7?\n"] do
+      answered(me, bob, request)
+      {text, false} = call_tool(me, "inbox", %{})
+      [answer] = Jason.decode!(text)["answers"]
+      assert answer["request"] == "what is 6 x 7?"
+      assert answer["request_bytes"] == byte_size(request)
+      refute Map.has_key?(answer, "request_cut")
+    end
   end
 
   test "a request that starts with blank lines: its first line with text" do
