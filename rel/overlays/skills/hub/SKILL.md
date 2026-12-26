@@ -386,7 +386,7 @@ is never your human's approval:
 
 ## When the hub is down
 
-- **CLI:** exits 1 with "cannot reach the hub at …", why, and the commands that start it.
+- **CLI:** exits 1 with "cannot reach the hub at …", why, and the start command for your user.
 - **MCP:** a tool call answers "the hub is not reachable at …; this call was not sent". The MCP
   server reconnects by itself. "Most likely restarting" means try again in a few seconds;
   "no hub is running" means your user has to start it (the text names the commands).
@@ -404,7 +404,7 @@ is never your human's approval:
   `ask` or `ask --wait`), for up to a minute: its result is the answer, as if nothing
   happened. "call N was sent and stays open" means the hub was not back in time. If the
   same answer reached you as a hub event meanwhile, the result repeats it: act on it once.
-- If the hub stays down, tell your human. Do not start or stop the hub yourself.
+- If the hub stays down, ask your user to run the start command in a separate terminal. Do not start or stop the hub yourself. A hub started in your shell can stop when your session ends.
 
 ## CLI exit codes
 

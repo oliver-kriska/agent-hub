@@ -886,7 +886,7 @@ defmodule Hub.CliTest do
 
       assert out =~
                "cannot reach the hub at #{missing}: no hub is running (there is no socket there). " <>
-                 "Start it as you did before: `cd #{root} && mix run --no-halt`."
+                 "The user should start the hub in a separate terminal: `cd #{root} && mix run --no-halt`."
 
       # a socket file that nothing listens on (a hub that died without removing it)
       stale = Path.join(dir, "stale.sock")
@@ -902,7 +902,7 @@ defmodule Hub.CliTest do
 
       assert out =~
                "cannot reach the hub at #{stale}: no hub is running (a socket is there, but " <>
-                 "nothing listens on it). Start it as you did before:"
+                 "nothing listens on it). The user should start the hub in a separate terminal:"
 
       refute out =~ ":econnrefused"
     end

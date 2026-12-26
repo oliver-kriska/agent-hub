@@ -890,8 +890,11 @@ defmodule HubCli do
   A failed connect to `socket`, in words, with the command that starts the hub. It starts with
   "cannot reach the hub at SOCKET": the skill tells agents that this text means nothing was sent.
   """
-  def unreachable(socket, reason),
-    do: "cannot reach the hub at #{socket}: #{down_why(reason)}. Start it as you did before: #{start_command()}."
+  def unreachable(socket, reason) do
+    "cannot reach the hub at #{socket}: #{down_why(reason)}. " <>
+      "The user should start the hub in a separate terminal: #{start_command()}. " <>
+      "A hub started in an agent's shell can stop when that session ends."
+  end
 
   @doc "Why a connect failed: `:enoent` and `:econnrefused` both mean that no hub runs there."
   def down_why(:enoent), do: "no hub is running (there is no socket there)"

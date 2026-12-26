@@ -2726,8 +2726,9 @@ until its session restarts it. It works with the new hub. Delete the old `agent-
 directory only after that, and only when you will not go back.
 
 While the hub is stopped, one-shot commands (`ask`, `answer`, `inbox`) fail with "cannot
-reach the hub at PATH: no hub is running …", followed by the commands that start it. Run them
-again once it is up. A turn the hub was running
+reach the hub at PATH: no hub is running …". The start command that follows is for you
+to run in a separate terminal, outside the agent's shell. Retry the failed command once
+the hub is up. A turn the hub was running
 for an Amp thread when it stopped is not run again (see "When the hub restarts").
 
 ### Going back

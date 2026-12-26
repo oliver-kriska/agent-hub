@@ -47,12 +47,13 @@ defmodule Hub.UnreachableTextTest do
       assert HubCli.down_why(:timeout) == "timed out (is the hub running?)"
     end
 
-    test "the CLI line starts as the skill tells agents, and names the next command" do
+    test "the CLI keeps the unsent prefix and gives the start command to the user" do
       text = HubCli.unreachable("/s/hub.sock", :enoent)
 
       assert text ==
                "cannot reach the hub at /s/hub.sock: no hub is running (there is no socket " <>
-                 "there). Start it as you did before: #{@start}."
+                 "there). The user should start the hub in a separate terminal: #{@start}. " <>
+                 "A hub started in an agent's shell can stop when that session ends."
     end
   end
 
@@ -84,6 +85,7 @@ defmodule Hub.UnreachableTextTest do
 
       with_env([{"RELEASE_ROOT", root}, {"HUB_INVOKED_AS", hub}], fn ->
         assert HubCli.start_command() == "`#{quoted} start`"
+        assert HubCli.unreachable("/s/hub.sock", :econnrefused) =~ "terminal: `#{quoted} start`."
       end)
     end
   end

@@ -38,7 +38,7 @@ defmodule Hub.ReleaseTrialTest do
     --version) cat "$root/BUILD"; echo "hub at $sock: $(cat "$st/running" 2>/dev/null)" ;;
     --help) echo "usage: hub COMMAND" ;;
     agents)
-      [ -S "$sock" ] || { echo "hub: cannot reach the hub at $sock: no hub is running. Start it as you did before: hubd start." >&2; exit 1; }
+      [ -S "$sock" ] || { echo "hub: cannot reach the hub at $sock: no hub is running. The user should start the hub in a separate terminal: hubd start." >&2; exit 1; }
       if [ "${2:-}" = --json ]; then
         w=
         for f in "$st"/waiting.*; do [ -f "$f" ] && w="$w{\"listening\": \"waiting\", \"name\": \"${f##*/waiting.}\"}, "; done
