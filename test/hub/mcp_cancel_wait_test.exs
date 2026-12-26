@@ -80,9 +80,9 @@ defmodule Hub.McpCancelWaitTest do
       "arguments" => %{"to" => "bob", "request" => "q"}
     })
 
-    assert await_line(port, 2)["result"]["isError"] == false
-    id = String.to_integer(await_event(bob)["meta"]["call_id"])
-    eventually(fn -> Hub.repo().get!(Call, id).status == "delivered" end)
+    assert await_line(port, 2, child_wait_ms())["result"]["isError"] == false
+    id = String.to_integer(await_event(bob, child_wait_ms())["meta"]["call_id"])
+    await_child(fn -> Hub.repo().get!(Call, id).status == "delivered" end)
     params = %{"name" => "status", "arguments" => %{"call_id" => id, "wait_seconds" => 60}}
     rpc(port, 3, "tools/call", params)
     await_child(fn -> waits("mcp-status") == 1 end)
@@ -91,7 +91,9 @@ defmodule Hub.McpCancelWaitTest do
     rpc(port, 4, "tools/call", params)
     await_child(fn -> waits("mcp-status") == 1 end)
     {_, false} = call_tool(bob, "answer", %{"call_id" => id, "text" => "ready"})
-    assert %{"isError" => false, "content" => [%{"text" => text}]} = await_line(port, 4)["result"]
+
+    assert %{"isError" => false, "content" => [%{"text" => text}]} =
+             await_line(port, 4, child_wait_ms())["result"]
 
     assert %{"status" => "answered", "answer" => "ready", "timed_out" => false} =
              JSON.decode!(text)

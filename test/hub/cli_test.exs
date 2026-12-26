@@ -68,7 +68,7 @@ defmodule Hub.CliTest do
   test "status --wait times out open, then exits 3 on failure during a wait; plain status exits 0" do
     bob = attach("status-b", push: true)
     assert {_, 0} = hub(["--as", "status-a", "ask", "status-b", "check this"])
-    id = await_event(bob)["meta"]["call_id"]
+    id = await_event(bob, child_wait_ms())["meta"]["call_id"]
     delivery_recorded(String.to_integer(id))
     args = ["--as", "status-a", "status", id]
     assert {text, 0} = hub(args ++ ["--wait", "0"])
@@ -2343,7 +2343,7 @@ defmodule Hub.CliTest do
 
     assert results[5]["isError"] == true
     assert hd(results[5]["content"])["text"] =~ "while reading status"
-    eventually(fn -> Registry.lookup(Hub.Presence, {:status, "mcp-asker"}) == [] end)
+    await_child(fn -> Registry.lookup(Hub.Presence, {:status, "mcp-asker"}) == [] end)
 
     # each waiting ask is told its own call
     for {rpc_id, call} <- [{2, ping}, {4, pong}] do
