@@ -3909,18 +3909,21 @@ defmodule Hub do
   # the session its claim named. The name may have passed to it from another session, and
   # what is bound to that one's number is not its (`reclaimed/1`). A name given on purpose:
   # as above.
-  defp by_number(query, field, nil, name) do
+  defp by_number(query, field, nil, name), do: by_number(query, field, inbox_number(name))
+  defp by_number(query, field, number, _name), do: by_number(query, field, number)
+
+  @doc false
+  # Also the scope of a bound offer to a status watcher with no number of its own.
+  def inbox_number(name) do
     case repo().one(
            from e in Endpoint,
              where: e.name == ^name and e.name_source == "folder",
              select: {e.agent_key, e.agent_session}
          ) do
-      nil -> query
-      {key, session} -> by_number(query, field, Hub.Numbers.current(key) || session || :none)
+      nil -> nil
+      {key, session} -> Hub.Numbers.current(key) || session || :none
     end
   end
-
-  defp by_number(query, field, number, _name), do: by_number(query, field, number)
 
   @doc """
   Session `number` is not running (`Hub.Numbers`): its agent process ended (`:gone`), or

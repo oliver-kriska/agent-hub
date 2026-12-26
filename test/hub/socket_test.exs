@@ -251,8 +251,19 @@ defmodule Hub.SocketTest do
 
   test "a connection that never says hello or attach is closed" do
     put_hub_env(hello_timeout_ms: 100)
-    sock = raw()
-    assert {:error, :closed} = :gen_tcp.recv(sock, 0, 2_000)
+    Logger.put_module_level(Hub.Conn, :info)
+    on_exit(fn -> Logger.delete_module_level(Hub.Conn) end)
+
+    log =
+      ExUnit.CaptureLog.capture_log([format: "$level $message"], fn ->
+        assert {:error, :closed} = :gen_tcp.recv(raw(), 0, child_wait_ms())
+      end)
+
+    assert log =~ "info hub: closed a connection that sent no attach within 100 ms"
+
+    if :os.type() in [{:unix, :darwin}, {:unix, :linux}] and System.pid() != "1",
+      do: assert(log =~ " (client PID #{System.pid()})"),
+      else: refute(log =~ " (client PID")
   end
 
   test "before attach: garbage is ignored, any other message is refused" do

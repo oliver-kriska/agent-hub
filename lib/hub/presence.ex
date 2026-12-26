@@ -268,13 +268,11 @@ defmodule Hub.Presence do
           send(pid, :changed)
 
         %{"kind" => "answer", "call_id" => cid, "status" => status} ->
-          send(pid, {:other_mail, {"answer", cid, status}})
+          send(pid, {:other_mail, {"answer", cid, status}, to})
 
         %{"kind" => kind, "call_id" => cid} = meta ->
-          send(
-            pid,
-            {:other_mail, {kind, cid, meta["note_id"] || meta["held_at"] || meta["notice"]}}
-          )
+          item = {kind, cid, meta["note_id"] || meta["held_at"] || meta["notice"]}
+          send(pid, {:other_mail, item, to})
 
         _ ->
           :ok
@@ -283,20 +281,27 @@ defmodule Hub.Presence do
   end
 
   # CLI invocations reconnect. Keep per-call reads and mail identities (never bodies)
-  # for no longer than the session's listener history.
+  # for no longer than the session's listener history. At the soft limit a new session
+  # may get a reminder again, but the existing sessions can still update their rows.
+  @max_status_reads 50_000
   def repeated_status?(ep, id) do
     guard(fn ->
       key = {:read, ep.name, Hub.Numbers.of(ep), id}
       previous = :ets.member(Hub.StatusReads, key)
-      :ets.insert(Hub.StatusReads, {key, true, DateTime.utc_now()})
+      remember_status(key, true)
       previous
     end)
   end
 
   def status_seen(key), do: guard(fn -> :ets.lookup_element(Hub.StatusReads, key, 2, nil) end)
 
-  def remember_status(key, value),
-    do: guard(fn -> :ets.insert(Hub.StatusReads, {key, value, DateTime.utc_now()}) end)
+  def remember_status(key, value) do
+    guard(fn ->
+      if :ets.info(Hub.StatusReads, :size) < @max_status_reads or
+           :ets.member(Hub.StatusReads, key),
+         do: :ets.insert(Hub.StatusReads, {key, value, DateTime.utc_now()})
+    end)
+  end
 
   # -- what a session's waits were (in memory, `Hub.Listened`) ---------------------------------
   #

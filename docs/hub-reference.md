@@ -454,7 +454,7 @@ Known limits:
 - Claude Code holds a hook for at most about 24.8 days (2^31 ms); a session idle that long
   stops listening until its next turn ends. Nothing wakes it just to re-arm.
 - Other names can wake one session at most 30 times in a rolling hour (the wake cap). This
-  applies to every session attached to the hub: these hooks, `next`, `inbox --wait`, and push
+  applies to these hooks, `next`, `inbox --wait`, `status ID --wait`, and push
   (an Amp thread's push inbox, a Codex session started with push). A thread the hub runs a turn
   in itself (a registered `amp_thread` or `codex_thread`) is not capped.
   - **What counts:** one delivery that starts a turn counts once, however many items it carries.
@@ -462,9 +462,9 @@ Known limits:
     callee put one of the session's own calls on hold. The same item reaching two connections of
     one session counts once; another item on the same call (a later note, a new hold) counts
     again.
-  - **Never held:** answers to the session's own asks, a hold that ends the session's own
-    waiting `ask`, and the hub's notices that one of its calls was not delivered or that its
-    callee's session is not running. Over the cap they come
+  - **Never held:** answers to the session's own asks, a hold that ends a waiting `ask`,
+    the start or end of a hold on the call `status` is waiting for, and the hub's notices
+    that a call was not delivered or its callee's session is not running. Over the cap they come
     alone: what other names sent stays held, and the batch says how many calls wait.
   - **Over the cap:** items stay queued, never dropped, and `inbox` lists them. A waiting session
     gets them as one batch when a wake frees; a push session gets them one at a time as wakes
@@ -1656,21 +1656,25 @@ hub --as alice inbox
 
 `inbox` lists alice's answers; `status ID` shows one call.
 
-If you already have the call number, use `hub --as alice status ID --wait 60` instead of
-polling (MCP: `status` with `call_id` and `wait_seconds`, up to 600 seconds). It returns the
-usual JSON when the call closes, a hold starts or ends, other mail arrives or time runs
-out. `timed_out` is true only in the last case. If `status ID` hasn't shown this session
-the current hold yet, the wait returns it immediately, once. Replacing the question on
+If you already have the call number, use `hub --as alice status ID --wait 50` instead of
+polling (MCP: `status` with `call_id` and `wait_seconds: 50`, up to 600 seconds). It returns the
+usual JSON when the call closes, a hold starts or ends, a delivery notice or other mail
+arrives, or time runs out. `timed_out` is true only in the last case. Each delivery notice
+for this call wakes the wait once: `notice: "undelivered"` if it hasn't reached the callee,
+`notice: "not_running"` if the callee's session ended. Only separate mail sets
+`other_mail: true`. If `status ID` hasn't shown this session the current hold yet, the
+wait returns it immediately, once. The wake cap can delay other mail, never this call's
+outcome or the start or end of its hold. Replacing the question on
 the same hold doesn't wake a wait. Progress ends the wait only if it ends a hold. Zero
 seconds is plain `status`, without `timed_out`.
 
 On `other_mail: true`, read `inbox` before waiting again. The wait takes nothing, including
 the answer. Unread mail that would wake a listener ends the first wait immediately. The
 same mail won't end the next wait by this session on this call. Without a session number,
-an explicit `--as NAME` sees mail for all sessions of that name. Another listener or a
-waiting `ask` may already have taken the mail by the time you look. Clients using the
-same name and session number share these reminders; if `inbox` reports more mail, read
-the remaining pages before waiting again.
+hold and mail reminders are once per name. The wait follows `inbox`: a folder name's
+previous session keeps its own requests, notes, lines and answers. Another listener or a
+waiting `ask` may already have taken the mail by the time you look. If `inbox` reports
+more mail, read the remaining pages before waiting again.
 
 For an ask to several names, each answer has its own call number. The CLI exits 3 for
 `failed`, `cancelled` or `expired`, 0 for an answer or a still-open call. Use `--timeline`

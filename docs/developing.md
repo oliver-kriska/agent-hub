@@ -246,7 +246,8 @@ reached by its name. (`lib/hub/numbers.ex`; `test/hub/session_numbers_test.exs`)
 
 **The wake cap.** Other names may wake one listening session at most 30 times in a rolling
 hour (`HUB_MAX_WAKES_PER_HOUR`; 0 turns it off). A wake is one hand-over: one reply to a
-waiting `inbox` or `next`, however many items it carries, or one pushed event. Only what
+waiting `inbox` or `next`, however many items it carries, or one pushed event. A `status`
+wait also counts when other names' mail wakes it, except for a hold on the watched call. Only what
 others start counts; answers to the session's own calls are never counted or held. Over the
 cap nothing is dropped or refused: the items wait in the inbox and are handed over when the
 window rolls. The sender is told once per call, the owner once per session and window, and

@@ -85,9 +85,128 @@ defmodule Hub.StatusWaitTest do
     assert_only_answer_ends(ctx, ctx.alice, ref)
   end
 
-  test "a read-only wait hears other mail even if the listener takes it", ctx do
+  test "unwait releases the ref but counts a stopping status task until it exits", ctx do
+    for _ <- 1..63, do: tool(ctx.alice, "inbox", %{"wait_seconds" => 600})
+    ref = start_wait(ctx.alice, ctx.args)
+    [{pid, _}] = Registry.lookup(Hub.Presence, {:status, "status-watcher"})
+    mon = Process.monitor(pid)
+    # Hold it before it can act on :stop, without blocking a database checkout.
+    :erlang.suspend_process(pid)
+
+    try do
+      send_line(ctx.alice, %{"type" => "unwait", "ref" => ref})
+      tool(ctx.alice, "status", %{ctx.args | "call_id" => 0}, ref)
+      assert {why, true} = await_result(ctx.alice, ref)
+      assert why =~ "64 open waits"
+    after
+      :erlang.resume_process(pid)
+    end
+
+    assert_receive {:DOWN, ^mon, :process, ^pid, _}, child_wait_ms()
+
+    eventually(fn ->
+      {why, true} = call_tool(ctx.alice, "status", %{ctx.args | "call_id" => 0})
+      why =~ "no call 0 of yours"
+    end)
+  end
+
+  test "a read-only wait cannot return an answer after takeover", ctx do
+    reader = attach("status-watcher", register: false)
+    ref = start_wait(reader, ctx.args)
+    next = attach("status-watcher", takeover: true)
+    {_, false} = call_tool(ctx.bob, "answer", %{"call_id" => ctx.id, "text" => "private answer"})
+    assert {why, true} = await_result(reader, ref)
+    assert why =~ "taken over"
+    refute why =~ "private answer"
+    assert status(next, ctx.args)["answer"] == "private answer"
+  end
+
+  defp one_wake(window_ms \\ 3_600_000) do
+    old = Application.fetch_env!(:hub, :hub)
+
+    Application.put_env(
+      :hub,
+      :hub,
+      Keyword.merge(old,
+        max_wakes_per_hour: 1,
+        wake_window_ms: window_ms,
+        wake_cap_timeout_ms: child_wait_ms()
+      )
+    )
+
+    on_exit(fn ->
+      Application.put_env(:hub, :hub, old)
+      :sys.replace_state(Hub.WakeCap, &Map.delete(&1, {:name, "status-watcher"}))
+    end)
+  end
+
+  test "capped mail wakes the wait when a wake frees without another offer", ctx do
+    {_, false} = call_tool(ctx.bob, "say", %{"to" => "status-watcher", "text" => "queued"})
+    await_dispatches()
+    window = 1_000
+    one_wake(window)
+    earliest = System.monotonic_time(:millisecond) + window
+    assert {:ok, _, _} = Hub.WakeCap.take({:name, "status-watcher"}, "status-watcher")
+
+    assert %{"other_mail" => true, "timed_out" => false} = status(ctx.alice, ctx.args)
+    assert System.monotonic_time(:millisecond) >= earliest
+    assert [%{body: "queued"}] = Hub.inbox("status-watcher").lines
+    assert_only_answer_ends(ctx, ctx.alice, start_wait(ctx.alice, ctx.args))
+  end
+
+  test "pending and live mail respect the cap, but an answer still wakes the wait", ctx do
+    {_, false} = call_tool(ctx.alice, "ask", %{"to" => "status-worker", "request" => "other"})
+    other = String.to_integer(await_event(ctx.bob)["meta"]["call_id"])
+    eventually(fn -> Hub.repo().get!(Hub.Call, other).status == "delivered" end)
+    one_wake()
+
+    say = fn text ->
+      {_, false} = call_tool(ctx.bob, "say", %{"to" => "status-watcher", "text" => text})
+    end
+
+    say.("first")
+    assert status(ctx.alice, ctx.args)["other_mail"]
+    key = {:name, "status-watcher"}
+    assert Map.has_key?(Hub.WakeCap.full([key]), key)
+    say.("second")
+    ref = start_wait(ctx.alice, ctx.args)
+    say.("third")
+    {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => other, "text" => "Other hold?"})
+    eventually(fn -> match?([%{id: ^other}], Hub.inbox("status-watcher").held) end)
+    {_, false} = call_tool(ctx.bob, "answer", %{"call_id" => other, "text" => "other answer"})
+    assert finish_wait(ctx.alice, ref)["other_mail"]
+    assert %{lines: [_, _, _], answers: [%{id: ^other}]} = Hub.inbox("status-watcher")
+    assert_only_answer_ends(ctx, ctx.alice, start_wait(ctx.alice, ctx.args))
+  end
+
+  test "a full cap lets the watched hold start and end, but keeps other mail waiting", ctx do
+    one_wake()
+    assert {:ok, _, _} = Hub.WakeCap.take({:name, "status-watcher"}, "status-watcher")
+    ref = start_wait(ctx.alice, ctx.args)
+    {_, false} = call_tool(ctx.bob, "say", %{"to" => "status-watcher", "text" => "capped"})
+    {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => ctx.id, "text" => "Hold?"})
+    reply = finish_wait(ctx.alice, ref)
+    assert %{"timed_out" => false, "held" => %{"question" => "Hold?"}} = reply
+    refute reply["other_mail"]
+
+    ref = start_wait(ctx.alice, ctx.args)
+    {_, false} = call_tool(ctx.bob, "progress", %{"call_id" => ctx.id, "text" => "resumed"})
+    reply = finish_wait(ctx.alice, ref)
+    assert %{"timed_out" => false, "progress" => %{"text" => "resumed"}} = reply
+    refute reply["held"]
+    refute reply["other_mail"]
+
+    {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => ctx.id, "text" => "Again?"})
+
+    assert %{"timed_out" => false, "held" => %{"question" => "Again?"}} =
+             status(ctx.alice, ctx.args)
+  end
+
+  test "a read-only wait and its listener share one wake for the same request", ctx do
+    one_wake()
     reader = attach("status-watcher", register: false)
     listener = tool(ctx.alice, "inbox", %{"wait_seconds" => 60})
+    eventually(fn -> Registry.lookup(Hub.Presence, {:waiting, "status-watcher"}) != [] end)
     ref = start_wait(reader, ctx.args)
 
     {_, false} =
@@ -101,6 +220,12 @@ defmodule Hub.StatusWaitTest do
              JSON.decode!(text)
 
     refute text =~ "another job"
+    key = {:name, "status-watcher"}
+    assert Map.has_key?(Hub.WakeCap.full([key]), key)
+
+    ref = start_wait(reader, ctx.args)
+    {_, false} = call_tool(ctx.bob, "say", %{"to" => "status-watcher", "text" => "capped"})
+    assert_only_answer_ends(ctx, reader, ref)
   end
 
   test "progress does not wake a wait, but a hold does, without marking the notice", ctx do
@@ -262,10 +387,14 @@ defmodule Hub.StatusWaitTest do
 
     for who <- [ctx.alice, ctx.bob, ctx.bob, reader], id <- ids do
       {text, false} = call_tool(who, "status", %{"call_id" => id})
+      hint = JSON.decode!(text)["hint"]
 
-      if who == reader,
-        do: assert(JSON.decode!(text)["hint"] =~ "hub --as status-watcher status #{id} --wait"),
-        else: refute(JSON.decode!(text)["hint"])
+      if who == reader do
+        assert hint =~ "hub --as status-watcher status #{id} --wait 50"
+        assert hint =~ "wait_seconds: 50"
+      else
+        refute hint
+      end
     end
 
     assert {_, false} = call_tool(ctx.alice, "status", %{"wait_seconds" => 0})
@@ -337,6 +466,34 @@ defmodule Hub.StatusWaitTest do
     end)
   end
 
+  test "each undelivered notice for the watched call is news about that call", ctx do
+    attach("status-absent")
+    {_, false} = call_tool(ctx.alice, "ask", %{"to" => "status-absent", "request" => "ping"})
+    id = Hub.repo().get_by!(Hub.Call, to_name: "status-absent").id
+    args = %{ctx.args | "call_id" => id}
+    await_dispatches()
+
+    Hub.sweep(DateTime.add(DateTime.utc_now(), Hub.undelivered_after_s() + 1))
+    first = status(ctx.alice, args)
+    assert %{"notice" => "undelivered", "timed_out" => false, "undelivered_at" => _} = first
+    refute first["other_mail"]
+
+    ref = start_wait(ctx.alice, args)
+    Hub.sweep(DateTime.add(DateTime.utc_now(), Hub.undelivered_again_after_s() + 1))
+    second = finish_wait(ctx.alice, ref)
+
+    assert %{"notice" => "undelivered", "timed_out" => false, "still_undelivered_at" => _} =
+             second
+
+    refute second["other_mail"]
+    assert [%{id: ^id}] = Hub.inbox("status-watcher").undelivered
+
+    {_, false} = call_tool(ctx.bob, "say", %{"to" => "status-watcher", "text" => "separate"})
+    other = status(ctx.alice, args)
+    assert other["other_mail"]
+    refute other["notice"]
+  end
+
   test "a note on a request the waiter has wakes a wait", ctx do
     {_, false} = call_tool(ctx.bob, "ask", %{"to" => "status-watcher", "request" => "owed"})
     {_, false} = call_tool(ctx.alice, "inbox", %{})
@@ -365,6 +522,28 @@ defmodule Hub.StatusWaitTest do
     assert_wakes_once(ctx, hold, fn ->
       Hub.Adapter.Session.held_event(Hub.repo().get!(Hub.Call, id))
     end)
+  end
+
+  test "a hold missing from inbox during a retry is still the same hold", ctx do
+    {_, false} = call_tool(ctx.alice, "ask", %{"to" => "status-worker", "request" => "other"})
+    id = String.to_integer(await_event(ctx.bob)["meta"]["call_id"])
+    eventually(fn -> Hub.repo().get!(Hub.Call, id).status == "delivered" end)
+    {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => id, "text" => "Really?"})
+    await_dispatches()
+    assert status(ctx.alice, ctx.args)["other_mail"]
+
+    # Put the next wait between show_held's stamp and its offer.
+    call = from c in Hub.Call, where: c.id == ^id
+    Hub.repo().update_all(call, set: [held_shown_at: DateTime.utc_now()])
+    assert Hub.inbox("status-watcher").held == []
+    ref = start_wait(ctx.alice, ctx.args)
+    Hub.Presence.offer("status-watcher", Hub.Adapter.Session.held_event(Hub.repo().one!(call)))
+    Hub.repo().update_all(call, set: [held_shown_at: nil])
+    assert {:error, :timeout} = recv(ctx.alice, 150)
+
+    {_, false} = call_tool(ctx.bob, "progress", %{"call_id" => id, "text" => "resuming"})
+    {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => id, "text" => "Another question?"})
+    assert finish_wait(ctx.alice, ref)["other_mail"]
   end
 
   test "a call that expires during a wait ends it with that outcome", ctx do
@@ -405,10 +584,39 @@ defmodule Hub.StatusWaitTest do
     attach_welcome(nil, [agent: agent, harness: "claude", secret: nil] ++ opts)
   end
 
-  # It fails: `Hub.Presence.notify_status/3` passes a waiter with no number every offer to its
-  # name, and the inbox of a folder name lists only its present session's (`Hub.inbox/2`). The
-  # wait returns with `other_mail`, and the inbox it points at is empty.
-  @tag skip: "a defect in the hub, not fixed yet: a false other_mail"
+  test "a folder session ending before it takes the watched call is news about that call", ctx do
+    {folder, %{"name" => name}} = folder_session("claude:status-ended-3")
+    {_, false} = call_tool(ctx.alice, "ask", %{"to" => name, "request" => "ping"})
+    id = Hub.repo().get_by!(Hub.Call, to_name: name).id
+    await_dispatches()
+    ref = start_wait(ctx.alice, %{ctx.args | "call_id" => id})
+    :gen_tcp.close(folder)
+    eventually(fn -> not Hub.Presence.online?(name) end)
+    Hub.tell_unheld()
+
+    reply = finish_wait(ctx.alice, ref)
+    assert %{"notice" => "not_running", "timed_out" => false, "status" => "pending"} = reply
+    refute reply["other_mail"]
+    assert [%{id: ^id}] = Hub.inbox("status-watcher").not_running
+  end
+
+  test "an unnumbered folder wait hears an answer bound to the present session", ctx do
+    number = "claude:status-present-4"
+    {reader, %{"name" => name}} = folder_session(number)
+    {_, false} = call_tool(reader, "ask", %{"to" => "status-worker", "request" => "watch"})
+    watched = String.to_integer(await_event(ctx.bob)["meta"]["call_id"])
+    from = %{name: name, kind: "session", session: number}
+    {:ok, other} = Hub.call(%{from: from, to: "status-worker", body: "other"})
+    assert other.from_session == number
+    assert await_event(ctx.bob)["meta"]["call_id"] == to_string(other.id)
+
+    ref = start_wait(reader, %{ctx.args | "call_id" => watched}, name)
+    assert [{_, {nil, _}}] = Registry.lookup(Hub.Presence, {:status, name})
+    {_, false} = call_tool(ctx.bob, "answer", %{"call_id" => other.id, "text" => "present"})
+    assert finish_wait(reader, ref)["other_mail"]
+    assert [%{from_session: ^number, answer: "present"}] = Hub.inbox(name).answers
+  end
+
   test "an answer owed to a folder name's session before does not wake its new session's wait",
        ctx do
     # the first session asks, and ends before the answer
