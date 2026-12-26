@@ -164,7 +164,10 @@ brew upgrade oliver-kriska/agent-hub/agent-hub
 ```
 
 Nothing else. A hub started with `hubd start` notices the new version
-and restarts itself on it. In this order:
+and restarts itself on it. When a release adds something to a harness's own entry, the
+entry keeps working as before, and `hub doctor` names the one setup command that adds it
+(0.1.13: the tool time limit, with `hub setup --opencode` or `hub setup --antigravity`).
+In this order:
 1. **Homebrew** installs the new version and deletes the old version's files at once.
 2. **The running hub** keeps working from memory. Calls between sessions still go through:
    requests, answers and notes.

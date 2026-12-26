@@ -64,7 +64,10 @@ class AgentHub < Formula
       `hubd start` restarts itself on the new version once the turns it runs have ended,
       migrating at start (a copy of the database is made before a migration), and
       running sessions' clients reconnect. HUB_AUTO_RESTART=0 turns the automatic restart
-      off. The details: https://github.com/oliver-kriska/agent-hub/blob/main/docs/hub-brew-install.md
+      off. When a release adds something to a harness's own entry (0.1.13: the tool
+      time limit for OpenCode and Antigravity), the entry keeps working as before and
+      `hub doctor` names the one setup command that adds it.
+      The details: https://github.com/oliver-kriska/agent-hub/blob/main/docs/hub-brew-install.md
 
       With Amp: terminal Amp restarts the plugin by itself after an upgrade (at most twice
       per Amp process, and not while a thread's hub inbox is turned off: then reload it,
