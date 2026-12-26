@@ -265,12 +265,15 @@ defmodule Hub.Proc do
       else: :ok
   end
 
-  @doc "The program `exe` as a turn starts it: a path as it is, a name from this hub's PATH."
+  @doc """
+  The program `exe` as a turn starts it, by its full path or by a name from this hub's PATH: a
+  file that can be run. A folder, a file that is not executable and a path from some other
+  folder are not found: a turn starts in its endpoint's folder, and could only fail there.
+  """
   def find(exe) do
-    cond do
-      String.contains?(exe, "/") and File.exists?(exe) -> {:ok, exe}
-      path = System.find_executable(exe) -> {:ok, path}
-      true -> {:error, "runtime executable not found: #{exe}"}
+    case System.find_executable(exe) do
+      nil -> {:error, "runtime executable not found: #{exe}"}
+      path -> {:ok, path}
     end
   end
 

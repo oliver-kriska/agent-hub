@@ -740,9 +740,9 @@ From a source checkout, the first line is `mix hub.register_codex reviewer SESSI
   each call fails with "codex was not found on the hub's PATH; start the hub where `codex`
   runs, or set HUB_CODEX_BIN to its full path and restart the hub". `HUB_CODEX_BIN` and
   `HUB_AMP_BIN` are read when the hub starts. `hub doctor` (`hub.programs`) and a warning in
-  `hub.log` at the hub's start say it before a call fails. To give a service the PATH, see
-  [Homebrew](hub-brew-install.md#or-start-it-at-login) or, for systemd,
-  `Environment="PATH=VALUE"` in `systemctl --user edit agent-hub.service`.
+  `hub.log` at the hub's start say it before a call fails, also when the hub misses the `node`
+  that a CLI installed with npm needs. To give a service the PATH, see
+  [Homebrew](hub-brew-install.md#or-start-it-at-login) or, for systemd, [Start](#start).
 - **When Codex itself cannot run the turn.** The call fails, with a reason the caller can
   read. Not logged in: "Codex is not
   logged in for the user running the hub; `codex login`, run as that user, fixes it". A

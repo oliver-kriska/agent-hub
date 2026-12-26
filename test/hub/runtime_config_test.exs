@@ -81,8 +81,10 @@ defmodule Hub.RuntimeConfigTest do
 
     assert {app_env[:amp_bin], app_env[:codex_bin]} == {"/opt/b/amp", "/opt/c/codex"}
 
-    Enum.each(~w(HUB_AMP_BIN HUB_CODEX_BIN), &System.delete_env/1)
-    app_env = Config.Reader.merge(prod("config.exs"), prod("runtime.exs"))[:hub]
-    assert {app_env[:amp_bin], app_env[:codex_bin]} == {"amp", "codex"}
+    for unset <- [&System.delete_env/1, &System.put_env(&1, "")] do
+      Enum.each(~w(HUB_AMP_BIN HUB_CODEX_BIN), unset)
+      app_env = Config.Reader.merge(prod("config.exs"), prod("runtime.exs"))[:hub]
+      assert {app_env[:amp_bin], app_env[:codex_bin]} == {"amp", "codex"}
+    end
   end
 end

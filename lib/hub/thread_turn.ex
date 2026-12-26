@@ -229,9 +229,12 @@ defmodule Hub.ThreadTurn do
   from the path in `env` (`HUB_CODEX_BIN`, `HUB_AMP_BIN`, read at start).
   """
   def missing_cli({:error, "runtime executable not found: " <> _}, bin, env) do
-    {:error,
-     "#{bin} #{@not_found}; start the hub where `#{bin}` runs, or set " <>
-       "#{env} to its full path and restart the hub"}
+    todo =
+      if String.contains?(bin, "/"),
+        do: "set #{env} to the full path of a program that can be run, or take it out, and",
+        else: "start the hub where `#{bin}` runs, or set #{env} to its full path and"
+
+    {:error, "#{bin} #{@not_found}; #{todo} restart the hub"}
   end
 
   def missing_cli(result, _bin, _env), do: result

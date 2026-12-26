@@ -54,6 +54,7 @@ defmodule Hub.ProgramsTest do
              "env" => "HUB_CODEX_BIN",
              "by_path" => false,
              "found" => false,
+             "needs" => nil,
              "endpoints" => ["p-codex"]
            }
 
@@ -64,10 +65,63 @@ defmodule Hub.ProgramsTest do
     assert Programs.missing(Programs.seen()) == [codex]
     # named by its path, no PATH is looked at: the warning names the variable
     thread!("p-amp", "amp_thread", @amp, ctx.tmp_dir)
-    assert [{"the file HUB_AMP_BIN names is not there, " <> _, _}, _] = Programs.warnings()
+
+    assert [{"what HUB_AMP_BIN names is not there or cannot be run, " <> _, _}, _] =
+             Programs.warnings()
+
     # by its name: from the PATH
     Application.put_env(:hub, :amp_bin, "sh")
     assert %{"found" => true, "by_path" => false} = row(Programs.seen(), "HUB_AMP_BIN")
+  end
+
+  test "a path that no turn could run is not found, by a turn either", ctx do
+    plain = Path.join(ctx.tmp_dir, "plain")
+    File.write!(plain, "#!/bin/sh\n")
+    # a program by a path from the hub's own folder: a turn starts in another
+    from_here = "script/test-lock.sh"
+    assert {:ok, _} = Hub.Proc.find(Path.expand(from_here))
+
+    for bin <- [ctx.tmp_dir, plain, from_here] do
+      Application.put_env(:hub, :amp_bin, bin)
+      assert %{"found" => false, "by_path" => true} = row(Programs.seen(), "HUB_AMP_BIN"), bin
+
+      assert {:error, "runtime executable not found: " <> _} =
+               Hub.Proc.spawn(bin, [],
+                 cd: ctx.tmp_dir,
+                 stderr_path: Path.join(ctx.tmp_dir, "err")
+               )
+    end
+
+    # a link to a program is one
+    link = Path.join(ctx.tmp_dir, "link")
+    File.ln_s!(ctx.there, link)
+    assert Hub.Proc.find(link) == {:ok, link}
+  end
+
+  test "a script whose own program the hub does not find cannot run a turn", ctx do
+    thread!("p-amp", "amp_thread", @amp, ctx.tmp_dir)
+
+    needs = fn line ->
+      File.write!(ctx.there, line <> "\nrest\n")
+      row(Programs.seen(), "HUB_AMP_BIN")["needs"]
+    end
+
+    for line <- ["#!/usr/bin/env no-such-node", "#!/usr/bin/env -S no-such-node --flag"] do
+      assert needs.(line) == "no-such-node"
+      assert [%{"program" => "amp", "found" => true}] = Programs.missing(Programs.seen())
+
+      assert [
+               {"`amp` needs `no-such-node`, which is not found on the hub's own PATH, " <> _,
+                fix}
+             ] =
+               Programs.warnings()
+
+      assert fix =~ "with the folder of `no-such-node` on its PATH"
+    end
+
+    # one it finds; a program by its path; an option it does not know; no script
+    for line <- ["#!/usr/bin/env sh", "#!/bin/sh", "#!/usr/bin/env -i no-such-node", "\x7fELF"],
+        do: assert(needs.(line) == nil, line)
   end
 
   test "the hub's `held` answer carries them, without a path", ctx do
@@ -104,16 +158,18 @@ defmodule Hub.ProgramsTest do
 
     assert line =~ "[warning] hub: `no-such-codex` is not found on the hub's own PATH, "
     assert line =~ "for p-codex-1, p-codex-2, p-codex-3, p-codex-4, p-codex-5 and 2 more; "
-    assert line =~ "set HUB_CODEX_BIN to its full path, and restart the hub"
+
+    assert line =~
+             "set HUB_CODEX_BIN to its full path, and restart the hub when no turn is running"
   end
 
   defp codex_id(i), do: String.replace_suffix(@codex, "2", "#{i}")
 
   test "what to do names how this hub is run" do
-    row = %{"program" => "amp", "env" => "HUB_AMP_BIN", "by_path" => false}
+    row = %{"program" => "amp", "env" => "HUB_AMP_BIN", "by_path" => false, "found" => false}
 
     assert Programs.fix(row, Programs.service("sh.brew.agent-hub")) =~
-             "then run `brew services restart agent-hub`"
+             "and run `brew services restart agent-hub` when no turn is running"
 
     assert Programs.service("homebrew.mxcl.agent-hub") == "homebrew"
     # a terminal's own, another job's, none
@@ -122,7 +178,15 @@ defmodule Hub.ProgramsTest do
 
     assert Programs.fix(row, nil) =~ "start the hub where `amp` runs, or set HUB_AMP_BIN"
 
+    # the variable is where Homebrew reads it, with and without XDG_CONFIG_HOME
     assert Programs.fix(%{row | "by_path" => true}, "homebrew") =~
-             "set HUB_AMP_BIN to the full path of `amp`, or take it out"
+             ~r"\Aset HUB_AMP_BIN in ~/.homebrew/.+XDG_CONFIG_HOME.+ to the full path of a program"
+
+    assert Programs.fix(%{row | "by_path" => true}, nil) =~
+             "set HUB_AMP_BIN to the full path of a program that can be run, or take it out"
+
+    # found by its path, without its `node`: the PATH, not the variable
+    node = Map.merge(row, %{"by_path" => true, "found" => true, "needs" => "node"})
+    assert Programs.fix(node, "homebrew") =~ "prints in a shell where `node` runs"
   end
 end

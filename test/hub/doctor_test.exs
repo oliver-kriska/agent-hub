@@ -562,7 +562,7 @@ defmodule Hub.DoctorTest do
 
       assert fix ==
                "install `codex` where the hub finds it, or set HUB_CODEX_BIN to its full path and " <>
-                 "restart the hub, or take the endpoint out: hubctl hub.unregister NAME"
+                 "run `brew services restart agent-hub` when no turn is running, or take the endpoint out: hubctl hub.unregister NAME"
     end
 
     test "one named by its path and one by its name, both missing: a fix for each", ctx do
@@ -574,8 +574,22 @@ defmodule Hub.DoctorTest do
                  %{codex_exe: "/x/bin/codex"}
                )
 
-      assert found =~ "`amp` NOT found where HUB_AMP_BIN names it, so"
-      assert fix =~ ~r/\Aset HUB_AMP_BIN to the full path of .+; put the line `PATH=`/
+      assert found =~ "`amp` NOT found where HUB_AMP_BIN names it (or it cannot be run), so"
+      assert fix =~ ~r/\Aset HUB_AMP_BIN in .+ to the full path of .+; put the line `PATH=`/
+    end
+
+    test "one found without the `node` it needs: a warning, whatever this shell finds", ctx do
+      assert %{status: :warn, found: found, fix: fix} =
+               programs!(ctx, %{}, %{
+                 "found" => true,
+                 "needs" => "node",
+                 "endpoints" => ["codex-a"]
+               })
+
+      assert found =~
+               "`codex` found, but NOT the `node` it needs, so it cannot run a turn for codex-a"
+
+      assert fix =~ "prints in a shell where `node` runs"
     end
 
     test "a hub that does not say: skipped", ctx do
@@ -1301,8 +1315,31 @@ defmodule Hub.DoctorTest do
         |> Enum.sort()
       end
 
+      # an endpoint whose program this hub does not have
+      codex = Application.get_env(:hub, :codex_bin)
+      Application.put_env(:hub, :codex_bin, "no-such-codex")
+
+      on_exit(fn ->
+        if codex,
+          do: Application.put_env(:hub, :codex_bin, codex),
+          else: Application.delete_env(:hub, :codex_bin)
+      end)
+
+      {:ok, _} =
+        Hub.register(%{
+          name: "codex-a",
+          kind: "codex_thread",
+          address: "01a2b3c4-0000-7000-8000-000000000002",
+          cwd: ctx.tmp_dir
+        })
+
       before = {tables.(), presence.()}
       checks = Hub.Doctor.checks(opts(ctx, %{socket: Hub.Socket.socket_path()}))
+
+      assert %{status: :warn, found: programs} = by_id(checks, "hub.programs")
+
+      assert programs =~
+               "`no-such-codex` NOT found on its PATH, so it cannot run a turn for codex-a"
 
       assert %{status: :ok} = by_id(checks, "hub.answers")
       assert %{status: s, fix: fix} = by_id(checks, "hub.build")

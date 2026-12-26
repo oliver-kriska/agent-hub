@@ -548,13 +548,19 @@ defmodule Hub.Doctor do
   defp program(%{"program" => name, "found" => found?, "endpoints" => []}, _opts),
     do: "`#{name}` #{if found?, do: "found", else: "not found"} (no endpoint needs it)"
 
+  defp program(%{"program" => name, "needs" => needs, "endpoints" => names}, _opts)
+       when is_binary(needs),
+       do:
+         "`#{name}` found, but NOT the `#{needs}` it needs, so it cannot run a turn for " <>
+           Hub.Programs.listed(names)
+
   defp program(%{"program" => name, "found" => true, "endpoints" => names}, _opts),
     do: "`#{name}` found (for #{Hub.Programs.listed(names)})"
 
   defp program(%{"program" => name, "endpoints" => names} = row, opts) do
     here =
       case here(row, opts) do
-        nil -> if(row["by_path"], do: " where #{row["env"]} names it", else: " on its PATH")
+        nil -> named(row)
         true -> " on its PATH (this shell finds it)"
         false -> " on its PATH (this shell does not find it either)"
       end
@@ -562,16 +568,21 @@ defmodule Hub.Doctor do
     "`#{name}` NOT found#{here}, so it cannot run a turn for #{Hub.Programs.listed(names)}"
   end
 
+  defp named(%{"by_path" => true, "env" => env}),
+    do: " where #{env} names it (or it cannot be run)"
+
+  defp named(_row), do: " on its PATH"
+
   # whether this process finds the program by its name; nil: the hub was given another one
   defp here(%{"by_path" => false, "program" => "amp"}, opts), do: is_binary(opts[:amp_exe])
   defp here(%{"by_path" => false, "program" => "codex"}, opts), do: is_binary(opts[:codex_exe])
   defp here(_row, _opts), do: nil
 
   defp program_fix(row, service, opts) do
-    if here(row, opts) == false,
+    if row["found"] == false and here(row, opts) == false,
       do:
         "install `#{row["program"]}` where the hub finds it, or set #{row["env"]} to its full path " <>
-          "and restart the hub, or take the endpoint out: " <>
+          "and #{Hub.Programs.restart(service)}, or take the endpoint out: " <>
           String.replace(opts.command, "hub.setup", "hub.unregister NAME"),
       else: Hub.Programs.fix(row, service)
   end

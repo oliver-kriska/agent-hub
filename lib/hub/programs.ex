@@ -16,7 +16,8 @@ defmodule Hub.Programs do
 
   @doc """
   One row for each kind of thread the hub can run: the `program`, the variable that can name it
-  by path (`env`; `by_path`: it does), whether the hub found it, and the `endpoints` that need
+  by path (`env`; `by_path`: it does), whether the hub found it, what it `needs` that the hub
+  does not find (`node`, for a CLI installed with npm; else nil), and the `endpoints` that need
   it. String keys: the row goes over the socket as it is.
   """
   def seen do
@@ -30,38 +31,78 @@ defmodule Hub.Programs do
 
     for runtime <- runtimes do
       {bin, env} = runtime.program()
+      program = Hub.Proc.find(bin)
 
       %{
         "program" => Path.basename(bin),
         "env" => env,
         "by_path" => String.contains?(bin, "/"),
-        "found" => match?({:ok, _}, Hub.Proc.find(bin)),
+        "found" => match?({:ok, _}, program),
+        "needs" => needs(program),
         "endpoints" => Map.get(endpoints, runtime.kind(), [])
       }
     end
   end
 
+  # What `env` is to start a script with (`#!/usr/bin/env node`), if the hub does not find that:
+  # such a turn ends at once with exit 127. Any other first line says nothing.
+  defp needs({:ok, path}) do
+    with {:ok, "#!" <> _ = head} <- File.open(path, [:read], &IO.binread(&1, 200)),
+         [_, program] <-
+           Regex.run(~r{\A#!\s*/usr/bin/env\s+(?:-S\s+)?([a-zA-Z][\w.+-]*)\s}, head),
+         nil <- System.find_executable(program) do
+      program
+    else
+      _ -> nil
+    end
+  end
+
+  defp needs(_not_found), do: nil
+
   @doc "The `seen/0` rows whose endpoints cannot run a turn."
-  def missing(rows),
-    do: for(%{"found" => false, "endpoints" => [_ | _]} = row <- rows, do: row)
+  def missing(rows) do
+    for %{"endpoints" => [_ | _]} = row <- rows,
+        row["found"] == false or is_binary(row["needs"]),
+        do: row
+  end
+
+  # true with and without XDG_CONFIG_HOME, which this process cannot know of the user's shell
+  @brew_env "~/.homebrew/services/agent-hub.env (if you set `XDG_CONFIG_HOME`: " <>
+              "homebrew/services/agent-hub.env in that folder)"
 
   @doc "What to do about a `missing/1` row of a hub that `service` runs (`service/0`)."
-  def fix(%{"by_path" => true, "program" => program, "env" => env}, _service),
-    do:
-      "set #{env} to the full path of `#{program}`, or " <>
-        "take it out, and restart the hub"
+  def fix(%{"by_path" => true, "found" => false, "env" => env}, service) do
+    where = if service == "homebrew", do: " in #{@brew_env}"
 
-  def fix(_row, "homebrew"),
-    do:
-      "put the line `PATH=` with what `echo $PATH` prints in your shell into " <>
-        "~/.homebrew/services/agent-hub.env (\"Or start it at login\" in " <>
-        "docs/hub-brew-install.md), then run `brew services restart agent-hub`"
+    "set #{env}#{where} to the full path of a program that can be run, or take it out, and " <>
+      restart(service)
+  end
 
-  def fix(%{"program" => program, "env" => env}, _service),
+  def fix(row, "homebrew"),
     do:
-      "start the hub where `#{program}` runs, or set #{env} to its full path, and restart the " <>
-        "hub (a service has a PATH of its own: \"Where `codex` comes from\" in " <>
-        "docs/hub-reference.md)"
+      "put the line `PATH=` with what `echo \"$PATH\"` prints in a shell where " <>
+        "`#{row["needs"] || row["program"]}` runs into #{@brew_env}, and " <>
+        "#{restart("homebrew")} (\"Or start it at login\" in the hub's Homebrew guide)"
+
+  def fix(%{"needs" => needs}, _service) when is_binary(needs),
+    do:
+      "restart the hub, when no turn is running, with the folder of `#{needs}` on its PATH: " <>
+        own_path()
+
+  def fix(%{"program" => program, "env" => env}, service),
+    do:
+      "start the hub where `#{program}` runs, or set #{env} to its full path, and " <>
+        "#{restart(service)}: " <> own_path()
+
+  defp own_path,
+    do: "a service has a PATH of its own (\"Where `codex` comes from\" in the hub's reference)"
+
+  # a turn that runs is interrupted by a restart
+  @doc false
+  def restart("homebrew"),
+    do: "run `brew services restart agent-hub` when no turn is running"
+
+  def restart(_service), do: "restart the hub when no turn is running"
 
   @doc "\"homebrew\" when `brew services` runs this hub, else nil."
   # launchd gives a job its own label in this variable; the second is an older Homebrew's
@@ -76,7 +117,12 @@ defmodule Hub.Programs do
     end
   end
 
-  defp not_found(%{"by_path" => true, "env" => env}), do: "the file #{env} names is not there"
+  defp not_found(%{"program" => program, "needs" => needs}) when is_binary(needs),
+    do: "`#{program}` needs `#{needs}`, which is not found on the hub's own PATH"
+
+  defp not_found(%{"by_path" => true, "env" => env}),
+    do: "what #{env} names is not there or cannot be run"
+
   defp not_found(%{"program" => program}), do: "`#{program}` is not found on the hub's own PATH"
 
   @doc "`{found, fix}` for each program that is missing now: `Hub.LogFile` logs it at the start."

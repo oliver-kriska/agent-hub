@@ -66,7 +66,9 @@ if config_env() != :test do
       log_dir: Path.join(home, "logs")
   end
 
-  # the agent CLIs by path, for a hub started where they are not on PATH
-  if bin = System.get_env("HUB_AMP_BIN"), do: config(:hub, amp_bin: bin)
-  if bin = System.get_env("HUB_CODEX_BIN"), do: config(:hub, codex_bin: bin)
+  # the agent CLIs by path, for a hub started where they are not on PATH; empty is not set
+  for {key, env} <- [amp_bin: "HUB_AMP_BIN", codex_bin: "HUB_CODEX_BIN"],
+      bin = System.get_env(env),
+      bin != "",
+      do: config(:hub, [{key, bin}])
 end
