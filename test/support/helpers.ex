@@ -76,6 +76,8 @@ defmodule Hub.Test.Helpers do
     # the waits, not the hub's start (`Hub.Presence.listened_since/0`)
     if :ets.whereis(Hub.Listened) != :undefined,
       do: :ets.match_delete(Hub.Listened, {{:_, :_}, :_, :_, :_, :_})
+
+    if :ets.whereis(Hub.StatusReads) != :undefined, do: :ets.delete_all_objects(Hub.StatusReads)
   end
 
   @doc "Wait for dispatches and then the history writes they queued before counting ledger rows."

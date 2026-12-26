@@ -248,35 +248,52 @@ defmodule Hub.Presence do
 
   # Separate from listeners: the task watching a call never takes an offer, even when the
   # session's listener reads and marks it before the task gets to run. No event text crosses.
-  def watch_status(ep, id) do
-    Registry.register(__MODULE__, {:status, ep.name}, {Hub.Numbers.of(ep), to_string(id)})
+  def watch_status(name, number, id) do
+    Registry.register(__MODULE__, {:status, name}, {number, to_string(id)})
   end
 
   defp notify_status(name, event, to) do
     for {pid, {number, id}} <- lookup({:status, name}), for?(to, number, nil) do
       case event["meta"] do
+        %{"quiet" => true} ->
+          :ok
+
         %{"call_id" => ^id, "kind" => "request"} ->
           :ok
 
-        %{"call_id" => ^id, "kind" => kind} when kind in ~w(answer cancelled held) ->
+        %{"call_id" => ^id, "kind" => "held"} ->
+          send(pid, {:held, event["meta"]["held_at"]})
+
+        %{"call_id" => ^id, "kind" => kind} when kind in ~w(answer cancelled) ->
           send(pid, :changed)
 
+        %{"kind" => kind, "call_id" => cid} = meta ->
+          send(
+            pid,
+            {:other_mail, {kind, cid, meta["note_id"] || meta["held_at"] || meta["notice"]}}
+          )
+
         _ ->
-          send(pid, :other_mail)
+          :ok
       end
     end
   end
 
-  # A CLI invocation opens a new connection each time. Remember just the last open call
-  # read by a session, for no longer than its listener history.
+  # CLI invocations reconnect. Keep per-call reads and mail identities (never bodies)
+  # for no longer than the session's listener history.
   def repeated_status?(ep, id) do
     guard(fn ->
-      key = {ep.name, Hub.Numbers.of(ep)}
-      previous = :ets.lookup(Hub.StatusReads, key)
-      :ets.insert(Hub.StatusReads, {key, id, DateTime.utc_now()})
-      match?([{_, ^id, _}], previous)
+      key = {:read, ep.name, Hub.Numbers.of(ep), id}
+      previous = :ets.member(Hub.StatusReads, key)
+      :ets.insert(Hub.StatusReads, {key, true, DateTime.utc_now()})
+      previous
     end)
   end
+
+  def status_mail(key), do: :ets.lookup_element(Hub.StatusReads, key, 2, MapSet.new())
+
+  def remember_status_mail(key, items),
+    do: :ets.insert(Hub.StatusReads, {key, items, DateTime.utc_now()})
 
   # -- what a session's waits were (in memory, `Hub.Listened`) ---------------------------------
   #
@@ -599,7 +616,12 @@ defmodule Hub.Presence do
 
   @doc "An answer offered only to `name`'s connections whose `ask` waits for it (the first round)."
   def offer_waiting(name, event, to \\ :any) do
-    notify_status(name, event, to)
+    # A caller's own cancel or replacement closes its wait without leaving any mail.
+    for {pid, {number, id}} <- lookup({:status, name}),
+        id == event["meta"]["call_id"],
+        for?(to, number, nil),
+        do: send(pid, :changed)
+
     length(offer_each(name, event, :waiting, to))
   end
 

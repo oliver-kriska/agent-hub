@@ -124,13 +124,14 @@ defmodule Hub.Adapter.Session do
         # the second notice (`Hub.undelivered_again/1`) and the last (`Hub.undelivered_last/1`):
         # other items, not repeats of the first to a client that drops an event it has shown
         # by its meta
-        |> Map.merge(notice(call))
+        |> Map.merge(undelivered_notice(call))
     }
   end
 
-  defp notice(%{last_undelivered_at: %DateTime{}}), do: %{"notice" => "last"}
-  defp notice(%{still_undelivered_at: %DateTime{}}), do: %{"notice" => "again"}
-  defp notice(_call), do: %{}
+  @doc false
+  def undelivered_notice(%{last_undelivered_at: %DateTime{}}), do: %{"notice" => "last"}
+  def undelivered_notice(%{still_undelivered_at: %DateTime{}}), do: %{"notice" => "again"}
+  def undelivered_notice(_call), do: %{}
 
   @doc "Told to the caller once when the session that has its call is not running (`Hub.not_running/2`)."
   def not_running_event(call) do
