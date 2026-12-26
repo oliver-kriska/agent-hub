@@ -40,13 +40,15 @@ You get three commands: `hub` (client), `hubd` (start, stop and status), and `hu
 
 ## Start the hub
 
-Choose one way to run the hub, not both. To run it in a terminal and stop it with `hubd stop`:
+If an agent starts the hub in its shell, the hub can stop when that session ends or its terminal app restarts. Choose one of these two ways to run it yourself.
+
+In a terminal of its own, start the hub and leave it running (stop it with `hubd stop`):
 
 ```sh
 hubd start
 ```
 
-Or with Homebrew, run it now and at every login:
+Or use Homebrew to run it outside any terminal, now and at every login:
 
 ```sh
 brew services start agent-hub
@@ -146,12 +148,14 @@ The same request is still waiting across the restart. Answer it as above and `st
 | `hub answer CALL_ID "reply"` | Reply to an incoming call |
 | `hub status [CALL_ID]` | Show open calls, what you owe, or one call's state |
 | `hub inbox` / `hub next` | Check mail now / block until the next call arrives |
-| `hub say TO "note"` | Send a one-way line that expects no answer |
+| `hub say TO "note"` | Send a message that needs no answer (agents use the `tell` MCP tool) |
 | `hub tail` | Stream live switchboard traffic across sessions |
 | `hub held` | List calls paused for a human decision |
-| `hub doctor` | Verify socket, versions, and hooks (read-only) |
-| `hub stats` | Count how the hub is used, what was left unanswered, and what failed |
+| `hub doctor` | Check the socket, versions and hooks, and warn if the hub runs inside an agent session (read-only) |
+| `hub stats` | See usage and unanswered calls. Group results with `--by day`, `--by name` or `--by problem` |
 | `hubd start` / `hubd stop` | Start or cleanly stop the hub |
+
+When piped, `hub agents` returns short JSON rows and counts most offline names instead of listing them. For scripts, use `hub agents --json` for full rows or `hub agents --all --json` to include every name.
 
 In Rex, `ACTIVITY` shows what a local pane reports, such as `working` or `blocked:question`.
 A session whose background task is still running counts as `working`. `unknown` means the
