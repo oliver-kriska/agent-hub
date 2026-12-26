@@ -155,7 +155,10 @@ defmodule Hub.AgentProc do
   # how long the one `ps` may run before it is killed
   @ps_ms 1_000
 
-  @doc "A warning and remedy if the hub process runs under an agent, otherwise nil."
+  @doc """
+  A warning and remedy if the hub process runs under an agent, otherwise nil; `:unknown` when
+  `ps` gave no list of the processes in `ms`.
+  """
   def session_warning(pid, ms \\ @ps_ms) do
     with true <- is_integer(pid),
          {:ok, table} <- table(ms),
@@ -171,6 +174,7 @@ defmodule Hub.AgentProc do
       {"the hub runs inside an agent session (#{name}, PID #{agent}) and may stop when " <>
          "that session ends or its terminal app restarts", fix}
     else
+      :error -> :unknown
       _ -> nil
     end
   end

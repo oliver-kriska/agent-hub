@@ -2603,7 +2603,8 @@ What it looks at:
   `HUB_SOCKET` or `hub doctor --socket PATH` naming another socket it checks that one,
   as the client does, and says so. `hub.session` warns only when `ps` shows an agent
   (`claude`, `codex`, `amp`, `opencode` or `agy`) above the process answering on that socket.
-  It names the agent and its PID. An agent visible only as `node` or another runtime can
+  It names the agent and its PID, and is `skipped` when `ps` gives no list of the processes in
+  time, as on a very busy machine. An agent visible only as `node` or another runtime can
   go undetected: this check reads neither command arguments nor environment variables.
 - **Leftover hook runs** (`hub.leftovers`, a `warn`). A hub hook of Antigravity, Codex or
   OpenCode ends within seconds. Up to 0.1.11 an Antigravity hook could stay until the machine

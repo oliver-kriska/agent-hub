@@ -172,13 +172,24 @@ defmodule Hub.ProgramsTest do
       assert [%{"program" => "amp", "found" => true}] = Programs.missing(Programs.seen())
 
       assert [
-               {"`amp` needs `no-such-node`, which is not found on the hub's own PATH, " <> _,
-                fix}
+               {"`amp` (where HUB_AMP_BIN names it) needs `no-such-node`, " <>
+                  "which is not found on the hub's own PATH, " <> _, fix}
              ] =
                Programs.warnings()
 
       assert fix =~ "with the folder of `no-such-node` on its PATH"
     end
+
+    # the file's name, where it is not the program's
+    other = Path.join(ctx.tmp_dir, "amp-2.sh")
+    File.write!(other, "#!/usr/bin/env no-such-node\n")
+    File.chmod!(other, 0o755)
+    Application.put_env(:hub, :amp_bin, other)
+
+    assert [{"`amp` (where HUB_AMP_BIN names it, the file `amp-2.sh`) needs " <> _, _}] =
+             Programs.warnings()
+
+    Application.put_env(:hub, :amp_bin, ctx.there)
 
     # one it finds; a program by its path; an option it does not know; no script
     for line <- ["#!/usr/bin/env sh", "#!/bin/sh", "#!/usr/bin/env -i no-such-node", "\x7fELF"],
@@ -207,7 +218,8 @@ defmodule Hub.ProgramsTest do
       assert [{why, fix}] = Programs.warnings()
 
       assert why =~
-               "`amp` cannot start: the `#{name}` its first line names by its path is not there or cannot be run"
+               "`amp` (where HUB_AMP_BIN names it) cannot start: the `#{name}` its first line " <>
+                 "names by its path is not there or cannot be run"
 
       # another PATH would not help, and the hub looks again at every turn
       refute fix =~ "PATH"

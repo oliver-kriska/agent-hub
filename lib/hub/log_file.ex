@@ -268,7 +268,7 @@ defmodule Hub.LogFile do
     # Once at startup, without holding up the hub for ps.
     case Hub.AgentProc.session_warning(String.to_integer(System.pid())) do
       {found, fix} -> Logger.warning("hub: #{found}; #{fix}")
-      nil -> :ok
+      none when none in [nil, :unknown] -> :ok
     end
 
     programs()

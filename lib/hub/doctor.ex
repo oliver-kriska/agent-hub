@@ -246,8 +246,8 @@ defmodule Hub.Doctor do
     end
   end
 
-  defp no_list,
-    do: check("hub.leftovers", :skipped, "not known: `ps` gave no list of the processes", nil)
+  defp no_list, do: check("hub.leftovers", :skipped, no_ps_list(), nil)
+  defp no_ps_list, do: "not known: `ps` gave no list of the processes"
 
   defp leftovers_check({[], []}),
     do: check("hub.leftovers", :ok, "no hub hook run was left behind", nil)
@@ -457,10 +457,12 @@ defmodule Hub.Doctor do
     end
   end
 
-  # Leave time for the other hub checks even after a slow answer. No evidence, no warning.
+  # Leave time for the other hub checks even after a slow answer. No evidence, no warning; but
+  # no list of the processes is said, or a busy machine would read as a hub that is fine.
   defp session_check(%{"type" => "held_list"}, pid, opts) do
     case Hub.AgentProc.session_warning(pid, opts[:ps_ms] || 300) do
       {found, fix} -> [check("hub.session", :warn, found, fix)]
+      :unknown -> [check("hub.session", :skipped, no_ps_list() <> " in time", nil)]
       nil -> []
     end
   end
@@ -650,14 +652,9 @@ defmodule Hub.Doctor do
   defp named(%{"by_path" => true} = row), do: "#{by_path(row)} (or it cannot be run)"
   defp named(_row), do: " on its PATH"
 
-  # The hub's answer holds no path: the variable that has it, and the file's name where that is
-  # not the program's.
-  defp by_path(%{"by_path" => true, "env" => env, "program" => name} = row) do
-    file = row["file"]
-    " where #{env} names it" <> if(file in [nil, name], do: "", else: ", the file `#{file}`")
+  defp by_path(row) do
+    if named = Hub.Programs.named_by(row), do: " " <> named, else: ""
   end
-
-  defp by_path(_row), do: ""
 
   # whether this process finds the program by its name; nil: the hub was given another one
   defp here(%{"by_path" => false, "program" => "amp"}, opts), do: is_binary(opts[:amp_exe])

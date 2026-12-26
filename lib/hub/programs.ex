@@ -146,16 +146,32 @@ defmodule Hub.Programs do
   def no_interpreter(needs),
     do: "the `#{needs}` its first line names by its path is not there or cannot be run"
 
-  defp not_found(%{"program" => program, "needs" => needs, "needs_by_path" => true}),
-    do: "`#{program}` cannot start: " <> no_interpreter(needs)
+  @doc """
+  Where the program of a `seen/0` row comes from when a variable names it by a path: the
+  variable, and the file's name where that is not the program's (a row holds no path). Else nil.
+  """
+  def named_by(%{"by_path" => true, "env" => env, "program" => program} = row) do
+    file = row["file"]
+    "where #{env} names it" <> if(file in [nil, program], do: "", else: ", the file `#{file}`")
+  end
 
-  defp not_found(%{"program" => program, "needs" => needs}) when is_binary(needs),
-    do: "`#{program}` needs `#{needs}`, which is not found on the hub's own PATH"
+  def named_by(_row), do: nil
+
+  defp not_found(%{"needs" => needs, "needs_by_path" => true} = row),
+    do: "#{named(row)} cannot start: " <> no_interpreter(needs)
+
+  defp not_found(%{"needs" => needs} = row) when is_binary(needs),
+    do: "#{named(row)} needs `#{needs}`, which is not found on the hub's own PATH"
 
   defp not_found(%{"by_path" => true, "env" => env}),
     do: "what #{env} names is not there or cannot be run"
 
   defp not_found(%{"program" => program}), do: "`#{program}` is not found on the hub's own PATH"
+
+  defp named(%{"program" => program} = row) do
+    named = named_by(row)
+    "`#{program}`" <> if(named, do: " (#{named})", else: "")
+  end
 
   @doc "`{found, fix}` for each program that is missing now: `Hub.LogFile` logs it at the start."
   def warnings do

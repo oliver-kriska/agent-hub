@@ -24,13 +24,19 @@ defmodule Hub.WakeCapTest do
     :ok
   end
 
-  defp cap(max, window_ms \\ @window) do
+  # The counter's half second (`wake_cap_timeout_ms`) is too short for a busy machine: past it, a
+  # wake is not counted. Only the test of that limit keeps it.
+  defp cap(max, window_ms \\ @window, timeout_ms \\ 60_000) do
     old = Application.get_env(:hub, :hub)
 
     Application.put_env(
       :hub,
       :hub,
-      Keyword.merge(old, max_wakes_per_hour: max, wake_window_ms: window_ms)
+      Keyword.merge(old,
+        max_wakes_per_hour: max,
+        wake_window_ms: window_ms,
+        wake_cap_timeout_ms: timeout_ms
+      )
     )
 
     on_exit(fn -> Application.put_env(:hub, :hub, old) end)
@@ -1413,7 +1419,7 @@ defmodule Hub.WakeCapTest do
   end
 
   test "a counter that does not answer holds nothing: the item goes out, the connection lives" do
-    cap(1)
+    cap(1, @window, 500)
     p = attach("w", push: true, push_kinds: @kinds)
     :sys.suspend(Hub.WakeCap)
     on_exit(fn -> if Process.whereis(Hub.WakeCap), do: :sys.resume(Hub.WakeCap) end)

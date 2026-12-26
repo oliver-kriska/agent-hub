@@ -353,6 +353,15 @@ defmodule Hub.DoctorTest do
     assert Hub.Doctor.exit_status([warning]) == 0
   end
 
+  test "hub.session: said when `ps` gives no list in time, not left out", ctx do
+    fake_hub(ctx, %{"type" => "held_list", "build" => "agent-hub 9"})
+    checks = Hub.Doctor.checks(opts(ctx, %{ps_ms: 0}))
+
+    assert %{status: :skipped, found: found, fix: nil} = by_id(checks, "hub.session")
+    assert found == "not known: `ps` gave no list of the processes in time"
+    assert Hub.Doctor.exit_status([by_id(checks, "hub.session")]) == 0
+  end
+
   test "a socket that never answers: a fail line within the time limit, not a hang", ctx do
     socket = Path.join(ctx.data, "hub.sock")
     {:ok, listen} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
