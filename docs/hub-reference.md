@@ -1938,7 +1938,7 @@ session's connections hear counts, and those with no session number, which are o
 too; when another session of bob listens, the sentence says that one does not take it.
 
 An `ask` without a wait, and `status`, carry the same as JSON, `callee`: `state` (`waiting`,
-`push`, `wake_cap`, `listener_ended`, `no_listener`, `offline`, `antigravity`, `thread` for
+`push`, `status_wait`, `wake_cap`, `listener_ended`, `no_listener`, `offline`, `antigravity`, `thread` for
 an Amp or Codex thread the hub runs), `sentence`, and the times known (`held_until`,
 `last_active_at`, `listener_since`, `listener_ended_at`, `listener_ended`: `delivered`,
 `closed`, `timeout` or `cancelled`). "Last active" (`last_active_at`) is the last time bob

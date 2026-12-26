@@ -705,6 +705,8 @@ defmodule Hub.Tools do
   defp announce(name, %{took_over: true} = info) do
     holders = Hub.Presence.holders(name)
     Enum.each(holders, &send(&1, :taken_over))
+    # Read-only connections aren't holders. Wake their waits to recheck the secret now.
+    Enum.each(Hub.Presence.holders({:status, name}), &send(&1, :changed))
 
     Hub.log(nil, "endpoint_taken_over", registry(), nil, %{
       name: name,
@@ -2724,10 +2726,10 @@ defmodule Hub.Tools do
   def callee(%Call{to_kind: "session", to_name: to, to_session: number} = call, at) do
     reach = Hub.Presence.reach(to, number)
     online? = if number, do: number in reach.numbers, else: Hub.Presence.online?(to)
-    who = callee_who(to, number, reach)
     turn = turn(to, number, reach)
     held_until = held_until(to, reach)
     watchers = if reach.listening == "none", do: Hub.Presence.status_watchers(call), else: []
+    who = callee_who(to, number, if(watchers == [], do: reach, else: %{by: watchers}))
     # the cap of every session that could take it, when nothing listens now (`capped/3`)
     capped = capped(to, number, %{reach | numbers: reach.numbers ++ watchers})
 
@@ -2753,7 +2755,10 @@ defmodule Hub.Tools do
           sentence = "#{who} is in `status --wait` for another call"
 
           if capped do
-            {"status_wait", sentence <> capped_sentence(capped), nil}
+            {"status_wait",
+             sentence <>
+               ". It is over its wake cap: the wait can signal new mail only once a wake " <>
+               "frees, about #{clock(capped)} UTC. An `inbox` read takes this at once.", nil}
           else
             {"status_wait",
              sentence <> ": the wait signals new mail; it reads this at its next `inbox`.", nil}

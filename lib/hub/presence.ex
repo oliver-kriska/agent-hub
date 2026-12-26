@@ -260,6 +260,11 @@ defmodule Hub.Presence do
         is_nil(to) or is_binary(number) or Hub.inbox_number(name) in [nil, to],
         uniq: true,
         do: number
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      require Logger
+      Logger.error("hub: checking status waits for #{name} failed: #{Exception.message(e)}")
+      []
   end
 
   defp notify_status(name, event, to) do

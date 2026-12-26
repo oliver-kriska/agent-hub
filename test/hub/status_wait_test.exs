@@ -121,6 +121,16 @@ defmodule Hub.StatusWaitTest do
     assert status(next, ctx.args)["answer"] == "private answer"
   end
 
+  test "takeover ends a read-only wait while the watched call is still open", ctx do
+    reader = attach("status-watcher", register: false)
+    ref = start_wait(reader, %{ctx.args | "wait_seconds" => 600})
+    attach("status-watcher", takeover: true)
+    assert {why, true} = await_result(reader, ref)
+    assert why =~ "taken over"
+    call = %Hub.Call{to_kind: "session", to_name: "status-watcher"}
+    eventually(fn -> Hub.Tools.callee(call).state != "status_wait" end)
+  end
+
   defp one_wake(window_ms \\ 3_600_000) do
     old = Application.fetch_env!(:hub, :hub)
 
@@ -152,7 +162,10 @@ defmodule Hub.StatusWaitTest do
     assert sentence =~ "inbox"
     assert Hub.callee_state(call) =~ "status --wait"
     assert {:ok, _, _} = Hub.WakeCap.take({:name, call.to_name}, call.to_name)
-    assert Hub.Tools.callee(call, :status).sentence =~ "over its wake cap"
+    capped = Hub.Tools.callee(call, :status).sentence
+    assert capped =~ "over its wake cap"
+    assert capped =~ "signal"
+    refute capped =~ "wait's own time ends"
     assert_only_answer_ends(ctx, reader, ref)
   end
 
@@ -745,6 +758,22 @@ defmodule Hub.StatusWaitTest do
     refute reply["other_mail"]
   end
 
+  test "an unavailable folder lookup does not break the sender's request" do
+    Hub.Presence.watch_status("status-reader", nil, 1)
+    call = %Hub.Call{id: 2, to_name: "status-reader", to_session: "claude:current"}
+    assert Hub.Presence.status_watchers(call) == [nil]
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      Hub.repo().query!("CREATE TEMP TABLE hub_endpoints (id INTEGER)")
+
+      try do
+        assert Hub.Presence.status_watchers(call) == []
+      after
+        Hub.repo().query!("DROP TABLE temp.hub_endpoints")
+      end
+    end)
+  end
+
   test "an unnumbered folder wait hears an answer bound to the present session", ctx do
     number = "claude:status-present-4"
     {reader, %{"name" => name}} = folder_session(number)
@@ -757,6 +786,10 @@ defmodule Hub.StatusWaitTest do
 
     ref = start_wait(reader, %{ctx.args | "call_id" => watched}, name)
     assert [{_, {nil, _}}] = Registry.lookup(Hub.Presence, {:status, name})
+    call = %Hub.Call{to_kind: "session", to_name: name, to_session: number}
+    assert %{state: "status_wait", sentence: sentence} = Hub.Tools.callee(call)
+    assert sentence =~ "a connection with no session number"
+    refute Hub.Tools.callee(%{call | to_session: "claude:other-1"}).state == "status_wait"
     {_, false} = call_tool(ctx.bob, "answer", %{"call_id" => other.id, "text" => "present"})
     assert finish_wait(reader, ref)["other_mail"]
     assert [%{from_session: ^number, answer: "present"}] = Hub.inbox(name).answers
