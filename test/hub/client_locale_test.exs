@@ -132,12 +132,13 @@ defmodule Hub.ClientLocaleTest do
 
       on_exit(fn -> if Port.info(port), do: Port.close(port) end)
 
-      assert %{"instructions" => _} =
+      # both hold a character beyond latin1, which broke the line's JSON
+      assert %{"instructions" => text} =
                rpc(port, 1, "initialize", %{"protocolVersion" => "2025-06-18"})
 
-      assert %{"tools" => tools} = rpc(port, 2, "tools/list", %{})
-      # the text that broke it: a description with a character beyond latin1
-      assert Enum.any?(tools, &(&1["description"] =~ "…"))
+      assert text =~ "…"
+      assert %{"tools" => [_ | _] = tools} = rpc(port, 2, "tools/list", %{})
+      assert inspect(tools, limit: :infinity, printable_limit: :infinity) =~ "…"
 
       ask = %{"name" => "ask", "arguments" => %{"to" => "w", "request" => @text}}
       assert %{"content" => [%{"text" => sent}]} = rpc(port, 3, "tools/call", ask)
