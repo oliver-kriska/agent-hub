@@ -1814,8 +1814,11 @@ defmodule Hub.Tools do
           id = to_string(c.id)
 
           Enum.reduce(new, view, fn
-            {kind, ^id, _}, view when kind in ~w(undelivered not_running) ->
-              Map.put(view, :notice, kind)
+            {"not_running", ^id, _}, view ->
+              Map.put(view, :notice, "not_running")
+
+            {"undelivered", ^id, _}, view ->
+              Map.put_new(view, :notice, "undelivered")
 
             _, view ->
               Map.put(view, :other_mail, true)

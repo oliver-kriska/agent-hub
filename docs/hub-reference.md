@@ -1663,7 +1663,8 @@ polling (MCP: `status` with `call_id` and `wait_seconds: 50`, up to 600 seconds)
 usual JSON when the call closes, a hold starts or ends, a delivery notice or other mail
 arrives, or time runs out. `timed_out` is true only in the last case. Each delivery notice
 for this call wakes the wait once: `notice: "undelivered"` if it hasn't reached the callee,
-`notice: "not_running"` if the callee's session ended. Only separate mail sets
+`notice: "not_running"` if the callee's session ended. If both notices are new, the wait
+reports `"not_running"`. Only separate mail sets
 `other_mail: true`. If `status ID` hasn't shown this session the current hold yet, the
 wait returns it immediately, once. The wake cap can delay other mail, never this call's
 outcome or the start or end of its hold. Replacing the question on
@@ -1734,10 +1735,10 @@ don't send it again, look with `status` or `inbox`.
 | OpenCode 1.17 | 60 s. | `--opencode` writes `"timeout": 630000` (milliseconds). |
 | OpenCode 2.x | 12 hours. | The same entry, which makes it 630 s. |
 | Antigravity CLI | 180 s. | `--antigravity` writes `"timeoutSeconds": 630`. `--listen` turns the limit off. |
-| Amp | Not documented. | Nothing: no setting is known. |
+| Amp | About 300 s. In a live session, a 70 s `inbox` wait returned after 71 s. Both 310 s and 600 s waits ended after 301 s with `MCP error -32001: Request timed out`. | Nothing: no documented setting. Keep `wait_seconds` below 300, for example 280. |
 
-These limits come from each harness's source or documentation, read on 2026-12-26, not from
-timed calls. A `hub` command run in a harness's shell has that shell tool's limit instead.
+The other limits come from each harness's source or documentation, read on 2026-12-26.
+A `hub` command run in a harness's shell has that shell tool's limit instead.
 
 ## Who is on the hub: `hub agents`
 

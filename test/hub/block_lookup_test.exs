@@ -487,13 +487,14 @@ defmodule Hub.BlockLookupTest do
       if [ "$4" = do ]; then
         [ "$SLOW_READ" = batch ] || exit 1
         read=batch
-      elif [ "$7" = "#{@b1}" ] && [ "$8" = com.superlogical.terminal.program_status ]; then
-        echo '{"records":[{"app":"amp","state":"idle"}]}'
-        exit 0
       else
         read=${8##*.}
       fi
       echo "$read $$" >> '#{log}'
+      if [ "$7" = "#{@b1}" ] && [ "$read" = program_status ]; then
+        echo '{"records":[{"app":"amp","state":"idle"}]}'
+        exit 0
+      fi
       echo private >&2
       exec /bin/sleep 10
       """)
@@ -505,7 +506,10 @@ defmodule Hub.BlockLookupTest do
       panes = for b <- [@b1, @b2], do: Map.put(s("amp:x-1111", b), "harness", "amp")
       text = directory([ep("a", panes)])
 
-      for {slow, expected} <- [{"batch", ["batch"]}, {"individual", ~w(process program_status)}] do
+      for {slow, allowed} <- [
+            {"batch", ["batch"]},
+            {"individual", ~w(program_status program_status process)}
+          ] do
         File.write!(log, "")
         env("SLOW_READ", slow)
         json = RexActivity.add(text)
@@ -515,7 +519,11 @@ defmodule Hub.BlockLookupTest do
         refute AgentList.text(json) =~ "timeout"
 
         helpers = File.read!(log) |> String.split("\n", trim: true) |> Enum.map(&String.split/1)
-        assert Enum.sort(Enum.map(helpers, &hd/1)) == expected
+
+        # A slow program_status can spend the remaining budget before process starts.
+        # Check every helper that started, without requiring the next one to start.
+        assert helpers != []
+        assert Enum.map(helpers, &hd/1) -- allowed == []
 
         for [_, pid] <- helpers do
           assert {_, 1} = System.cmd("/bin/kill", ["-0", pid], stderr_to_stdout: true)

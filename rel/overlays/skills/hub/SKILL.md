@@ -474,6 +474,7 @@ Use the `hub_` MCP tools, including `hub_whoami`, `hub_inbox` and `hub_answer`. 
 - Without the plugin nothing is pushed. Check with `inbox` (MCP tool or CLI), and use
   `inbox --wait` when you are waiting for an answer.
 - To get an answer inside your turn, use `ask --wait`.
+- For MCP calls, keep `wait_seconds` under 300 (try 280) because Amp can end the tool call after about 300 seconds.
 - An Amp thread can also be a hub endpoint that nobody has open. A request to it runs a
   headless turn, and that turn's final message is the answer. If this turn was started that
   way, just answer in your final message.
