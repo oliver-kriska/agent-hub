@@ -262,6 +262,28 @@ scripts, and with tables and schedulers sized for a client. Anything not as expe
 long way. (`rel/overlays/bin/hub`, its comments; a checkout's `bin/hub` looks for the mark the
 same way, then runs the client on your `elixir`)
 
+## How the hub fares in real sessions
+
+`hub stats` counts what the ledger knows. Whether the model got to see a delivery is only in
+Claude Code's transcripts, so a tool for developers joins the two, with the hub's log
+(`script/hub-analysis.exs`, its comments):
+
+```sh
+mix run --no-start script/hub-analysis.exs --since 2026-12-01 --until 2026-12-02
+```
+
+- It reads the installed hub's ledger, or a copy with `--db FILE`, opened read-only. It never
+  asks the running hub, and starts none.
+- For each session: hook deliveries shown to the model and those Claude Code withheld from it
+  ("output withheld"), by the event that armed the listener; how long until a withheld call id
+  came up again in the transcript, and which never did.
+- Polling with `status` and `inbox`, the errors the hub gave, the limits met, names that say
+  another harness than their session's, and what a changed name left behind.
+- `--session` takes a session id, its start or a hub name; `--json` prints everything.
+- It prints counts, ids, names, times and the hub's own error texts, never a message's text.
+- The records it looks for are Claude Code's own and may change with a version. Many
+  deliveries under `no wake` are the sign of it.
+
 ## What the logs may hold
 
 The hub writes its log to `logs/hub.log` in the data folder, rotated at 1,000,000 bytes, with

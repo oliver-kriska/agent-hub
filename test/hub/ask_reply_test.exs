@@ -395,9 +395,9 @@ defmodule Hub.AskReplyTest do
     r = ask_to(me, "ar-hookonly")
     assert %{"state" => "offline"} = r["callee"]
 
-    assert r["warning"] ==
+    assert r["warning"] =~
              "ar-hookonly has no connection to the hub now: this waits in its inbox until it " <>
-               "connects and looks."
+               "connects and looks. ar-hookonly was last seen "
   end
 
   test "a bound call: a connection with no number takes it; another session's listener does not" do

@@ -1227,7 +1227,7 @@ defmodule Hub.CodexPushTest do
     inbox = tool_text(c, 2, "inbox", %{})
     assert inbox =~ "SECRET-REQUEST please check the build"
     assert inbox =~ ~s("call_id":#{id})
-    assert inbox =~ "Answer each with `answer` (call_id)"
+    assert inbox =~ "Answer each with `answer` (call_id, text)"
 
     said(
       rig,
@@ -1514,8 +1514,8 @@ defmodule Hub.CodexPushTest do
     assert tool_text(c, id(), "status", %{"call_id" => id}) =~ ~s("status":"cancelled")
     refute tool_text(c, id(), "inbox", %{}) =~ "soon withdrawn"
 
-    assert tool_text(c, id(), "answer", %{"call_id" => id, "text" => "done"}) ==
-             "call #{id} is already cancelled"
+    assert tool_text(c, id(), "answer", %{"call_id" => id, "text" => "done"}) =~
+             "call #{id} is already cancelled. To tell caller anyway, send a line about it"
 
     Process.sleep(300)
     assert length(calls(rig)) == 1

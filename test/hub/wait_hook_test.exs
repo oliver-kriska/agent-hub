@@ -294,9 +294,15 @@ defmodule Hub.WaitHookTest do
       Path.wildcard(Path.join(held_dir(), name <> "~*")) ++
         Path.wildcard(Path.join(held_dir(), name <> "@*~*"))
 
+  # (a PostToolUse one as after a Bash call, whose hook text Claude Code shows)
   defp input(id, event \\ "Stop"),
     do:
-      JSON.encode!(%{"session_id" => id, "hook_event_name" => event, "stop_hook_active" => false})
+      JSON.encode!(%{
+        "session_id" => id,
+        "hook_event_name" => event,
+        "stop_hook_active" => false,
+        "tool_name" => if(event == "PostToolUse", do: "Bash")
+      })
 
   defp alive?(pid),
     do: match?({_, 0}, System.cmd("/bin/kill", ["-0", "--", "#{pid}"], stderr_to_stdout: true))
@@ -1521,17 +1527,42 @@ defmodule Hub.WaitHookTest do
       assert out =~ "for next"
     end
 
-    test "inbox --wait in the hook's own session lists at once instead of waiting" do
+    test "inbox --wait in the hook's own session waits, and what comes goes to it alone" do
       dir =
-        start_hook(["--as", "box", "inbox", "--wait", "30"], pair: ["--as", "box", "wait-hook"])
+        start_hook(["--as", "box", "inbox", "--wait", "120"],
+          pair: ["--as", "box", "wait-hook"],
+          env: [{"CLAUDE_CODE_SESSION_ID", "s-1"}]
+        )
 
       await_waiting("box")
-      started = System.monotonic_time(:millisecond)
       go(dir)
+      await_waits("box", 2)
 
+      {_, 0} = hub(["--as", "caller", "ask", "box", "for the agent"])
       assert {out, 0} = await_run(dir)
-      assert out =~ "hub: the hub listener (Claude Code hook) already listens for box"
-      assert System.monotonic_time(:millisecond) - started < 20_000
+      assert out =~ "for the agent"
+      refute out =~ "already listens"
+
+      case File.read(Path.join(dir, "out-first")) do
+        {:ok, hooked} -> refute hooked =~ "for the agent"
+        {:error, :enoent} -> :ok
+      end
+    end
+
+    test "inbox --wait with no session number lists at once: the hub cannot tell whose it is" do
+      dir =
+        start_hook(["--as", "plainbox", "inbox", "--wait", "120"],
+          pair: ["--as", "plainbox", "wait-hook"]
+        )
+
+      await_waiting("plainbox")
+      go(dir)
+      assert {out, 0} = await_run(dir)
+      assert out =~ "already listens for plainbox"
+
+      {_, 0} = hub(["--as", "caller", "ask", "plainbox", "for the hook"])
+      await_child(fn -> status?(dir) end)
+      assert File.read!(Path.join(dir, "out-first")) =~ "for the hook"
     end
 
     test "next in another session under the same name waits beside the hook" do
@@ -2799,21 +2830,26 @@ defmodule Hub.WaitHookTest do
   end
 
   describe "the MCP inbox tool's wait" do
-    test "beside its own session's hook it lists at once, and says the hook wakes the session" do
+    test "beside its own session's hook it waits and gets what comes; the hook gets the next" do
       {_port, dir, rpc} = mcp_session("mcpbox", hook: true)
       await_waiting("mcpbox")
       go(dir)
       rpc.(1, "initialize", %{"protocolVersion" => "2025-06-18"})
 
-      started = System.monotonic_time(:millisecond)
-      reply = rpc.(2, "tools/call", %{"name" => "inbox", "arguments" => %{"wait_seconds" => 30}})
-      assert System.monotonic_time(:millisecond) - started < 20_000
+      asked =
+        Task.async(fn ->
+          await_waits("mcpbox", 2)
+          hub(["--as", "caller", "ask", "mcpbox", "for the agent"])
+        end)
+
+      reply = rpc.(2, "tools/call", %{"name" => "inbox", "arguments" => %{"wait_seconds" => 120}})
+      assert {_, 0} = Task.await(asked, child_wait_ms())
       refute reply["result"]["isError"]
       assert [%{"text" => text}] = reply["result"]["content"]
-      assert text =~ "the hub listener (Claude Code hook) already listens for mcpbox"
-      assert text =~ "wakes this session by itself"
+      assert text =~ "for the agent"
+      refute text =~ "already listens"
 
-      # the hook still gets what comes (the session itself stays while its MCP server runs)
+      # the hook still gets what comes when no wait of the agent's is open
       {_, 0} = hub(["--as", "caller", "ask", "mcpbox", "for the hook"])
       out = Path.join(dir, "out-first")
 
@@ -3079,7 +3115,7 @@ defmodule Hub.WaitHookTest do
       assert JSON.decode!(File.read!(mark))["count"] == 1
     end
 
-    test "the fifth delivery of re-armed listeners in one turn leaves no mark: the rest waits for the Stop" do
+    test "after several quick deliveries the next listener takes nothing until it has run for a while" do
       dir =
         start_hook(["--as", "busy", "wait-hook", "--rearm"],
           pair: ["--as", "busy", "wait-hook"],
@@ -3091,16 +3127,99 @@ defmodule Hub.WaitHookTest do
       {_, 0} = hub(["--as", "caller", "ask", "busy", "first"])
       await_child(fn -> File.exists?(mark) end)
 
-      # as after four re-armed deliveries in this turn (the sixth delivery comes next)
-      File.write!(mark, JSON.encode!(%{JSON.decode!(File.read!(mark)) | "count" => 4}))
+      # as after five quick re-armed deliveries in a row
+      File.write!(mark, JSON.encode!(%{JSON.decode!(File.read!(mark)) | "count" => 5}))
 
       go(dir)
-      await_waiting("busy")
-      {_, 0} = hub(["--as", "caller", "ask", "busy", "sixth"])
-      assert {out, 2} = await_run(dir)
-      assert out =~ "sixth"
-      assert debug(dir) =~ "no re-arm mark: enough deliveries inside this turn"
+      await_child(fn -> debug(dir) =~ "5 quick deliveries in a row: taking nothing for 60 s" end)
       refute File.exists?(mark)
+      {sent, 0} = hub(["--as", "caller", "ask", "busy", "sixth"])
+      [_, id] = Regex.run(~r/call (\d+)/, sent)
+      # it holds no lock (a Stop meanwhile arms at once), and the item is not taken
+      assert locks("busy") == []
+      assert is_nil(Hub.repo().get!(Hub.Call, String.to_integer(id)).delivered_at)
+    end
+
+    test "after a tool whose hook text may be withheld: a notice without the items, which the hub keeps" do
+      tool = fn name ->
+        JSON.encode!(%{
+          "session_id" => "s-1",
+          "hook_event_name" => "PostToolUse",
+          "tool_name" => name
+        })
+      end
+
+      dir =
+        start_hook(["--as", "coder", "wait-hook", "--rearm"],
+          pair: ["--as", "coder", "wait-hook"],
+          input: tool.("Poll")
+        )
+
+      await_waiting("coder")
+      mark = rearm_mark(dir)
+      {_, 0} = hub(["--as", "caller", "ask", "coder", "first request"])
+      await_child(fn -> File.exists?(mark) end)
+      refute JSON.decode!(File.read!(mark))["noticed"]
+
+      go(dir)
+      await_waiting("coder")
+      {sent, 0} = hub(["--as", "caller", "ask", "coder", "second request"])
+      [_, id] = Regex.run(~r/call (\d+)/, sent)
+
+      assert {out, 2} = await_run(dir)
+      assert out =~ "hub: mail waits for coder on the agent hub: 1 request."
+      assert out =~ "withhold a hook's text after Poll"
+      assert out =~ "inbox"
+      refute out =~ "second request"
+      assert locks("coder") == []
+
+      # nothing was confirmed: once the connection is gone the hub has it as not handed over
+      await_child(fn ->
+        is_nil(Hub.repo().get!(Hub.Call, String.to_integer(id)).delivered_at)
+      end)
+
+      assert %{"noticed" => true, "count" => 1} = JSON.decode!(File.read!(mark))
+    end
+
+    test "told once that mail waits: no second notice after such a tool, the items after one that shows them" do
+      tool = &JSON.encode!(%{"hook_event_name" => "PostToolUse", "tool_name" => &1})
+
+      # the mark of a session that was told, for the hooks that follow
+      dir =
+        start_hook(["--as", "told", "wait-hook", "--rearm"],
+          pair: ["--as", "told", "wait-hook"],
+          input: tool.("REPL")
+        )
+
+      await_waiting("told")
+      mark = rearm_mark(dir)
+      {_, 0} = hub(["--as", "caller", "ask", "told", "first request"])
+      await_child(fn -> File.exists?(mark) end)
+      File.write!(mark, JSON.encode!(Map.put(JSON.decode!(File.read!(mark)), "noticed", true)))
+      {_, 0} = hub(["--as", "caller", "ask", "told", "second request"])
+
+      go(dir)
+      assert {"", 0} = await_run(dir)
+      assert debug(dir) =~ "the session was told already that mail waits"
+      assert %{"noticed" => true, "count" => 0} = JSON.decode!(File.read!(mark))
+
+      dir =
+        start_hook(["--as", "reader", "wait-hook", "--rearm"],
+          pair: ["--as", "reader", "wait-hook"],
+          input: tool.("Bash")
+        )
+
+      await_waiting("reader")
+      mark = rearm_mark(dir)
+      {_, 0} = hub(["--as", "caller", "ask", "reader", "first request"])
+      await_child(fn -> File.exists?(mark) end)
+      File.write!(mark, JSON.encode!(Map.put(JSON.decode!(File.read!(mark)), "noticed", true)))
+      {_, 0} = hub(["--as", "caller", "ask", "reader", "second request"])
+
+      go(dir)
+      assert {out, 2} = await_run(dir)
+      assert out =~ "second request"
+      refute JSON.decode!(File.read!(mark))["noticed"]
     end
 
     test "with no delivery since the session's listener armed: not armed, nothing taken" do

@@ -23,7 +23,9 @@ defmodule Hub.Stats do
     (`Hub.Presence.listening/1`, `Hub.waiting/0`);
   - `directory`: names known, online, offline, and offline names unseen for 7 days;
   - `reclaimed_often`: folder names taken again more than 10 times in the last hour
-    (`reclaimed_often/1`), with their harness.
+    (`reclaimed_often/1`), with their harness;
+  and how the hub is used, from `Hub.Usage`: `used` (how often, per day and name), `ignored`
+  (what got no reaction within `overdue_minutes`) and `trouble` (failed, refused, crashed).
 
   Each list is cut at 50, with how many more. Nothing is written or marked.
   """
@@ -44,16 +46,27 @@ defmodule Hub.Stats do
   # (`reclaimed_often/1`): on a working hub a name is taken again a few times a day at most;
   # a program that starts a harness in one folder every minute makes 30 or more an hour.
   @reclaims_per_hour 10
+  # the claims of each name in the last hour (`reclaim_logged/2`), and how many are kept
+  @reclaims Module.concat(__MODULE__, Reclaims)
+  @claims_kept 200
   # the late requests whose callee is looked up at once
 
-  @doc "The defaults: a day's window, open calls older than an hour, ten attempts."
-  def defaults, do: %{days: 1, older_minutes: 60, attempts: 10}
+  @doc """
+  The defaults: a day's window, open calls older than an hour, ten attempts, half an hour
+  without a sign of a taken request.
+  """
+  def defaults, do: %{days: 1, older_minutes: 60, attempts: 10, overdue_minutes: 30}
 
-  @ranges %{"days" => 1..90, "older_minutes" => 1..10_080, "attempts" => 1..10_000}
+  @ranges %{
+    "days" => 1..90,
+    "older_minutes" => 1..10_080,
+    "attempts" => 1..10_000,
+    "overdue_minutes" => 1..10_080
+  }
 
   @doc """
-  The options of a `stats` question (`days`, `older_minutes`, `attempts`; each left out is
-  its default): `{:ok, opts}`, or `{:error, why}` for one that is not a whole number in its
+  The options of a `stats` question (`days`, `older_minutes`, `attempts`,
+  `overdue_minutes`; each left out is its default): `{:ok, opts}`, or `{:error, why}` for one that is not a whole number in its
   range.
   """
   def options(msg) when is_map(msg) do
@@ -78,7 +91,8 @@ defmodule Hub.Stats do
 
   @doc """
   The summary as a map of plain values (JSON-ready). `opts`: `days` (1 to 90),
-  `older_minutes` (1 to 10 080), `attempts` (1 to 10 000), `now` (for tests).
+  `older_minutes` and `overdue_minutes` (1 to 10 080), `attempts` (1 to 10 000), `now` and
+  `log_dir` (for tests).
   """
   def summary(opts \\ %{}) do
     o = Map.merge(defaults(), Map.new(opts))
@@ -92,8 +106,14 @@ defmodule Hub.Stats do
           select: %{
             id: c.id,
             status: c.status,
+            from_name: c.from_name,
+            from_session: c.from_session,
             to_name: c.to_name,
             to_kind: c.to_kind,
+            to_session: c.to_session,
+            parent_call_id: c.parent_call_id,
+            answer_from: c.answer_from,
+            last_error: c.last_error,
             inserted_at: c.inserted_at,
             delivered_at: c.delivered_at,
             answered_at: c.answered_at,
@@ -105,6 +125,15 @@ defmodule Hub.Stats do
     harness = harnesses(requests)
     # only the lines counted here: one said after the first query is in neither
     shown = since |> shown_at() |> Map.take(Enum.map(lines, & &1.id))
+    how = delivered_how(since)
+
+    usage =
+      Hub.Usage.parts(calls, shown, Map.new(how, fn {id, {at, _}} -> {id, at} end), %{
+        now: now,
+        since: since,
+        after_minutes: o.overdue_minutes,
+        log_dir: Map.get_lazy(o, :log_dir, &Hub.LogFile.kept_in/0)
+      })
 
     %{
       host: Hub.host(),
@@ -128,13 +157,14 @@ defmodule Hub.Stats do
         ),
       line_shown: line_shown(lines, shown),
       line_delay: line_delay(lines, shown, quiet_ids(since)),
-      taken: taken(requests, since),
+      taken: taken(requests, how),
       open_old: open_old(now, o.older_minutes),
       retried: retried(since, o.attempts),
       unheard: unheard(),
       directory: directory(now),
       reclaimed_often: %{over_per_hour: @reclaims_per_hour, names: reclaimed_often(now)}
     }
+    |> Map.merge(usage)
   end
 
   @doc "How many times in an hour a name may be taken again before `reclaimed_often/1` names it."
@@ -142,12 +172,14 @@ defmodule Hub.Stats do
 
   @doc """
   The folder names taken again more than #{@reclaims_per_hour} times in the hour before `now`
-  (`endpoint_reclaimed`, logged by `Hub.Tools` at each claim of a folder name whose holder is
-  gone: another session's, or the same session's in a new process), most first, each
+  (a claim by `Hub.Tools` of a name whose holder is gone: another session's, or the same
+  session's in a new process), most first, each
   `%{name, harness, last_hour}`, at most #{@listed}. A program that starts a harness in one
   folder again and again (a script or a schedule running `agy -p`): each run is a new session
   and takes the name, and a request to the name that waited between two runs fails
-  (`Hub.reclaimed/1`). Read by the `(kind, inserted_at)` index: only the last hour's claims.
+  (`Hub.reclaimed/1`). Not every claim has its `endpoint_reclaimed` event
+  (`reclaim_logged/2`): the count is the larger of the hour's events, read by the
+  `(kind, inserted_at)` index, and the claims this hub counted since it started.
   """
   def reclaimed_often(now \\ DateTime.utc_now()) do
     hour_ago = DateTime.add(now, -3600, :second)
@@ -165,12 +197,58 @@ defmodule Hub.Stats do
         _ -> []
       end)
       |> Enum.frequencies()
+      |> Map.merge(reclaims_counted(DateTime.to_unix(now)), fn _, logged, counted ->
+        max(logged, counted)
+      end)
       |> Enum.filter(fn {_, n} -> n > @reclaims_per_hour end)
       |> Enum.sort_by(fn {name, n} -> {-n, name} end)
       |> Enum.take(@listed)
 
     harness = counts |> Enum.map(&elem(&1, 0)) |> Hub.harnesses()
     for {name, n} <- counts, do: %{name: name, harness: harness[name], last_hour: n}
+  end
+
+  @doc false
+  def create_table do
+    if :ets.whereis(@reclaims) == :undefined,
+      do: :ets.new(@reclaims, [:named_table, :public, :set])
+  end
+
+  @doc """
+  Count a claim of `name` (`reclaimed_often/1`) and say how many claims an event logged for it
+  now stands for, 0 when none is due: `always`, or the first of the name since this hub started
+  or in an hour. Counted in memory: the ledger's events are never changed, so what came in
+  between goes with the next one.
+  """
+  def reclaim_logged(name, always, now \\ System.system_time(:second)) do
+    {logged_at, unlogged, claims} =
+      case :ets.lookup(@reclaims, name) do
+        [{_, logged_at, unlogged, claims}] -> {logged_at, unlogged + 1, claims}
+        [] -> {nil, 1, []}
+      end
+
+    claims = [now | Enum.filter(claims, &(&1 > now - 3600))] |> Enum.take(@claims_kept)
+    due? = always or is_nil(logged_at) or now - logged_at >= 3600
+
+    :ets.insert(
+      @reclaims,
+      {name, if(due?, do: now, else: logged_at), if(due?, do: 0, else: unlogged), claims}
+    )
+
+    if due?, do: unlogged, else: 0
+  rescue
+    # no hub tree (a mix task): nothing counted
+    ArgumentError -> 1
+  end
+
+  defp reclaims_counted(now) do
+    for {name, _, _, claims} <- :ets.tab2list(@reclaims),
+        n = Enum.count(claims, &(&1 > now - 3600 and &1 <= now)),
+        n > 0,
+        into: %{},
+        do: {name, n}
+  rescue
+    ArgumentError -> %{}
   end
 
   # -- requests and lines --------------------------------------------------------------------
@@ -278,15 +356,14 @@ defmodule Hub.Stats do
     end)
   end
 
-  defp span(_from, nil), do: nil
-  defp span(nil, _to), do: nil
-  defp span(from, to), do: max(DateTime.diff(to, from, :millisecond), 0) / 1000
+  @doc false
+  def span(_from, nil), do: nil
+  def span(nil, _to), do: nil
+  def span(from, to), do: max(DateTime.diff(to, from, :millisecond), 0) / 1000
 
   # -- taken late --------------------------------------------------------------------------------
 
-  defp taken(requests, since) do
-    how = delivered_how(since)
-
+  defp taken(requests, how) do
     # taken when first delivered: a request delivered again keeps its first time and taker
     taken =
       for c <- requests, c.delivered_at do
@@ -330,9 +407,10 @@ defmodule Hub.Stats do
 
   defp late?(r), do: span(r.asked_at, r.taken_at) > @late_s
 
+  @doc false
   # nearest rank: the value at or below which p % of them lie; nil when there are none
-  defp percentile([], _p), do: nil
-  defp percentile(sorted, p), do: Enum.at(sorted, max(ceil(p * length(sorted) / 100) - 1, 0))
+  def percentile([], _p), do: nil
+  def percentile(sorted, p), do: Enum.at(sorted, max(ceil(p * length(sorted) / 100) - 1, 0))
 
   @doc """
   The kind of session that took a request, from the call and the `delivered` event's meta

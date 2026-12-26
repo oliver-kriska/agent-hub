@@ -281,6 +281,159 @@ defmodule Hub.AutoNamesTest do
     assert again["name"] == "late-claude"
   end
 
+  test "a harness started again and again in a folder: one reclaim logged, each other session's too" do
+    claim = fn session ->
+      {sock, %{"name" => "ev-antigravity"}} = attach_as(dead_agent("ev-antigravity", session))
+      :gen_tcp.close(sock)
+      eventually(fn -> not Hub.Presence.online?("ev-antigravity") end)
+    end
+
+    logged = fn ->
+      Hub.repo().all(from e in Hub.Event, where: e.kind == "endpoint_reclaimed", select: e.meta)
+    end
+
+    :ets.delete_all_objects(Hub.Stats.Reclaims)
+    for _ <- 1..4, do: claim.(nil)
+    assert [%{"name" => "ev-antigravity"} = first] = logged.()
+    refute Map.has_key?(first, "times")
+
+    # a session, then another one: the name passed on, with the two claims not logged before
+    claim.("antigravity:one")
+    assert [_] = logged.()
+    claim.("antigravity:two")
+    assert [_, %{"times" => 4}] = logged.()
+  end
+
+  describe "a pane's name and its session (a restart of Rex or the machine)" do
+    # `a` attached by its pane's name, then its connection and (a dead process) itself gone
+    defp pane_gone(a, name, fields \\ %{}) do
+      {sock, w} = attach_as(a, Map.merge(%{"name" => name, "source" => "pane"}, fields))
+      assert %{"type" => "welcome", "name" => ^name} = w
+      :gen_tcp.close(sock)
+      eventually(fn -> not Hub.Presence.online?(name) end)
+      w["secret"]
+    end
+
+    test "the resumed session gets it back by its number, its calls with it, and stays on it" do
+      other = attach("pr-other")
+      a = dead_agent("pr-claude", "claude:P1")
+
+      {sock, %{"name" => "pr-pane-1", "secret" => old}} =
+        attach_as(a, %{"name" => "pr-pane-1", "source" => "pane"})
+
+      assert endpoint("pr-pane-1").agent_session == "claude:P1"
+      {said, false} = call_tool(sock, "ask", %{"to" => "pr-other", "request" => "q"})
+      [_, id] = Regex.run(~r/call (\d+)/, said)
+      {said, false} = call_tool(other, "ask", %{"to" => "pr-pane-1", "request" => "r"})
+      [_, owed] = Regex.run(~r/call (\d+)/, said)
+      :gen_tcp.close(sock)
+      eventually(fn -> not Hub.Presence.online?("pr-pane-1") end)
+
+      # rex-agents has not published the pane yet: no name, the session's number
+      b = live_agent("pr-claude", "claude:P1")
+      {back, w} = attach_as(b)
+      assert %{"name" => "pr-pane-1", "source" => "pane", "secret" => new} = w
+      assert new != old
+
+      for id <- [id, owed],
+          do: assert(Hub.repo().get!(Hub.Call, String.to_integer(id)).status == "pending")
+
+      {text, false} = call_tool(back, "inbox", %{})
+      assert [%{"call_id" => got}] = JSON.decode!(text)["requests"]
+      assert to_string(got) == owed
+
+      # then the pane publishes the same name for this agent, or another one: still this one
+      {_s, same} =
+        attach_as(b, %{"name" => "pr-pane-1", "source" => "pane", "secret" => new})
+
+      assert same["type"] == "welcome"
+      {_s, _} = attach_as(b, %{"name" => "pr-pane-2", "source" => "pane"})
+      {_s, held} = attach_as(b, %{"bound_only" => true, "register" => false})
+      assert held["name"] == "pr-pane-1"
+      assert endpoint("pr-pane-1").agent_key == "#{b["pid"]}@#{b["started"]}"
+    end
+
+    test "it follows /clear, and a start-up number from before it is not taken back" do
+      a = live_agent("pc-claude", "claude:C1")
+      secret = pane_gone(a, "pc-pane", %{"session" => "claude:C2", "session_from" => "hook"})
+      assert endpoint("pc-pane").agent_session == "claude:C2"
+
+      # a hub restart, then its MCP server with the number from before `/clear`
+      :ets.delete_all_objects(Hub.Numbers)
+      pane = %{"name" => "pc-pane", "source" => "pane", "secret" => secret}
+      start = %{"session" => "claude:C1", "session_from" => "start"}
+      {_s, %{"type" => "welcome"}} = attach_as(a, Map.merge(pane, start))
+      assert endpoint("pc-pane").agent_session == "claude:C2"
+      assert Hub.Numbers.current(Hub.AgentProc.key(a)) == nil
+    end
+
+    test "never while its process or another live agent has it" do
+      # its old process still runs (no connection)
+      pane_gone(live_agent("pl-claude", "claude:L1"), "pl-pane")
+      {_s, w} = attach_as(live_agent("pl-claude", "claude:L1"))
+      assert w["name"] == "pl-claude"
+
+      # another agent came to the pane, with a session or (Amp) without: the name is its own
+      for {name, session, i} <- [{"pl-pane-a", "claude:L9", 1}, {"pl-pane-b", nil, 2}] do
+        secret = pane_gone(dead_agent("pl#{i}-claude", "claude:M#{i}"), name)
+        next = %{"secret" => secret, "harness" => if(session, do: "claude", else: "amp")}
+        pane_gone(dead_agent("pl-x", session), name, next)
+        assert endpoint(name).agent_session == session
+        {_s, w} = attach_as(live_agent("pl#{i}-claude", "claude:M#{i}"))
+        assert w["name"] == "pl#{i}-claude"
+      end
+    end
+
+    test "never when rex-agents lists it for another live agent, by a child, nor under --as" do
+      pane_gone(dead_agent("pp-claude", "claude:S1"), "pp-pane")
+      [live, gone] = [live_agent("pp-x"), dead_agent("pp-x")]
+
+      {_s, w} =
+        attach_as(live_agent("pp-claude", "claude:S1"), %{
+          "published" => %{"pp-pane" => [live["pid"]]}
+        })
+
+      assert w["name"] == "pp-claude"
+
+      # a subagent's session under it (its own number, its root's beside it)
+      child = %{
+        "session" => "claude:kid",
+        "session_from" => "hook",
+        "session_root" => "claude:S1"
+      }
+
+      {_s, w} = attach_as(live_agent("pp-claude", "claude:S1"), child)
+      assert w["name"] == "pp-claude-2"
+
+      # listed for a process that is gone (rex-agents' next save drops it): free
+      {s, w} =
+        attach_as(dead_agent("pp-claude", "claude:S1"), %{
+          "published" => %{"pp-pane" => [gone["pid"]], "bad" => "x"}
+        })
+
+      assert w["name"] == "pp-pane"
+      :gen_tcp.close(s)
+      eventually(fn -> not Hub.Presence.online?("pp-pane") end)
+
+      # another session runs under it with --as or HUB_NAME: a given name from then on; one
+      # command under it changes nothing
+      given = %{
+        "name" => "pp-pane",
+        "source" => "env",
+        "secret" => w["secret"],
+        "session" => "claude:S7",
+        "session_from" => "start",
+        "session_agent" => Map.take(live, ["pid", "started"])
+      }
+
+      {_s, %{"type" => "welcome"}} = attach_as(nil, given)
+      assert endpoint("pp-pane").agent_session == "claude:S1"
+      {s, %{"type" => "welcome"}} = attach_as(nil, Map.put(given, "role", "mcp"))
+      assert endpoint("pp-pane").agent_session == nil
+      :gen_tcp.close(s)
+    end
+  end
+
   test "whoami says where a given name came from" do
     {sock, w} = attach_as(nil, %{"name" => "typed", "source" => "as"})
     assert w["source"] == "as"

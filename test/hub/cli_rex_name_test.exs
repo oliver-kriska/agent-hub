@@ -12,6 +12,12 @@ defmodule Hub.CliRexNameTest do
   @client Hub.Test.Helpers.client()
   @block "block:01aa0000-0000-7000-8000-00000000test"
   @moduletag :tmp_dir
+  @compile {:no_warn_undefined, HubCli}
+
+  setup_all do
+    Hub.Test.Helpers.compile_client!(Path.expand("../../priv/hub/hub.exs", __DIR__))
+    :ok
+  end
 
   setup %{tmp_dir: dir} do
     on_exit(&stop_connections/0)
@@ -291,6 +297,53 @@ defmodule Hub.CliRexNameTest do
 
     assert out =~ "; using cli-tester\n"
     assert whoami(out)["name"] == "cli-tester"
+  end
+
+  test "a name the hub chooses: the attach says which names other panes' live agents have", %{
+    tmp_dir: dir
+  } do
+    old = System.get_env("REX_AGENTS_STATE")
+    System.put_env("REX_AGENTS_STATE", Path.dirname(path(dir)))
+
+    on_exit(fn ->
+      if old,
+        do: System.put_env("REX_AGENTS_STATE", old),
+        else: System.delete_env("REX_AGENTS_STATE")
+    end)
+
+    # each time another process of session claude:pub: the first, and each resume of it
+    attach = fn plan ->
+      agent = %{
+        pid: 4_000_000 + System.unique_integer([:positive]),
+        started: "Thu Jan  1 00:00:00 1970",
+        base: "pub-claude",
+        session: "claude:pub",
+        dir: dir
+      }
+
+      socket = Hub.Socket.socket_path()
+      {:ok, sock} = :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false])
+      a = %{harness: "claude", number: %{}, quiet: true}
+
+      {:ok, name, _} =
+        HubCli.attach_plan(sock, socket, Map.put(plan, :agent, agent), a, nil)
+
+      :gen_tcp.close(sock)
+      eventually(fn -> not Hub.Presence.online?(name) end)
+      name
+    end
+
+    folder = %{name: nil, source: "folder"}
+    assert attach.(%{name: "pane-agent", source: "pane"}) == "pane-agent"
+
+    # listed for this BEAM, another live agent's: not taken from it
+    names!(dir)
+    assert attach.(folder) == "pub-claude"
+
+    # an old file says nothing of now, as after a restart of the machine
+    names!(dir, %{"saved_at" => System.os_time(:second) - 700})
+    Hub.repo().delete_all(Ecto.Query.where(Hub.Endpoint, name: "pub-claude"))
+    assert attach.(folder) == "pane-agent"
   end
 
   defp arrange(:no_file, _dir), do: []

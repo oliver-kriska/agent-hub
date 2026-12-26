@@ -507,11 +507,20 @@ defmodule RexActivity do
             Map.put(e, "sessions", rows)
         end
       end)
+      rows = if listing["compact"] == true, do: Enum.map(rows, &short/1), else: rows
       JSON.encode!(%{listing | "endpoints" => rows})
     else
       _ -> text
     end
   end
+
+  # A compact listing (`Hub.directory_json/1`) kept these two for the reads above alone
+  defp short(%{"sessions" => list} = e) when is_list(list) do
+    %{e | "sessions" => Enum.map(list, fn s ->
+      if is_map(s), do: Map.reject(s, fn {k, v} -> k == "block" or (k == "harness" and v == e["harness"]) end), else: s
+    end)}
+  end
+  defp short(e), do: e
 
   defp local(%{"kind" => "session", "sessions" => list, "name" => name}) when is_list(list) and is_binary(name),
     do: if(name == "" or String.contains?(name, "@") or not Enum.all?(list, &is_map/1), do: [], else: list)
@@ -536,7 +545,7 @@ defmodule RexActivity do
   defp lookup(targets) when map_size(targets) == 0, do: %{}
   defp lookup(targets) do
     with "unix:///" <> _ <- System.get_env("REX_SERVER"),
-         "/" <> _ = rex <- System.find_executable("rex") do
+         {:rex, "/" <> _ = rex} <- {:rex, System.find_executable("rex")} do
       deadline = System.monotonic_time(:millisecond) + budget_ms()
       args = ["do", "--json", "-e", @batch, "--args", JSON.encode!(%{ids: Map.keys(targets)})]
       batch = case run(rex, args, deadline) do
@@ -550,6 +559,8 @@ defmodule RexActivity do
       states = Map.new(found, fn {b, h} -> {b, batched(batch[b], h)} end)
       Map.merge(states, fallback(rex, missing, deadline))
     else
+      {:rex, _} -> Map.new(targets, fn {b, _} -> {b, unknown("rex_not_on_path")} end)
+      # not under a local Rex
       _ -> Map.new(targets, fn {b, _} -> {b, unknown("no_rex")} end)
     end
   end
@@ -668,9 +679,11 @@ defmodule AgentList do
   # each, those in this folder's project (`here`) first, otherwise in the hub's order. A hub
   # that leaves names out itself sends `left_out` (`Hub.listing/1`: offline, not seen for a
   # day, no open call with the caller), and one line repeats its count; --all asks it for every one.
+  # Last lines also name the names that say another harness (`misnamed`) and those that are one
+  # session under two names (`same_session_as`).
   # Below, in a block of their own with their KIND, the endpoints the hub runs itself (Amp and
   # Codex threads): not sessions, though one may be named `amp`.
-  # Piped or with --json the hub's JSON prints as it comes.
+  # Piped or with --json the hub's JSON prints as it comes (piped, its short form).
   #
   # A hub that lists a name's running sessions (`sessions`) adds a SESSION column: a name with
   # one session shows its short number there, one with several a count, and a line per
@@ -708,7 +721,8 @@ defmodule AgentList do
           head = if titles?, do: head ++ ["TITLE"], else: head
 
           table([head | rows]) <>
-            stuck_line(stuck) <> left_out(left) <> runs_block(runs)
+            stuck_line(stuck) <> misnamed(listed) <> twins(listed) <> no_activity(listed) <>
+            left_out(left) <> runs_block(runs)
         end
 
       _ ->
@@ -830,6 +844,31 @@ defmodule AgentList do
     "\n! nothing listens in #{names}: what waits there is seen only when that session checks its inbox"
   end
 
+  # names that say another harness than the session is (`misnamed`)
+  defp misnamed(list) do
+    for %{"misnamed" => why} = e when is_binary(why) <- list, into: "", do: "\n! #{cell(e["name"])}: the name #{cell(why)}"
+  end
+
+  # names that are one session, live under each (`same_session_as`): a line for each such set
+  defp twins(list) do
+    sets =
+      for %{"same_session_as" => [_ | _] = others} = e <- list, reduce: %{} do
+        sets -> Map.update(sets, Enum.sort([e["name"] | others]), [e], &[e | &1])
+      end
+
+    for {names, rows} <- Enum.sort(sets), into: "" do
+      last = Enum.find(rows, &(&1["active_last"] == true))
+      "\n! #{Enum.map_join(names, " and ", &cell/1)} are one session" <>
+        if(last, do: "; #{cell(last["name"])} was active last", else: "")
+    end
+  end
+
+  # why no pane's activity could be read, when this client is the reason
+  defp no_activity(list) do
+    reasons = for e <- list, s <- sessions(e), do: s["activity"]["reason"]
+    if "rex_not_on_path" in reasons, do: "\nactivity unknown: `rex` is not on PATH here", else: ""
+  end
+
   # an online session with nothing to do since its last answer (`idle_since`): for how long
   defp online(e, now) do
     case DateTime.from_iso8601(to_string(e["idle_since"])) do
@@ -882,7 +921,14 @@ defmodule HubStats do
   # requests and lines, delivery and answer times by the callee's harness, open calls that are
   # old, requests retried many times, names with mail nobody takes, and the directory. Counts,
   # times and names only, never a message's text. Takes no name (--as and HUB_NAME are not
-  # used), sends no secret and changes nothing. --json prints the hub's summary as one object.
+  # used), sends no secret and changes nothing. --json prints the hub's summary as one object;
+  # --by day|name|problem one table of it, with what the few lines only count.
+
+  @by ~w(day name problem)
+
+  @doc "Why `--by WHAT` is none of the tables, or nil."
+  def by_error(by) when by in @by, do: nil
+  def by_error(_by), do: "--by takes day, name or problem"
 
   def run(socket, opts) do
     if why = HubCli.socket_path_error(socket), do: HubCli.die(why)
@@ -898,12 +944,26 @@ defmodule HubStats do
     if why = HubCli.trust_error(socket), do: HubCli.die(HubCli.untrusted(socket, why))
 
     question =
-      %{"type" => "stats", "days" => opts[:days], "older_minutes" => opts[:older], "attempts" => opts[:attempts]}
+      %{"type" => "stats", "days" => opts[:days], "older_minutes" => opts[:older], "attempts" => opts[:attempts],
+        "overdue_minutes" => opts[:overdue]}
       |> Map.reject(fn {_, v} -> is_nil(v) end)
 
     with :ok <- HubCli.send_line(sock, question),
          {:ok, %{"type" => "stats", "stats" => %{} = stats}} <- HubCli.recv(sock, 60_000) do
-      IO.puts(if opts[:json], do: Tail.json(stats), else: text(stats, opts))
+      cond do
+        opts[:json] ->
+          IO.puts(Tail.json(stats))
+
+        by = opts[:by] ->
+          IO.puts(
+            table_of(by, stats) ||
+              HubCli.die("the hub at #{socket} runs a version that does not count by #{by}; restart it on this version")
+          )
+
+        true ->
+          IO.puts(text(stats, opts))
+      end
+
       System.halt(0)
     else
       {:ok, %{"type" => "rejected", "reason" => "hello or attach first"}} ->
@@ -925,15 +985,15 @@ defmodule HubStats do
     r = s["requests"] || %{}
     l = s["lines"] || %{}
     d = s["directory"] || %{}
-    days = s["days"]
 
     [
-      "hub stats for #{name(s["host"])}: the last #{days} day#{if days == 1, do: "", else: "s"} (since #{Tail.time(s["since"])})",
+      "hub stats for #{window(s)}",
       "requests  #{r["total"]}: #{r["answered"]} answered, #{r["open"]} open (#{r["pending"]} not delivered), " <>
         "#{r["expired"]} expired, #{r["cancelled"]} cancelled, #{r["failed"]} failed",
-      "lines     #{l["total"]}: #{l["shown"]} shown, #{l["not_shown"]} not shown",
-      "delivery, from ask to the callee taking it, by the callee's harness:"
+      "lines     #{l["total"]}: #{l["shown"]} shown, #{l["not_shown"]} not shown"
     ] ++
+      used(s["used"]) ++
+      ["delivery, from ask to the callee taking it, by the callee's harness:"] ++
       for {h, b} <- Enum.sort(s["delivery"] || %{}) do
         "  #{String.pad_trailing(name(h), 12)} #{total(b)}: " <>
           buckets(b, [{"under_10s", "under 10 s"}, {"10s_to_5min", "10 s to 5 min"}, {"over_5min", "over 5 min"}, {"never", "not yet"}])
@@ -951,11 +1011,165 @@ defmodule HubStats do
       calls("requests with #{s["attempts"] || opts[:attempts] || 10} delivery attempts or more", s["retried"]) ++
       unheard(s["unheard"]) ++
       reclaimed(s["reclaimed_often"]) ++
+      ignored(s["ignored"]) ++
+      trouble(s["trouble"]) ++
       [
         "names     #{d["known"]} known: #{d["connected"]} connected now, #{d["not_connected"]} not connected " <>
           "(#{d["unseen_7_days"]} not seen for 7 days)" <> pruned(d["pruned"], d["pruned_after_days"])
       ]
     |> Enum.join("\n")
+  end
+
+  defp window(s) do
+    days = s["days"]
+    "#{name(s["host"])}: the last #{days} day#{if days == 1, do: "", else: "s"} (since #{Tail.time(s["since"])})"
+  end
+
+  # who used it, what got no reaction, what went wrong: three counts each (an older hub: none)
+  defp used(%{"names" => names} = u) do
+    [
+      "used      by #{names} names in #{u["sessions"]} sessions: #{u["answers"]} answers, #{u["notes"]} notes, " <>
+        "#{u["posts"]} channel posts written (--by day, --by name)"
+    ]
+  end
+
+  defp used(_), do: []
+
+  defp ignored(%{"silent" => %{} = q} = i) do
+    a = i["answers"] || %{}
+    {e, c} = {i["expired"] || %{}, i["cancelled"] || %{}}
+    m = i["after_minutes"]
+
+    [
+      "ignored   #{q["total"]} requests taken, then no answer, progress or hold for #{m} min or more: " <>
+        "#{q["later"]} got one later, #{q["closed"]} closed without, #{q["still"]} open without (--by problem)",
+      "  no answer at all: #{e["total"]} expired (#{e["never_taken"]} never taken), " <>
+        "#{c["total"]} cancelled (#{c["never_taken"]} never taken)",
+      "  answers given up as undeliverable #{a["given_up"]} (#{a["given_up_not_taken"]} still not taken), " <>
+        "taken more than #{div(a["late_after_s"] || 300, 60)} min late #{a["late"]}",
+      "  lines not shown after #{m} min #{i["lines_not_shown"]}; requests that say no answer is needed " <>
+        "#{i["no_answer_needed"]} (`say`, a line, is for that)"
+    ]
+  end
+
+  defp ignored(_), do: []
+
+  defp trouble(%{"failed" => %{} = f} = t) do
+    problems = List.wrap(t["delivery_problems"])
+
+    [
+      "trouble   #{f["total"]} requests failed, #{sum(problems, "calls")} met a delivery problem " <>
+        "(#{sum(problems, "not_over")} not over), #{t["refused"]["total"] || 0} asks refused at a limit (--by problem)",
+      "  " <> log_line(t["log"])
+    ]
+  end
+
+  defp trouble(_), do: []
+
+  defp sum(rows, key), do: rows |> Enum.map(&(&1[key] || 0)) |> Enum.sum()
+
+  defp log_line(%{"known" => true} = l) do
+    sudden = if (l["sudden"] || 0) > 0, do: ", #{l["sudden"]} after a hub that ended without a word", else: ""
+
+    "the hub's log: #{l["starts"]} starts (#{l["upgrades"]} after an upgrade#{sudden}), #{l["crashes"]} crashes, " <>
+      "#{l["errors"]} errors, #{l["warnings"]} warnings"
+  end
+
+  defp log_line(_), do: "the hub's log: none to read"
+
+  @doc "One table of the summary (`--by`), or nil when the hub sent nothing for it."
+  def table_of("day", %{"used" => %{"days" => days}} = s) when is_list(days) do
+    keys = ~w(requests lines notes posts answers names sessions)
+    rows = for d <- days, do: [name(d["day"]) | Enum.map(keys, &to_string(d[&1]))]
+    Enum.join(["hub stats by day for #{window(s)}" | columns([["day" | keys] | rows], 1)], "\n")
+  end
+
+  def table_of("name", %{"used" => %{"by_name" => %{"names" => names} = list}} = s) when is_list(names) do
+    head = ["name", "harness", "sent", "received", "answered", "silent", "median answer", "lines", "notes", "posts", "sessions"]
+
+    rows =
+      for n <- names do
+        [name(n["name"]), name(n["harness"] || "unknown")] ++
+          Enum.map(~w(sent received answered silent), &to_string(n[&1])) ++
+          [dur(n["median_answer_s"])] ++ Enum.map(~w(lines notes posts sessions), &to_string(n[&1]))
+      end
+
+    minutes = get_in(s, ["ignored", "after_minutes"])
+
+    (["hub stats by name for #{window(s)}" | columns([head | rows], 2)] ++
+       ["silent: taken, then no answer, progress or hold for #{minutes} min or more"] ++ more(list["more"]))
+    |> Enum.join("\n")
+  end
+
+  def table_of("problem", %{"ignored" => %{"silent" => %{"calls" => calls} = q} = i, "trouble" => %{} = t} = s)
+      when is_list(calls) do
+    f = t["failed"] || %{}
+
+    (["hub stats by problem for #{window(s)}"] ++
+       ["taken, then no answer, progress or hold for #{i["after_minutes"]} min or more, none until now or its end: " <>
+          "#{length(calls) + (q["more"] || 0)}"] ++
+       for c <- calls do
+         how = if c["kind"] == "still", do: "open", else: "closed"
+         "  call #{c["call_id"]}  #{name(c["from"])} -> #{name(c["to"])}  #{how}  silent #{dur(c["silent_s"])}"
+       end ++
+       more(q["more"]) ++
+       ["requests failed: #{f["total"]}"] ++
+       for {why, n} <- Enum.sort(f["by_reason"] || %{}) do
+         "  #{n}  #{String.replace(name(why), "_", " ")}"
+       end ++
+       ["requests that met a delivery problem, by the last one: #{sum(List.wrap(t["delivery_problems"]), "calls")}"] ++
+       for p <- List.wrap(t["delivery_problems"]) do
+         "  #{p["calls"]}  #{name(p["reason"])} (#{p["not_over"]} not over)"
+       end ++
+       ["asks refused at a limit (the first one a minute of each sender): #{t["refused"]["total"] || 0}"] ++
+       for {why, n} <- Enum.sort(t["refused"]["by_reason"] || %{}) do
+         "  #{n}  #{limit(why)}"
+       end ++
+       [log_line(t["log"])] ++ log_table(t["log"]))
+    |> Enum.join("\n")
+  end
+
+  def table_of(_by, _stats), do: nil
+
+  defp limit("rate_limited"), do: "too many calls a minute"
+  defp limit("open_limit"), do: "too many open calls"
+  defp limit("hop_limit"), do: "the chain of requests too long"
+  defp limit(why), do: name(why)
+
+  defp log_table(%{"days" => [_ | _] = days} = l) do
+    keys = ~w(starts upgrades sudden crashes errors warnings)
+    rows = for d <- days, do: [name(d["day"]) | Enum.map(keys, &to_string(d[&1]))]
+
+    ["  (it begins #{name(l["from"])}; a day without any of these is left out)"] ++
+      columns([["day" | keys] | rows], 1) ++
+      for(%{"after" => before, "at" => at} <- List.wrap(l["started"]), before != "upgrade", do: "  started at #{name(at)} #{before(before)}") ++
+      for(w <- List.wrap(l["lines"]), do: "  #{w["count"]}  #{name(w["text"])} (last #{name(w["last_at"])})") ++
+      more(l["more"])
+  end
+
+  defp log_table(_), do: []
+
+  defp before("stop"), do: "after the hub was asked to stop"
+  defp before("nothing"), do: "after a hub that ended without a word: a crash, a kill or a power loss"
+  defp before(_), do: "with no upgrade before it (an older hub does not log why it stopped)"
+
+  defp more(n) when is_integer(n) and n > 0, do: ["  #{n} more not listed"]
+  defp more(_), do: []
+
+  # rows of texts under their heads: the first `left` columns start in line, the numbers end so
+  defp columns(rows, left) do
+    widths =
+      rows |> Enum.zip_with(& &1) |> Enum.map(fn col -> col |> Enum.map(&String.length/1) |> Enum.max() end)
+
+    for row <- rows do
+      "  " <>
+        (row
+         |> Enum.zip(widths)
+         |> Enum.with_index()
+         |> Enum.map_join("  ", fn {{text, w}, i} ->
+           if i < left, do: String.pad_trailing(text, w), else: String.pad_leading(text, w)
+         end))
+    end
   end
 
   # folder names the hub forgot after so many days unseen

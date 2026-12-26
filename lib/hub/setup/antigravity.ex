@@ -52,7 +52,7 @@ defmodule Hub.Setup.Antigravity do
   @args ["mcp", "--harness", "antigravity"]
   # the hub's MCP tools, as the client lists them (`HubMcp.tools/0` in priv/hub/client/mcp.exs; a
   # test fails when the two differ)
-  @tools ~w(agents ask inbox answer cancel note progress hold status whoami post channel)
+  @tools ~w(agents ask tell inbox answer cancel note progress hold status whoami post channel)
   # `--listen`: the MCP server lists `listen`, and the hook adds its line when a conversation's
   # turn ended (the client reads the flag from its own arguments)
   @listen "--listen"

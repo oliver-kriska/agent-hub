@@ -15,8 +15,10 @@ defmodule Hub.Setup.AllowTest do
   # description gained its `idle_since` sentence (read and accepted); by owed-view, whose
   # `status` description names `why` and a call not taken; by block-lookup, whose `agents`
   # tool gained `block` and the instructions the sentence on a Rex block id; by plug-points,
-  # whose `agents` description no longer lists the old project's agents
-  @texts_sha256 "1dca395ffc8f37dd1c02e0d66029da321b3457a4fef7880293edfb4dd248bdae"
+  # whose `agents` description no longer lists the old project's agents; by usage-improvements,
+  # which added the tool `tell`, `answer`'s `also`, the instructions' sentences on both, and an
+  # `agents` that lists short rows and takes `full`, `harness` and `here`
+  @texts_sha256 "870f96d5ab71b3b98e286f011bcbb689f6e0cee5234aa7d7343b8fa651bc3595"
 
   setup %{tmp_dir: tmp} do
     home = Path.join(tmp, "home")
@@ -170,7 +172,7 @@ defmodule Hub.Setup.AllowTest do
                ~w(answer progress hold)
 
       assert Hub.Setup.Allow.tools(:all) -- Hub.Setup.Allow.tools(:reply) ==
-               ~w(ask note post cancel)
+               ~w(ask tell note post cancel)
     end
 
     test "the tool descriptions and the MCP instructions are as they were" do
@@ -236,7 +238,7 @@ defmodule Hub.Setup.AllowTest do
 
     test "each tier: exact names only, in permissions.allow of the settings file --hooks writes",
          ctx do
-      for {tier, n} <- [read: 5, reply: 8, all: 12] do
+      for {tier, n} <- [read: 5, reply: 8, all: 13] do
         File.rm_rf!(Path.join(ctx.home, ".claude"))
         File.rm_rf!(ctx.data)
         out = run(opts(ctx, %{hooks: :add, claude_allow: tier}))
@@ -289,10 +291,10 @@ defmodule Hub.Setup.AllowTest do
       assert File.read!(settings(ctx)) =~ ~s(\n            "mcp__hub__agents",\n)
 
       dry = run(opts(ctx, %{hooks: :add, claude_allow: :off, dry_run: true}))
-      assert dry =~ "would take out the 11 rules hubctl hub.setup --allow-tools wrote: "
+      assert dry =~ "would take out the 12 rules hubctl hub.setup --allow-tools wrote: "
 
       out = run(opts(ctx, %{hooks: :add, claude_allow: :off}))
-      assert out =~ "took out the 11 rules hubctl hub.setup --allow-tools wrote"
+      assert out =~ "took out the 12 rules hubctl hub.setup --allow-tools wrote"
       assert out =~ "left as yours (setup did not write them): mcp__hub__whoami"
       assert File.read!(settings(ctx)) == before
       refute Map.has_key?(record(ctx), "claude_allow")
@@ -316,7 +318,7 @@ defmodule Hub.Setup.AllowTest do
       run(opts(ctx, %{hooks: :add, claude_allow: :all}))
       out = run(opts(ctx, %{hooks: :add, claude_allow: :read}))
       assert allow(ctx) == Hub.Setup.Allow.rules(:read)
-      assert out =~ "took out 7 rules an earlier --allow-tools wrote, not in this choice"
+      assert out =~ "took out 8 rules an earlier --allow-tools wrote, not in this choice"
       assert record(ctx)["claude_allow"]["tier"] == "read"
 
       drop_rules(ctx, ["mcp__hub__inbox"])
@@ -519,7 +521,7 @@ defmodule Hub.Setup.AllowTest do
                "tool_timeout_sec = 630\n\n[mcp_servers.hub.tools.agents]\napproval_mode = \"approve\"\n"
 
       out = run(opts(ctx, %{codex: :add, codex_allow: :off}))
-      assert out =~ "took out the 10 approvals hubctl hub.setup --allow-tools wrote"
+      assert out =~ "took out the 11 approvals hubctl hub.setup --allow-tools wrote"
       assert File.read!(config(ctx)) == @codex_own
       refute Map.has_key?(record(ctx), "codex_allow")
     end
@@ -563,7 +565,7 @@ defmodule Hub.Setup.AllowTest do
     @all_text @first <>
                 "With them a session can answer another agent while you are away, and start " <>
                 "requests to other agents by itself. An allowed answer, progress, hold, ask, " <>
-                "note or post sends what the session writes to other agents without you " <>
+                "tell, note or post sends what the session writes to other agents without you " <>
                 "reading it first. The hub's limits are 3 hops, 20 open calls and 30 wakes an " <>
                 "hour."
 
@@ -1119,7 +1121,7 @@ defmodule Hub.Setup.AllowTest do
 
       assert found =~
                "the hub's read, reply and start tools are allowed " <>
-                 "(12 rules, hubctl hub.setup --hooks --allow-tools=all)"
+                 "(13 rules, hubctl hub.setup --hooks --allow-tools=all)"
 
       assert found =~ "your own mcp__hub__post in permissions.deny still wins"
 

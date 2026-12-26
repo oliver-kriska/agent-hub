@@ -3,8 +3,8 @@
 #   hub.exs [--as NAME] agents [--all] [--block ID] [--json] | whoami
 #                         (agents in a terminal: a table, online first, this folder's project
 #                         first among those; offline names not seen for a day and with no
-#                         open call with you left out unless --all; piped or --json: the
-#                         JSON). --block ID: only the
+#                         open call with you left out unless --all; piped: the JSON with
+#                         short rows, as an agent reads it; --json: every field). --block ID: only the
 #                         names with a session attached from that Rex pane (REX_BLOCK, block:…;
 #                         its start works, at least 4 characters), every name looked at; none:
 #                         one line and exit 1. A block is no address: ask and say refuse one
@@ -23,16 +23,19 @@
 #   hub.exs [--as NAME] inbox [--wait SECONDS]
 #   hub.exs [--as NAME] next [--retry-for SECONDS]   (blocks until something new arrives, prints it;
 #                                              rides out a hub restart, default 900 s)
-#   hub.exs [--as NAME] answer CALL_ID "text" [--failed]
+#   hub.exs [--as NAME] answer CALL_ID "text" [--failed] [--also CALL_ID,…]   (--also: the same
+#                         text closes those requests to you too)
 #   hub.exs [--as NAME] progress CALL_ID "one line"   (a note on a request you hold; ends a hold)
 #   hub.exs [--as NAME] hold CALL_ID "question"   (a request you have waits for your user's
 #                         decision: its caller and `held` see that; one short question, at most
 #                         96 characters; it carries no approval: your user answers in your own
 #                         session, and your next progress or answer ends the hold)
 #   hub.exs [--as NAME] note CALL_ID "text"   (adds to your own open call; "-" reads stdin)
-#   hub.exs [--as NAME] say TO "text" [--quiet]   (for a person at a terminal: a line that owes no
+#   hub.exs [--as NAME] say TO "text" [--quiet] [--re CALL_ID]   (a line that owes no
 #                         answer, to a live session; TO may be NAME,NAME,…; "-" reads stdin; it
 #                         is data to the receiver like any call, never its user's approval;
+#                         --re N: about call N, yours or one sent to you; TO may be left out
+#                         (N's other side);
 #                         --quiet: it wakes nobody and arrives with TO's next delivery or inbox
 #                         read, listed for a day; a hub without quiet lines refuses it here)
 #   hub.exs [--as NAME] post '#CHANNEL' "text"   (a post to a channel: it wakes nobody, owes no
@@ -57,10 +60,14 @@
 #                          read-only, takes no name; Ctrl-C ends it)
 #   hub.exs held [--json]   (for people: every call held now for a person's decision, oldest
 #                         first, with the session that holds it; read-only, takes no name)
-#   hub.exs stats [--days N] [--older MIN] [--attempts N] [--json]   (for people: is the hub
+#   hub.exs stats [--days N] [--older MIN] [--attempts N] [--overdue MIN]
+#                         [--by day|name|problem] [--json]   (for people: is the hub
 #                         working; requests, lines and their times for the last N days (1),
 #                         open calls older than MIN minutes (60), requests with N delivery
 #                         attempts or more (10), names with mail nobody takes, the directory;
+#                         how often it is used, what got no reaction in --overdue MIN minutes
+#                         (30), what failed; --by: one table, per day, per name, or the
+#                         problems with their calls, reasons and the hub's log;
 #                         counts, times and names only; read-only, takes no name)
 #   hub.exs export DIR [--since TIME] [--until TIME] [--in-repo]
 #                         (for people: every conversation on this hub as Markdown files in DIR,
@@ -169,18 +176,19 @@ defmodule HubParts do
 end
 
 defmodule HubCli do
-  @tool_names ~w(agents ask inbox answer cancel note progress hold status whoami post channel)
+  # `tell` is the hub's `say` (`hub_tool/1`), under a word an agent takes for its own use
+  @tool_names ~w(agents ask tell inbox answer cancel note progress hold status whoami post channel)
 
   @switches [
     as: :string, wait: :integer, parent: :integer, failed: :boolean, harness: :string,
-    re: :integer, replaces: :integer, session: :string,
+    re: :integer, replaces: :integer, also: :string, session: :string,
     # `say --quiet`: a line that wakes nobody (sent as the `quiet` argument), and
     # `say`'s alone: any other command refuses it (`main/1`), `hub mcp` too. Not the
     # attach maps' `quiet` (no name warnings), which no command line sets
     quiet: :boolean,
     overdue: :integer,
     # stats
-    days: :integer, older: :integer, attempts: :integer,
+    days: :integer, older: :integer, attempts: :integer, by: :string,
     retry_for: :integer, deadline: :string,
     push: :boolean, description: :string, socket: :string, takeover: :boolean,
     # Antigravity: the server offers `listen`, the Stop hook may say to call it
@@ -261,16 +269,24 @@ defmodule HubCli do
                     "of this client (`hub #{hd(args)} --help` is its own help)")
       invalid != [] ->
         bad_usage("unknown or malformed option(s): " <> Enum.map_join(invalid, ", ", &invalid_text/1) <>
-                    "; text that starts with - goes after --")
+                    Enum.map_join(invalid, &option_hint/1) <> "; text that starts with - goes after --")
       why = args_error(args, opts) -> bad_usage(why)
       opts[:timeline] == true and not match?(["status", _], args) ->
         bad_usage("--timeline needs status CALL_ID")
       # `--quiet` is `say`'s alone: any other command would drop it and send what wakes
       opts[:quiet] != nil and not match?(["say" | _], args) ->
         bad_usage("--quiet is an option of say only (a line that wakes nobody)")
+      opts[:also] != nil and not match?(["answer" | _], args) ->
+        bad_usage("--also is an option of answer only (other requests to you that the same text closes)")
+      opts[:also] != nil and also_arg(opts[:also]) == :error ->
+        bad_usage("--also takes call ids with commas between them (12,13), got #{inspect(opts[:also])}")
+      opts[:replaces] != nil and match?(["say" | _], args) ->
+        bad_usage("--replaces is an option of ask only; a line about a call takes --re")
       opts[:block] != nil and args != ["agents"] ->
         bad_usage("--block is an option of agents only (it finds the name of a Rex pane's session)")
       why = opts[:block] && HubBlock.id_error(opts[:block]) -> bad_usage(why)
+      opts[:by] != nil and args != ["stats"] -> bad_usage("--by is an option of stats only")
+      why = opts[:by] && HubStats.by_error(opts[:by]) -> bad_usage(why)
       args == ["doctor"] -> HubDoctor.run(socket, opts)
       # One server serves several conversations. Each call must identify its own session.
       args == ["mcp"] and opts[:harness] in ~w(antigravity opencode) -> preload(); HubMcpRouted.main(socket, explicit, opts)
@@ -369,6 +385,22 @@ defmodule HubCli do
 
   defp invalid_text({flag, nil}), do: flag
   defp invalid_text({flag, value}), do: "#{flag} #{value}"
+
+  # an ask never waits unless told to, so there is no option for it
+  defp option_hint({"--no-wait", _}), do: "; leave it out: only --wait SECONDS makes an ask wait"
+
+  defp option_hint({"--" <> typed, _}) do
+    known = for {name, _} <- @switches, do: name |> Atom.to_string() |> String.replace("_", "-")
+    if near = typed not in known && nearest(typed, known), do: "; did you mean --#{near}?", else: ""
+  end
+
+  defp option_hint(_), do: ""
+
+  # the one of WORDS most like TYPED, or nil when none is close
+  defp nearest(typed, words) do
+    near = Enum.max_by(words, &String.jaro_distance(typed, &1))
+    if String.jaro_distance(typed, near) >= 0.8, do: near
+  end
 
   @doc """
   This client's socket: `--socket`, else HUB_SOCKET, else HUB_HOME's, else the checkout's
@@ -482,10 +514,15 @@ defmodule HubCli do
     if opts[:re] || opts[:replaces], do: nil, else: args_error(["ask", "_"], [])
   end
 
+  # `say --re N "text"`: TO may be left out (N's other side)
+  def args_error(["say", _text], opts) when is_list(opts) and opts != [] do
+    if opts[:re], do: nil, else: args_error(["say", "_"], [])
+  end
+
   def args_error([cmd | rest], _opts) do
     case Map.fetch(@arity, cmd) do
       :error ->
-        "unknown command #{inspect(cmd)}"
+        "unknown command #{inspect(cmd)}" <> command_hint(cmd)
 
       {:ok, n} when length(rest) == n ->
         nil
@@ -505,6 +542,15 @@ defmodule HubCli do
     end
   end
 
+  defp command_hint("show"), do: "; `hub status CALL_ID` shows a call, `hub inbox` what waits for you"
+  # `hub --help` is named after every such line
+  defp command_hint("help"), do: ""
+
+  defp command_hint(typed) do
+    known = ["version" | commands() -- ~w(wait-hook mcp)]
+    if near = nearest(typed, known), do: "; did you mean `hub #{near}`?", else: ""
+  end
+
   defp cli(socket, plan, opts, args) do
     follow_up? = is_integer(opts[:re]) or is_integer(opts[:replaces])
 
@@ -512,7 +558,13 @@ defmodule HubCli do
       case args do
         # --all: every endpoint, also those the hub's listing leaves out
         # --block: every one too, so a match is not left out
-        ["agents"] -> {"agents", if(opts[:all] == true or opts[:block] != nil, do: %{"all" => true}, else: %{})}
+        # the table and --json take every field; piped without it, an agent reads the short form
+        ["agents"] ->
+          cond do
+            opts[:all] == true or opts[:block] != nil -> {"agents", %{"all" => true}}
+            opts[:json] == true or Tail.tty?() -> {"agents", %{"full" => true}}
+            true -> {"agents", %{}}
+          end
         ["whoami"] -> {"whoami", %{}}
         ["ask", to, text] -> {"ask", %{"to" => to_arg(to), "request" => text(text), "wait_seconds" => opts[:wait], "parent_call_id" => opts[:parent],
                                        "deadline_s" => deadline_arg(opts[:deadline]), "re" => opts[:re], "replaces" => opts[:replaces],
@@ -524,11 +576,13 @@ defmodule HubCli do
                                        "session" => opts[:session]}}
         ["inbox"] -> {"inbox", %{"wait_seconds" => opts[:wait]}}
         ["next"] -> {"next", %{}}
-        ["answer", id, text] -> {"answer", %{"call_id" => id, "text" => text(text), "status" => if(opts[:failed], do: "failed")}}
+        ["answer", id, text] -> {"answer", %{"call_id" => id, "text" => text(text), "status" => if(opts[:failed], do: "failed"),
+                                             "also" => opts[:also] && also_arg(opts[:also])}}
         ["progress", id, text] -> {"progress", %{"call_id" => id, "text" => text(text)}}
         ["hold", id, text] -> {"hold", %{"call_id" => id, "text" => text(text)}}
         ["note", id, text] -> {"note", %{"call_id" => id, "text" => text(text)}}
-        ["say", to, text] -> {"say", Map.merge(%{"to" => to_arg(to), "text" => text(text)}, if(opts[:quiet] == true, do: %{"quiet" => true}, else: %{}))}
+        ["say", to, text] -> {"say", say_args(%{"to" => to_arg(to), "text" => text(text)}, opts)}
+        ["say", text] -> {"say", say_args(%{"text" => text(text)}, opts)}
         ["post", channel, text] -> {"post", %{"channel" => channel, "text" => text(text)}}
         ["channel", channel] -> {"channel", %{"channel" => channel, "after" => opts[:after], "last" => opts[:lines]}}
         ["cancel", id] -> {"cancel", %{"call_id" => id}}
@@ -550,11 +604,13 @@ defmodule HubCli do
     if tool == "next",
       do: Next.run(socket, plan, Map.put(a, :role, "listener"), opts, Map.put(HubListen.for_next(socket, plan.name), :ack, true))
 
+    hook = tool == "inbox" and targs["wait_seconds"] && HubListen.hook_for(socket, plan.name)
+
     targs =
-      case tool == "inbox" and targs["wait_seconds"] && HubListen.hook_for(socket, plan.name) do
+      case hook do
+        # decided once attached: a hub with `front_wait` gives this wait its items first
         {:own, _} ->
-          warn("the hub listener (Claude Code hook) already listens for #{plan.name}; listing the inbox without waiting")
-          Map.delete(targs, "wait_seconds")
+          targs
 
         {:other, hook} ->
           warn("the hub listener of a Claude Code session (hook, pid #{hook["pid"]}) listens for #{plan.name}; " <>
@@ -566,11 +622,23 @@ defmodule HubCli do
           targs
       end
 
-    sock = connect!(socket)
-    {name, secret} = attach!(sock, socket, plan, a)
+    {sock, name, secret} = attach!(socket, plan, a)
     if tool in ~w(agents whoami), do: stale_warning()
     if blocks != [], do: die(block_refusal(sock, name, blocks))
     if why = re_refusal(tool, targs), do: die(why)
+
+    # beside the session's own hook listener: an item goes to this wait alone, and to the
+    # listener when this one is gone. An older hub would give it to both, and so would this one
+    # for a command with no session number, which it cannot tell to be of the hook's session.
+    front? = match?({:own, _}, hook) and front_wait?() and HubNumber.wire(:cli, socket) != %{}
+
+    targs =
+      if match?({:own, _}, hook) and not front? do
+        warn("the hub listener (Claude Code hook) already listens for #{plan.name}; listing the inbox without waiting")
+        Map.delete(targs, "wait_seconds")
+      else
+        targs
+      end
 
     # `ask --wait` that loses the hub waits again on the same call once the hub is back. It
     # attaches as this one did (as `next` does): a name the hub chose is chosen again for the
@@ -584,7 +652,7 @@ defmodule HubCli do
               until: System.monotonic_time(:millisecond) + min(opts[:wait], 600) * 1000}
 
     {text, error?, status} =
-      case send_line(sock, %{"type" => "tool", "ref" => "1", "name" => tool, "args" => Map.reject(targs, fn {_, v} -> is_nil(v) end), "hears" => ["not_running", "held"], "ack" => is_map(again)}) do
+      case send_line(sock, %{"type" => "tool", "ref" => "1", "name" => tool, "args" => Map.reject(targs, fn {_, v} -> is_nil(v) end), "hears" => ["not_running", "held"], "ack" => is_map(again), "front" => front?}) do
         :ok -> await_result(sock, "1", name, nil, again)
         {:error, :too_large} -> {"message too large (the hub takes lines up to 1 MB)", true, nil}
         {:error, reason} -> die("hub connection lost (#{inspect(reason)})")
@@ -709,15 +777,39 @@ defmodule HubCli do
     end
   end
 
-  # an older hub ignores `quiet` and would send a line that wakes its receiver
-  def re_refusal("say", %{"quiet" => true}) do
-    if Process.get({__MODULE__, :hub_quiet}) != true,
-      do:
+  def re_refusal("say", %{} = args) do
+    cond do
+      # an older hub ignores `quiet` and would send a line that wakes its receiver
+      args["quiet"] == true and Process.get({__MODULE__, :hub_quiet}) != true ->
         "the running hub is a build without quiet lines (--quiet), so nothing was sent: it would send " <>
           "a line that wakes its receiver. Send it without --quiet to wake it; restarting or upgrading the hub is your user's step, not yours"
+
+      # an older hub ignores `re`: the line would not say what it is about
+      args["re"] != nil and Process.get({__MODULE__, :hub_say_re}) != true ->
+        "the running hub is a build without lines about a call (re), so nothing was sent. Send it without " <>
+          "re, to a name, and say in the text which call it is about; restarting or upgrading the hub is your user's step, not yours"
+
+      true ->
+        nil
+    end
+  end
+
+  # an older hub ignores `also` and would leave those requests open
+  def re_refusal("answer", %{"also" => also}) when also not in [nil, []] do
+    if Process.get({__MODULE__, :hub_answer_also}) != true,
+      do:
+        "the running hub is a build that answers one call at a time (no also), so nothing was sent. Answer " <>
+          "each call by itself; restarting or upgrading the hub is your user's step, not yours"
   end
 
   def re_refusal(_tool, _args), do: nil
+
+  @doc "The hub's name for a tool as MCP clients list it: `tell` is the hub's `say`."
+  def hub_tool("tell"), do: "say"
+  def hub_tool(tool), do: tool
+
+  @doc "Whether the hub this process is attached to gives a wait its items before a hook listener."
+  def front_wait?, do: Process.get({__MODULE__, :hub_front_wait}) == true
 
   # An older hub refuses `channel` before it looks for the tool: on a read-only connection (the
   # CLI's) and on one whose name another session owns (a new hub needs no secret for it).
@@ -746,8 +838,29 @@ defmodule HubCli do
     end
   end
 
-  defp text("-"), do: IO.read(:stdio, :eof)
+  # A pipe whose command printed nothing (it failed, or its file was not there) sends nothing:
+  # `IO.read/2` gives `:eof` for it, which would go out as the word "eof".
+  defp text("-") do
+    case IO.read(:stdio, :eof) do
+      t when is_binary(t) -> if String.trim(t) == "", do: die("nothing on stdin; nothing was sent"), else: t
+      :eof -> die("nothing on stdin; nothing was sent")
+      {:error, why} -> die("stdin could not be read (#{inspect(why)}); nothing was sent")
+    end
+  end
+
   defp text(t), do: t
+
+  defp say_args(args, opts) do
+    args
+    |> Map.merge(if(opts[:quiet] == true, do: %{"quiet" => true}, else: %{}))
+    |> Map.merge(if(opts[:re], do: %{"re" => opts[:re]}, else: %{}))
+  end
+
+  # `--also 12,13` as ids, or :error
+  defp also_arg(text) do
+    ids = text |> String.split(",", trim: true) |> Enum.map(&Integer.parse(String.trim(&1)))
+    if ids != [] and Enum.all?(ids, &match?({n, ""} when n > 0, &1)), do: Enum.map(ids, &elem(&1, 0)), else: :error
+  end
 
   @doc """
   A Unix socket path the OS cannot take (`sun_path`: 104 bytes with its NUL on macOS and the
@@ -764,11 +877,14 @@ defmodule HubCli do
   def connect!(socket) do
     if why = socket_path_error(socket), do: die(why)
 
-    case :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000) do
+    case connect(socket) do
       {:ok, sock} -> sock
       {:error, reason} -> die(unreachable(socket, reason))
     end
   end
+
+  defp connect(socket),
+    do: :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false, buffer: 16_777_216], 5_000)
 
   @doc """
   A failed connect to `socket`, in words, with the command that starts the hub. It starts with
@@ -812,10 +928,40 @@ defmodule HubCli do
 
   defp reason_text(reason), do: inspect(reason)
 
-  defp attach!(sock, socket, plan, a) do
+  # A one-shot command's connection, attached: `{sock, name, secret}`. An attach that failed for
+  # now (`retry_attach?/1`: the hub restarts, or is busy) is made again on a new connection,
+  # until 2 s after the first one. Nothing but the attach was sent by then, so no tool call can
+  # reach the hub twice.
+  @attach_again_ms 2_000
+  @attach_pause_ms 250
+  defp attach!(socket, plan, a),
+    do: attach!(connect!(socket), socket, plan, a, System.monotonic_time(:millisecond) + @attach_again_ms)
+
+  defp attach!(sock, socket, plan, a, until) do
     case attach_plan(sock, socket, plan, a) do
-      {:ok, name, secret} -> {name, secret}
-      {:error, reason} -> die(reason)
+      {:ok, name, secret} ->
+        {sock, name, secret}
+
+      {:error, why} ->
+        :gen_tcp.close(sock)
+
+        cond do
+          not retry_attach?(why) -> die(why)
+          sock = connect_again(socket, until) -> attach!(sock, socket, plan, a, until)
+          true -> die(why <> "; nothing was sent, run the command again")
+        end
+    end
+  end
+
+  # a new connection before UNTIL, or nil; a restarting hub's socket is away for a moment
+  defp connect_again(socket, until) do
+    if System.monotonic_time(:millisecond) + @attach_pause_ms < until do
+      Process.sleep(@attach_pause_ms)
+
+      case connect(socket) do
+        {:ok, sock} -> sock
+        {:error, _} -> connect_again(socket, until)
+      end
     end
   end
 
@@ -873,6 +1019,9 @@ defmodule HubCli do
     # the Rex pane's block (`HubName.plan/3`), a key `agents` lists to find the name by; an
     # older hub ignores the key
     a = if block = pane_block(plan, a.numbered), do: Map.put(a, :block, block), else: a
+    # the hub chooses: the names other panes' agents have (`HubRexName.published/0`); an older
+    # hub ignores the key
+    a = if is_nil(plan.name) and not (a[:bound_only] == true), do: Map.put(a, :published, HubRexName.published()), else: a
 
     secret =
       cond do
@@ -1237,7 +1386,7 @@ defmodule HubCli do
         "secret" => secret, "takeover" => a[:takeover] == true, "agent" => a[:agent],
         "source" => a[:source], "bound_only" => a[:bound_only], "push_kinds" => a[:push_kinds], "ack" => a[:ack],
         "folder" => place(a)[:folder], "project" => place(a)[:project], "shared" => a[:shared],
-        "block" => a[:block], "hook" => a[:hook],
+        "block" => a[:block], "hook" => a[:hook], "published" => a[:published],
         # which client build runs it, and for one that lives on (an MCP server, a listener)
         # what it is, for `hub.doctor`'s line on clients older than the install
         "role" => a[:role], "client" => client_build()}
@@ -1260,6 +1409,11 @@ defmodule HubCli do
         Process.put({__MODULE__, :hub_session}, w["session"] == true)
         # whether `say` takes `quiet` (`re_refusal/2`)
         Process.put({__MODULE__, :hub_quiet}, w["quiet_lines"] == true)
+        # whether `say` takes `re`, and `answer` takes `also` (`re_refusal/2`)
+        Process.put({__MODULE__, :hub_say_re}, w["say_re"] == true)
+        Process.put({__MODULE__, :hub_answer_also}, w["answer_also"] == true)
+        # whether a wait beside the session's hook listener gets its items first (`front`)
+        Process.put({__MODULE__, :hub_front_wait}, w["front_wait"] == true)
         Process.put({__MODULE__, :hub_upgrade}, w["upgrade"])
         # an Amp desktop thread's name: whether its inbox listens (`unheard/1`)
         Process.put({__MODULE__, :listening}, w["listening"])

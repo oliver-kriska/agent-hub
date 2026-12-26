@@ -38,7 +38,7 @@ defmodule Hub.RearmTest do
     assert File.ls!(HubRearm.dir(sock)) == ["#{me.pid}"]
     assert Bitwise.band(File.stat!(HubRearm.dir(sock)).mode, 0o777) == 0o700
 
-    assert HubRearm.claim(sock, me.pid) == {:ok, 0}
+    assert HubRearm.claim(sock, me.pid) == {:ok, 0, false}
     assert HubRearm.claim(sock, me.pid) == :none
     assert File.ls!(HubRearm.dir(sock)) == []
     assert HubRearm.claim(sock, nil) == :none
@@ -50,25 +50,44 @@ defmodule Hub.RearmTest do
     assert HubRearm.clear(sock, me.pid) == :ok
   end
 
-  test "the count: a SessionStart or Stop listener's delivery starts it; after five re-armed ones, no mark",
+  test "the count: quick re-armed deliveries in a row; after five the next listener holds back first",
        %{sock: sock, me: me} do
-    # a listener a SessionStart or Stop armed (no count): 0
-    assert HubRearm.mark(sock, me, nil) == :ok
-    assert {:ok, 0} = HubRearm.claim(sock, me.pid)
+    # a listener a SessionStart or Stop armed (no count): 0, however quick
+    assert HubRearm.quick(nil, 5) == 0
+    assert HubRearm.pause_ms(nil) == 0
 
-    # each listener a mark armed leaves one more, up to the fifth delivery of such listeners
-    for n <- 0..3 do
-      assert HubRearm.mark(sock, me, n) == :ok
-      assert HubRearm.claim(sock, me.pid) == {:ok, n + 1}
+    # each quick one after it is one more; one that ran for a minute starts again
+    assert HubRearm.quick(0, 5) == 1
+    assert HubRearm.quick(4, 59_999) == 5
+    assert HubRearm.quick(4, 60_000) == 0
+
+    assert HubRearm.pause_ms(4) == 0
+    assert HubRearm.pause_ms(5) == 60_000
+    assert HubRearm.quick(5, HubRearm.pause_ms(5)) == 0
+
+    assert HubRearm.mark(sock, me, 5) == :ok
+    assert HubRearm.claim(sock, me.pid) == {:ok, 5, false}
+
+    # that the session was only told of waiting mail stays with the mark
+    assert HubRearm.mark(sock, me, 2, true) == :ok
+    assert HubRearm.claim(sock, me.pid) == {:ok, 2, true}
+
+    # a mark it cannot read counts as the most: its listener holds back
+    File.write!(HubRearm.path(sock, me.pid), "{")
+    assert {:ok, n, false} = HubRearm.claim(sock, me.pid)
+    assert HubRearm.pause_ms(n) > 0
+  end
+
+  test "the tools whose hook text reaches the model; anything else counts as withheld" do
+    for tool <- ~w(Bash Read Write Edit Yield mcp__hub__ask mcp__hub__inbox) do
+      assert HubRearm.shown?(%{"tool_name" => tool})
     end
 
-    assert HubRearm.mark(sock, me, 4) == :enough
-    refute File.exists?(HubRearm.path(sock, me.pid))
+    for tool <- ["Poll", "REPL", "mcp__memory__memory_read", "SomethingNew", nil, 7] do
+      refute HubRearm.shown?(%{"tool_name" => tool})
+    end
 
-    # a mark it cannot read counts as the most: its delivery leaves none
-    File.write!(HubRearm.path(sock, me.pid), "{")
-    assert {:ok, n} = HubRearm.claim(sock, me.pid)
-    assert HubRearm.mark(sock, me, n) == :enough
+    refute HubRearm.shown?(%{})
   end
 
   # In one VM (one `System.pid()`): this catches a claim that is not one rename only when the
@@ -83,7 +102,7 @@ defmodule Hub.RearmTest do
       won =
         1..8
         |> Task.async_stream(fn _ -> HubRearm.claim(sock, me.pid) end, max_concurrency: 8)
-        |> Enum.count(&(&1 == {:ok, {:ok, 0}}))
+        |> Enum.count(&(&1 == {:ok, {:ok, 0, false}}))
 
       assert won == 1
       assert File.ls!(HubRearm.dir(sock)) == []

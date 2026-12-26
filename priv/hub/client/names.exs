@@ -1284,6 +1284,27 @@ defmodule HubRexName do
   end
 
   @doc """
+  Every name rex-agents publishes now, with its agent's pids (`%{name => pids}`), from a file
+  `lookup/1` would read; `%{}` without one. Sent when the hub chooses a name (`published`): it
+  gives a session its earlier pane name back only while no other live agent is listed with it.
+  """
+  def published do
+    with {:ok, path} <- names_path(),
+         {:ok, stat} <- stat(path),
+         :ok <- private(stat, path),
+         {:ok, doc} <- read(path, stat),
+         :ok <- version(doc, home(path)),
+         :ok <- fresh(doc, home(path)),
+         %{"blocks" => %{} = blocks} <- doc do
+      for {_, %{"hub_name" => name, "pids" => [_ | _] = pids}} <- blocks, is_binary(name), reduce: %{} do
+        names -> Map.update(names, name, pids, &(&1 ++ pids))
+      end
+    else
+      _ -> %{}
+    end
+  end
+
+  @doc """
   Where rex-agents keeps names.json, found the way rex-agents finds its state directory:
   `$REX_AGENTS_STATE`, else `$XDG_STATE_HOME/rex-agents`, else `~/.local/state/rex-agents`
   (an empty value is unset). `{:ok, path}`; `{:no, :refused, why}` when the variable that

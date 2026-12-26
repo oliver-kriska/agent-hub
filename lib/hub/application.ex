@@ -60,6 +60,18 @@ defmodule Hub.Application do
     end
   end
 
+  # Before the tree ends: the last line of a hub that was asked to stop. A start in the log with
+  # no such line before it follows a crash, a kill or a power loss.
+  @impl true
+  def prep_stop(state) do
+    if Application.get_env(:hub, :role, :hub) == :hub and Hub.Release.root() != nil do
+      Hub.Release.say_stopping()
+      Hub.LogFile.flush()
+    end
+
+    state
+  end
+
   defp refuse_if_live do
     with path when is_binary(path) <- Application.get_env(:hub, :hub_socket),
          why when is_binary(why) <- Hub.Socket.live(path) do

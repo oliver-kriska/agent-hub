@@ -135,7 +135,7 @@ defmodule Mix.Tasks.Hub.Setup do
   - `--allow-tools`, with `--hooks`, `--codex` or both: one rule per hub tool, by its exact
     name, for the read tools (`whoami`, `agents`, `status`, `inbox`, `channel`) and the reply
     tools (`answer`, `progress`, `hold`); `--allow-tools=read` the read tools only;
-    `--allow-tools=all` also the tools that start something (`ask`, `note`, `post`,
+    `--allow-tools=all` also the tools that start something (`ask`, `tell`, `note`, `post`,
     `cancel`). Claude Code: `mcp__hub__<tool>` in `permissions.allow` of the settings file
     `--hooks` writes, edited as text as the hooks are; never `mcp__hub`, a wildcard, a project
     file, `deny` or `ask` (a person's own `deny` or `ask` rule on a hub tool still wins, and
@@ -173,7 +173,7 @@ defmodule Mix.Tasks.Hub.Setup do
   - `--allow-tools` with `--antigravity` (opt-in; `=all` the same, `=read` refused; refused in a
     run with `--hooks` or `--codex` too, which names the two runs instead): adds to `permissions.allow` in
     `~/.gemini/antigravity-cli/settings.json` the rule `mcp(hub/TOOL)` for each of the hub's
-    twelve tools not allowed there yet (the rule `agy` adds when a person answers "always
+    thirteen tools not allowed there yet (the rule `agy` adds when a person answers "always
     allow"). An `agy` session then uses every hub tool without asking, `ask`, `answer` and
     `post` included; the hub's MCP server runs outside Antigravity's sandbox, and what other
     agents send through the hub reaches the session unreviewed. The rest of the file stays, in

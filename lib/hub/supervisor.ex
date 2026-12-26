@@ -34,6 +34,8 @@ defmodule Hub.Supervisor do
     Hub.Numbers.create_table()
     # when each session's waits began and ended (`Hub.Presence.listened/2`)
     Hub.Presence.create_listened_table()
+    # how often each name was taken again (`Hub.Stats.reclaim_logged/2`)
+    Hub.Stats.create_table()
 
     children =
       [
@@ -105,7 +107,8 @@ defmodule Hub.Sweeper do
   hub's retries and repeated notices were late by about that long (whose, it does not know).
 
   10 minutes after its start and once a day (`:prune_endpoints_ms`) it forgets the folder names of
-  sessions not seen for 90 days (`Hub.prune_endpoints/0`, `Hub.prune_after_days/0`).
+  sessions not seen for 90 days (`Hub.prune_endpoints/0`, `Hub.prune_after_days/0`) and removes
+  the lock files of listeners that have ended (`Hub.ListenLocks`).
 
   Every `:numbers_sweep_ms` (one minute; 0 or false: never) it also checks the agent
   processes that have a session number and no connection (`Hub.Numbers.sweep/0`), in a task:
@@ -221,6 +224,7 @@ defmodule Hub.Sweeper do
     # in a task: it runs one `ps` per old row (`Hub.AgentProc.alive?/1`)
     Task.Supervisor.start_child(Hub.TaskSup, fn ->
       guarded("endpoint prune", nil, &Hub.prune_endpoints/0)
+      guarded("listener lock prune", nil, &Hub.ListenLocks.prune/0)
     end)
 
     Process.send_after(self(), msg, ms)

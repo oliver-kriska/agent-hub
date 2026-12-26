@@ -1,0 +1,353 @@
+defmodule Hub.MailToolsTest do
+  # What a session's own tool calls do about its mail: a wait beside its hook listener, one
+  # answer for several calls, a late answer, notes it was not shown, lines about a call, the
+  # hint on what waits, and the words agents mix up. Found in 14 days of real use.
+  use Hub.DataCase, async: false
+
+  import Hub.Test.Helpers
+  import Ecto.Query
+  alias Hub.Call
+
+  setup do
+    :ets.delete_all_objects(Hub.Numbers)
+    on_exit(&stop_connections/0)
+    :ok
+  end
+
+  defp put_hub_env(extra) do
+    old = Application.get_env(:hub, :hub)
+    Application.put_env(:hub, :hub, Keyword.merge(old, extra))
+    on_exit(fn -> Application.put_env(:hub, :hub, old) end)
+  end
+
+  defp ask!(sock, to, text \\ "please") do
+    {sent, false} = call_tool(sock, "ask", %{"to" => to, "request" => text})
+    [_, id] = Regex.run(~r/call (\d+)/, sent)
+    String.to_integer(id)
+  end
+
+  defp call(id), do: Hub.repo().get!(Call, id)
+
+  defp set(id, fields),
+    do: Hub.repo().update_all(from(c in Call, where: c.id == ^id), set: fields)
+
+  defp ago(s), do: DateTime.add(DateTime.utc_now(), -s, :second)
+
+  defp inbox(sock) do
+    {text, false} = call_tool(sock, "inbox", %{})
+    JSON.decode!(text)
+  end
+
+  defp wait(sock, ref, extra) do
+    send_line(
+      sock,
+      Map.merge(
+        %{"type" => "tool", "ref" => ref, "name" => "inbox", "args" => %{"wait_seconds" => 30}},
+        extra
+      )
+    )
+  end
+
+  defp waits(name, n) do
+    eventually(fn -> length(Registry.lookup(Hub.Presence, {:waiting, name})) == n end)
+  end
+
+  defp seen(n), do: [session: n, session_from: "hook"]
+
+  describe "a wait beside the session's own listener (front)" do
+    setup do
+      hook = attach("box", seen("claude:front-1"))
+      mine = attach("box", seen("claude:front-1"))
+      wait(hook, "hook", %{"ack" => true})
+      wait(mine, "mine", %{"ack" => true, "front" => true})
+      waits("box", 2)
+      %{hook: hook, mine: mine, asker: attach("asker")}
+    end
+
+    test "takes what comes alone; the listener gets the next", ctx do
+      first = ask!(ctx.asker, "box", "for the agent")
+      assert {text, false} = await_result(ctx.mine, "mine")
+      assert text =~ "for the agent"
+      send_line(ctx.mine, %{"type" => "ack", "ref" => "mine"})
+      assert {:error, :timeout} = recv(ctx.hook, 300)
+      eventually(fn -> call(first).status == "delivered" end)
+
+      ask!(ctx.asker, "box", "for the hook")
+      assert {text, false} = await_result(ctx.hook, "hook")
+      assert text =~ "for the hook"
+    end
+
+    test "gone without its ack: the listener gets it", ctx do
+      ask!(ctx.asker, "box", "for the agent")
+      assert {_, false} = await_result(ctx.mine, "mine")
+      :gen_tcp.close(ctx.mine)
+      assert {text, false} = await_result(ctx.hook, "hook")
+      assert text =~ "for the agent"
+    end
+
+    test "does not keep a line from another session of the name", ctx do
+      other = attach("box", seen("claude:front-2"))
+      wait(other, "other", %{"ack" => true})
+      waits("box", 3)
+      {_, false} = call_tool(ctx.asker, "say", %{"to" => "box", "text" => "to all"})
+      assert {text, false} = await_result(ctx.mine, "mine")
+      assert text =~ "to all"
+      assert {:error, :timeout} = recv(ctx.hook, 300)
+    end
+  end
+
+  test "the welcome names what this hub takes" do
+    {_sock, welcome} = attach_welcome("flags")
+    assert %{"front_wait" => true, "say_re" => true, "answer_also" => true} = welcome
+  end
+
+  describe "a line about a call (say with re)" do
+    test "either side says it, with the name left out" do
+      a = attach("alice")
+      b = attach("bob")
+      id = ask!(a, "bob")
+      inbox(b)
+
+      assert {reply, false} = call_tool(b, "say", %{"re" => id, "text" => "half done"})
+      assert reply =~ ~r/line sent: \d+ to alice \(about call #{id}\)/
+      assert [%{"re" => ^id, "text" => "half done"}] = inbox(a)["lines"]
+
+      assert {reply, false} = call_tool(a, "say", %{"re" => id, "text" => "no hurry"})
+      assert reply =~ "to bob"
+      assert [%{"re" => ^id, "text" => "no hurry"}] = inbox(b)["lines"]
+      assert call(id).status == "delivered"
+    end
+
+    test "refused for a stranger, for another name, and for no such call" do
+      a = attach("alice")
+      attach("bob")
+      c = attach("carol")
+      id = ask!(a, "bob")
+
+      assert {text, true} = call_tool(c, "say", %{"re" => id, "text" => "x"})
+      assert text =~ "call #{id} is not yours: alice sent it to bob"
+      assert {text, true} = call_tool(a, "say", %{"to" => "carol", "re" => id, "text" => "x"})
+      assert text =~ "call #{id} is between you and bob"
+      assert {"no call 999999", true} == call_tool(a, "say", %{"re" => 999_999, "text" => "x"})
+    end
+
+    test "waits for the session with the call, and goes to any once that one is gone" do
+      a = attach("alice")
+      w = attach("bob", seen("claude:line-1"))
+      id = ask!(a, "bob")
+      inbox(w)
+      assert call(id).to_session == "claude:line-1"
+      other = attach("bob", seen("claude:line-2"))
+
+      {reply, false} = call_tool(a, "say", %{"re" => id, "text" => "for the first"})
+      [_, line] = Regex.run(~r/line sent: (\d+)/, reply)
+      line = String.to_integer(line)
+      assert call(line).to_session == "claude:line-1"
+      refute Map.has_key?(inbox(other), "lines")
+
+      :gen_tcp.close(w)
+      :ets.delete_all_objects(Hub.Numbers)
+      set(line, inserted_at: ago(120))
+      eventually(fn -> not Hub.seen_again?("claude:line-1") end)
+      Hub.sweep()
+      assert call(line).to_session == nil
+    end
+  end
+
+  describe "answer" do
+    test "with also: one text closes several calls of the same caller" do
+      a = attach("alice")
+      b = attach("bob")
+      [one, two, three] = for t <- ~w(1 2 3), do: ask!(a, "bob", t)
+      inbox(b)
+
+      assert {reply, false} =
+               call_tool(b, "answer", %{"call_id" => one, "text" => "all", "also" => [two, three]})
+
+      assert reply =~ "It also answers #{two}, #{three}"
+      assert Enum.map([one, two, three], &call(&1).status) == ~w(answered answered answered)
+      assert call(two).answer =~ "Answered together with call #{one}"
+
+      assert [%{"call_id" => ^one, "answer" => text}] = inbox(a)["answers"]
+      assert text =~ "[hub: this also answers your calls #{two}, #{three}]"
+      assert inbox(a)["answers"] == []
+    end
+
+    test "with also: all or none" do
+      a = attach("alice")
+      b = attach("bob")
+      c = attach("carol")
+      one = ask!(a, "bob")
+      other = ask!(c, "bob")
+      closed = ask!(a, "bob")
+      {_, false} = call_tool(b, "answer", %{"call_id" => closed, "text" => "done"})
+
+      for {also, why} <- [
+            {[other], "call #{other} is from carol, not alice"},
+            {[closed], "call #{closed} in `also` is already answered"},
+            {[999_999], "no call 999999"}
+          ] do
+        args = %{"call_id" => one, "text" => "x", "also" => also}
+        assert {text, true} = call_tool(b, "answer", args)
+        assert text =~ why
+        assert text =~ "nothing was answered"
+        assert call(one).status == "pending"
+      end
+    end
+
+    test "to a call that expired while its callee worked on it is handed back late" do
+      a = attach("alice")
+      b = attach("bob")
+      id = ask!(a, "bob")
+      inbox(b)
+      set(id, deadline_at: ago(60))
+      Hub.sweep()
+      assert call(id).status == "expired"
+      inbox(a)
+
+      assert {reply, false} = call_tool(b, "answer", %{"call_id" => id, "text" => "the work"})
+      assert reply =~ "handed back as a late answer"
+      assert [%{"call_id" => ^id, "answer" => "the work"}] = inbox(a)["answers"]
+
+      assert {text, true} = call_tool(b, "answer", %{"call_id" => id, "text" => "again"})
+      assert text =~ "call #{id} is already answered"
+      assert text =~ "`hub say --re #{id} TEXT`"
+    end
+
+    test "to a call that expired long ago is refused" do
+      a = attach("alice")
+      b = attach("bob")
+      id = ask!(a, "bob")
+      set(id, deadline_at: ago(8 * 86_400))
+      Hub.sweep()
+      assert {text, true} = call_tool(b, "answer", %{"call_id" => id, "text" => "x"})
+      assert text =~ "already expired"
+    end
+
+    test "says which notes the callee had not been shown, to both sides" do
+      a = attach("alice")
+      b = attach("bob")
+      id = ask!(a, "bob")
+      inbox(b)
+      {_, false} = call_tool(a, "note", %{"call_id" => id, "text" => "use main, not dev"})
+
+      assert {reply, false} = call_tool(b, "answer", %{"call_id" => id, "text" => "on dev"})
+      assert reply =~ "use main, not dev"
+      assert [%{"answer" => text}] = inbox(a)["answers"]
+      assert text =~ "1 of your notes on this call had not been shown"
+      assert Enum.all?(Hub.notes([id]), & &1.shown)
+    end
+  end
+
+  describe "what a tool's result adds" do
+    test "a sending tool names what has waited for a while, and only then" do
+      a = attach("alice")
+      b = attach("bob")
+      id = ask!(a, "bob")
+      assert {reply, false} = call_tool(b, "say", %{"to" => "alice", "text" => "hi"})
+      refute reply =~ "Waiting for you"
+
+      set(id, inserted_at: ago(60))
+      assert {reply, false} = call_tool(b, "say", %{"to" => "alice", "text" => "hi"})
+      assert reply =~ "Waiting for you on the hub: requests to answer: #{id} from alice."
+      assert reply =~ "Call `inbox` to read it."
+      assert {reply, false} = call_tool(b, "whoami", %{})
+      refute reply =~ "Waiting for you"
+    end
+
+    test "status lists the answers handed over lately, and those that wait" do
+      a = attach("alice")
+      b = attach("bob")
+      one = ask!(a, "bob")
+      {_, false} = call_tool(b, "answer", %{"call_id" => one, "text" => "first\nsecond"})
+      {text, false} = call_tool(a, "status", %{})
+      assert JSON.decode!(text)["answers_waiting"] == [one]
+
+      inbox(a)
+      {text, false} = call_tool(a, "status", %{})
+      status = JSON.decode!(text)
+      refute Map.has_key?(status, "answers_waiting")
+
+      assert [%{"call_id" => ^one, "to" => "bob", "answer" => "first" <> _}] =
+               status["answered_lately"]
+    end
+
+    test "an ask whose text wants no answer is told of tell" do
+      a = attach("alice")
+      attach("bob")
+      args = %{"to" => "bob", "request" => "Merged. No reply needed."}
+      assert {reply, false} = call_tool(a, "ask", args)
+      assert reply =~ "send such a message with `tell`"
+      assert {reply, false} = call_tool(a, "ask", %{"to" => "bob", "request" => "Merge it?"})
+      refute reply =~ "`tell`"
+    end
+
+    test "a long request listed again after a while is its beginning" do
+      a = attach("alice")
+      b = attach("bob")
+      id = ask!(a, "bob", String.duplicate("long ", 600))
+      assert [first] = inbox(b)["requests"]
+      refute Map.has_key?(first, "request_cut")
+      eventually(fn -> call(id).status == "delivered" end)
+      set(id, delivered_at: ago(700))
+
+      assert %{"requests" => [again], "note" => note} = inbox(b)
+      assert %{"request_cut" => true, "request_bytes" => 3000} = again
+      assert String.length(again["request"]) == 601
+      assert note =~ "`status` with its call_id shows it whole"
+    end
+  end
+
+  test "the argument names agents mix up are taken; the right one wins" do
+    a = attach("alice")
+    b = attach("bob")
+    assert {sent, false} = call_tool(a, "ask", %{"to" => "bob", "text" => "by text"})
+    [_, id] = Regex.run(~r/call (\d+)/, sent)
+    id = String.to_integer(id)
+    assert call(id).body == "by text"
+    inbox(b)
+
+    args = %{"call_id" => id, "answer" => "by answer"}
+    assert {_, false} = call_tool(b, "answer", args)
+    assert call(id).answer == "by answer"
+
+    assert {sent, false} =
+             call_tool(a, "ask", %{"to" => "bob", "request" => "right", "message" => "wrong"})
+
+    [_, id] = Regex.run(~r/call (\d+)/, sent)
+    assert call(String.to_integer(id)).body == "right"
+  end
+
+  test "a refused ask at the limit of open calls lists them" do
+    put_hub_env(max_open_calls: 2)
+    a = attach("alice")
+    attach("bob")
+    [one, two] = for _ <- 1..2, do: ask!(a, "bob")
+    assert {text, true} = call_tool(a, "ask", %{"to" => "bob", "request" => "x"})
+    assert text =~ "#{one} to bob (0 min), #{two} to bob (0 min)"
+    assert {_, false} = call_tool(a, "say", %{"to" => "bob", "text" => "a line still goes"})
+  end
+
+  test "a refusal at the open-call or the hop limit is in the ledger once a minute" do
+    refused = fn ->
+      Hub.repo().all(
+        from e in Hub.Event,
+          where: e.kind == "call_refused",
+          order_by: e.id,
+          select: {e.meta["limited"], e.meta["to"], e.meta["reason"]}
+      )
+    end
+
+    put_hub_env(max_open_calls: 1)
+    a = attach("lim-a")
+    b = attach("lim-b")
+    ask!(a, "lim-b")
+    for _ <- 1..2, do: {_, true} = call_tool(a, "ask", %{"to" => "lim-b", "request" => "more"})
+    assert refused.() == [{"lim-a", "lim-b", "open_limit"}]
+
+    put_hub_env(max_open_calls: 20, max_hops: 1)
+    inbox(b)
+    {_, true} = call_tool(b, "ask", %{"to" => "lim-a", "request" => "one hop too many"})
+    assert List.last(refused.()) == {"lim-b", "lim-a", "hop_limit"}
+  end
+end

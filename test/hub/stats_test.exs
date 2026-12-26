@@ -475,6 +475,12 @@ defmodule Hub.StatsTest do
   end
 
   describe "names taken again and again" do
+    # the claims counted in memory outlive a test's database
+    setup do
+      :ets.delete_all_objects(Hub.Stats.Reclaims)
+      on_exit(fn -> :ets.delete_all_objects(Hub.Stats.Reclaims) end)
+    end
+
     defp reclaimed(name, s_ago) do
       Hub.repo().insert!(%Event{
         kind: "endpoint_reclaimed",
@@ -517,6 +523,19 @@ defmodule Hub.StatsTest do
 
       # an hour on, the same claims are out of the window
       assert Hub.Stats.reclaimed_often(DateTime.add(DateTime.utc_now(), 3_600, :second)) == []
+    end
+
+    test "a claim a minute: one event an hour, and counted all the same" do
+      now = System.system_time(:second)
+      # as `Hub.Tools` asks at each claim: 0 for one that gets no event
+      logged = for i <- 70..1//-1, do: Hub.Stats.reclaim_logged("r-minute", false, now - i * 60)
+      assert [1 | rest] = logged
+      assert Enum.reject(rest, &(&1 == 0)) == [60]
+      assert %{last_hour: 59} = Enum.find(Hub.Stats.reclaimed_often(), &(&1.name == "r-minute"))
+
+      # another session's claim always has its event, with those before it
+      assert Hub.Stats.reclaim_logged("r-minute", true, now) == 10
+      assert Hub.Stats.reclaim_logged("r-minute", true, now) == 1
     end
 
     test "reads only the last hour's claims, by the (kind, inserted_at) index" do

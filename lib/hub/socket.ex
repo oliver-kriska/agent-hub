@@ -1526,7 +1526,7 @@ defmodule Hub.Conn do
                "(bin/hub keeps it in hub/names/#{state.ep.name} next to the hub socket)", true}
 
           true ->
-            Hub.Tools.handle(name, msg["args"] || %{}, state.ep)
+            Hub.Tools.run(name, msg["args"] || %{}, state.ep)
         end
       rescue
         e ->
@@ -1662,7 +1662,9 @@ defmodule Hub.Conn do
         timer = Process.send_after(self(), {tick, ref}, ms)
         Enum.each(List.wrap(then_dispatch), &Hub.dispatch_async/1)
         # a wait for anything new hears a new request: `agents` lists the name as waiting
-        if wait.type in [:any, :listen], do: Hub.Presence.waiting(state.ep.name, ref)
+        # (`front`: the client says its session's own hook listens too, `Hub.Presence.waiting/3`)
+        if wait.type in [:any, :listen],
+          do: Hub.Presence.waiting(state.ep.name, ref, wait.type == :any and msg["front"] == true)
 
         wait =
           if wait.type == :any do
@@ -2257,7 +2259,16 @@ defmodule Hub.Conn do
         "session" => true,
         # `say` takes `quiet`: without this, an older hub would ignore it and send a line that
         # wakes its receiver
-        "quiet_lines" => true
+        "quiet_lines" => true,
+        # `say` takes `re` (the call a line is about, `to` may be left out) and `answer` takes
+        # `also`: without these an older hub would refuse the first for want of a name, and
+        # ignore the second and leave those calls open
+        "say_re" => true,
+        "answer_also" => true,
+        # an `inbox` that waits may say `front` (`Hub.Presence.waiting/3`): without this, a
+        # client whose session's hook listens lists the inbox and does not wait, as an older
+        # hub would hand the same item to both
+        "front_wait" => true
       }
       |> put_upgrade()
       |> put_if(match?("opencode:" <> _, ep.number), "opencode_session", ep.number)

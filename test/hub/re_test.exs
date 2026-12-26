@@ -101,7 +101,9 @@ defmodule Hub.ReTest do
 
       n = ask!()
 
-      assert {:error, "call #{theirs.id} is not yours"} == ask(re_call_id: theirs.id)
+      assert {:error, "call #{theirs.id} is not yours: boss sent it to w"} ==
+               ask(re_call_id: theirs.id)
+
       assert {:error, "no call 999999"} == ask(replaces_call_id: 999_999)
 
       assert {:error, text} = ask(to: "other", re_call_id: n.id)
@@ -180,7 +182,8 @@ defmodule Hub.ReTest do
       assert %{re: ^id, replaces: true} = Hub.call_view(m)
       assert Hub.re_text(m) =~ "Call #{m.id} replaces call #{id}, which is cancelled."
       # an answer to N is refused afterwards, as for any cancelled call
-      assert {:error, "call #{id} is already cancelled"} == Hub.answer(id, "w", "late")
+      assert {:error, why} = Hub.answer(id, "w", "late")
+      assert why =~ "call #{id} is already cancelled; open calls from me to you: #{m.id}."
     end
 
     test "each closed state is refused with the follow-up hint; nothing changes" do

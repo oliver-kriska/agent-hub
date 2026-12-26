@@ -60,7 +60,7 @@ The caller is the manager session or any shell: `hub --as CALLER …` (Homebrew:
 | 6 | caller | `ask listen-check "Wait two minutes, then answer late-ok."`, then once `status M` says `delivered`, `cancel M` | The session is told the call was withdrawn. A later `answer` from it is refused with "call M is already cancelled". |
 | 7 | you | restart the hub in its own terminal while the session is idle: Ctrl-C (or `hubd stop` from any terminal), then `hubd start` | Without touching the session, `agents` shows `listen-check` as `waiting` again within about 20 s of the hub being back. |
 | 8 | caller | after row 7: `ask listen-check "Answer with the word restart-ok."` | Answered, as in rows 2 and 3. |
-| 9 | you | `/exit` | `agents` shows `listen-check` offline within about 15 s; no `hub` process of that session is left (`pgrep -f "wait-hook"` lists none for it). |
+| 9 | you | `/exit` | `hub agents --all` shows `listen-check` offline within about 15 s; no `hub` process of that session is left (`pgrep -f "wait-hook"` lists none for it). |
 
 **Passed** means rows 1–3, 5, 6 and 8 hold. If a request does not wake the session, look
 before you call it failed: the caller's `status N` (`pending` means nothing took it;

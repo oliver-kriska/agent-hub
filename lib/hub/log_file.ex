@@ -47,6 +47,9 @@ defmodule Hub.LogFile do
 
   defp dir, do: Application.get_env(:hub, :log_dir)
 
+  @doc "The folder this hub keeps its log in, or nil when it writes none (`hub_log: false`)."
+  def kept_in, do: if(Application.get_env(:hub, :hub_log, true), do: dir())
+
   @doc """
   Adds the file handler (see the moduledoc). `:ok`, also when it is off or the folder
   cannot be made (then one warning on the pane, and the hub starts without the file).

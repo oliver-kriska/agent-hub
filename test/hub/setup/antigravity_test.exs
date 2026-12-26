@@ -670,7 +670,7 @@ defmodule Hub.Setup.AntigravityTest do
         ])
 
       assert String.split(out) == Hub.Setup.Antigravity.tools()
-      assert length(Hub.Setup.Antigravity.rules()) == 12
+      assert length(Hub.Setup.Antigravity.rules()) == 13
     end
 
     test "adds each rule not there, after the others; the rest of the file and its mode stay",
@@ -682,7 +682,7 @@ defmodule Hub.Setup.AntigravityTest do
       assert mode(agy(ctx)) == 0o600
 
       assert out =~
-               "antigravity: #{Hub.CLI.home(agy(ctx))}: added 11 rules to permissions.allow: " <>
+               "antigravity: #{Hub.CLI.home(agy(ctx))}: added 12 rules to permissions.allow: " <>
                  Enum.join(missing, ", ")
 
       assert out =~
@@ -718,7 +718,7 @@ defmodule Hub.Setup.AntigravityTest do
       assert File.read!(agy(ctx)) == @agy_settings
 
       assert dry =~
-               "#{Hub.CLI.home(agy(ctx))}: would add 11 rules to permissions.allow: " <>
+               "#{Hub.CLI.home(agy(ctx))}: would add 12 rules to permissions.allow: " <>
                  Enum.join(others(["mcp(hub/whoami)"]), ", ")
     end
 
@@ -777,11 +777,11 @@ defmodule Hub.Setup.AntigravityTest do
       dry = run(opts(ctx, %{antigravity: :remove, dry_run: true}))
 
       assert dry =~
-               "#{Hub.CLI.home(agy(ctx))}: would remove 12 rules from permissions.allow: " <>
+               "#{Hub.CLI.home(agy(ctx))}: would remove 13 rules from permissions.allow: " <>
                  Enum.join(Hub.Setup.Antigravity.rules(), ", ")
 
       out = run(opts(ctx, %{antigravity: :remove}))
-      assert out =~ "removed 12 rules from permissions.allow"
+      assert out =~ "removed 13 rules from permissions.allow"
       assert allow(ctx) == ["Bash(ls)"]
       assert Jason.decode!(File.read!(agy(ctx)))["trustedWorkspaces"] == ["/work"]
       refute Map.has_key?(record(ctx), "allow_tools")
@@ -975,7 +975,7 @@ defmodule Hub.Setup.AntigravityTest do
       run(opts(ctx, %{antigravity: :add, antigravity_listen: true, antigravity_allow: true}))
 
       out = run(opts(ctx, %{antigravity: :remove}))
-      assert out =~ "removed 13 rules from permissions.allow"
+      assert out =~ "removed 14 rules from permissions.allow"
       refute File.read!(mcp(ctx)) =~ "hub"
       refute File.exists?(hooks(ctx))
       refute Map.has_key?(listen_record(ctx), "antigravity_listen")

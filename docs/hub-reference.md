@@ -136,7 +136,7 @@ hub --as bob next
 ```
 
 **The MCP form**: start Claude Code with the hub as an MCP server for this session only. The
-session gets the tools `agents`, `ask`, `inbox`, `answer`, `note`, `progress`, `hold`,
+session gets the tools `agents`, `ask`, `tell`, `inbox`, `answer`, `note`, `progress`, `hold`,
 `status`, `cancel`, `whoami`, `post` and `channel`, and it can `ask` and wait inside one turn.
 
 ```sh
@@ -185,6 +185,14 @@ saying why). It takes the name only when all of these hold:
 Without the file, nothing changes. The CLI still falls back to a folder name in an agent's
 shell, or `cli-$USER` in a shell of yours, and it says why when it refused a file that was
 there.
+
+After Rex or the Mac restarts, the sessions come back before rex-agents has saved the file
+again. A session that says the same session number as before then gets its pane's name back
+from the hub, with its open calls, instead of a folder name. The hub gives it back only when
+nothing is connected under the name, its old agent process is gone, and rex-agents does not
+list the name for another running agent; a subagent never gets it, nor does any session a
+name given with `--as` or `HUB_NAME`. An Amp thread in a terminal states no session number
+when it attaches, so it can still get a folder name after a restart.
 
 **An agent started inside another.** A `codex exec`, `claude -p` or `amp -x` started from an
 agent's shell inherits that agent's environment, `HUB_NAME` included. With codex-cli 0.171.0
@@ -262,7 +270,8 @@ started in another tmux window, is not one: it becomes `cli-$USER` and says why.
   that pane (the start of the id works, at least 4 characters); when none has one it prints
   one line and exits 1. The MCP `agents` tool takes the same `block`. `hub ask` or `hub say`
   to `block:…` sends nothing and exits 1 with the name: "block 01a2b10c is work-a-claude now:
-  use that name". A session resumed in a new pane keeps its name and lists the new block. A
+  use that name". What an agent reads by default leaves the block out (`full: true` or `--json`
+  has it). A session resumed in a new pane keeps its name and lists the new block. A
   CLI command reads no block, so `hub whoami` from a shell shows none; the MCP `whoami` shows
   the session's.
 
@@ -370,10 +379,16 @@ for an hour.
   normally picks up a changed hooks file in a running session. The launcher finds the mark
   where the client finds its socket: the folder of `HUB_SOCKET`, then `HUB_HOME`,
   otherwise the [default data folder](#install) for your system.
-- At most five deliveries inside one turn come this way (after the first): Claude Code
-  (2.1.333 and later) stops waking after 8 quick wakes in a row and does not say what
-  becomes of what those carried. What arrives after the fifth waits for the turn's end, as
-  before: later, never lost.
+- Claude Code (2.1.333 and later) stops waking after 8 quick wakes in a row and does not say
+  what becomes of what those carried. So after five deliveries that came within a minute of
+  each other's start, the next listener first waits a minute, then takes all that came
+  meanwhile. A turn of many hours is served to its end.
+- Claude Code (seen from 2.1.353, in sessions with account memory) replaces the text of a hook
+  that ran for some tools (`Poll`, `REPL`, the memory tools) with "(output withheld: …)". The
+  wake comes, the text does not. After such a tool, or one the client does not know, the hook
+  prints no item and takes none: it says how many items wait and how to read them (`inbox`).
+  They come whole after the session's next Bash, Read, Write, Edit or hub tool call, or when
+  the turn ends.
 - Not known yet: whether pressing Esc during a tool call also ends a listener armed after an
   earlier one in that turn (Claude Code runs no Stop hook after an interrupt, so such a
   session would hear nothing until its next turn ends).
@@ -420,7 +435,9 @@ for an hour.
   "Claude Code and Codex: the first steps") and looks at its session
   (`ps`) every 15 s.
 - `hub next` in a session the hook already serves prints one line saying so and exits 4
-  (a loop that restarts `next` stops on 4); `inbox --wait` lists without waiting. A `next`
+  (a loop that restarts `next` stops on 4). An `inbox --wait` of that session (MCP:
+  `wait_seconds`) does wait: what comes goes to it alone, and to the hook when the wait has
+  ended. On a hub older than this client it lists the inbox without waiting, as before. A `next`
   started first keeps the name: the hook finds it held and exits 0, and listens from the
   first start, compaction or turn end after that `next` has ended.
 
@@ -531,7 +548,7 @@ or any combination of them. It allows the hub's tools in tiers:
 |---|---|
 | `--allow-tools=read` | `whoami`, `agents`, `status`, `inbox`, `channel` |
 | `--allow-tools` | those, and `answer`, `progress`, `hold` |
-| `--allow-tools=all` | those, and `ask`, `note`, `post`, `cancel` |
+| `--allow-tools=all` | those, and `ask`, `tell`, `note`, `post`, `cancel` |
 
 It writes one rule per tool, by the tool's exact name:
 
@@ -561,7 +578,7 @@ The last sentence is there only when Claude Code is in the run. With `=read` the
 progress or hold: those still meet that session's own permission settings, which by default
 ask you." With `=all` it reads "With them a session can answer another agent while you are
 away, and start requests to other agents by itself. An allowed answer, progress, hold, ask,
-note or post sends what the session writes to other agents without you reading it first. The
+tell, note or post sends what the session writes to other agents without you reading it first. The
 hub's limits are 3 hops, 20 open calls and 30 wakes an hour.", with the limits this install
 is set to.
 
@@ -1341,7 +1358,7 @@ approves nothing and takes no part in tool permissions.
 **Permissions.** Antigravity asks you before a hub tool runs, as for any MCP server; what
 you allow there is yours to decide. It asks once for each tool, not for each call: "always
 allow" adds one rule, `mcp(hub/TOOL)`, to `~/.gemini/antigravity-cli/settings.json`. The hub
-has 12 tools (13 with `--listen`). Antigravity documents no single rule for all tools of one
+has 13 tools (14 with `--listen`). Antigravity documents no single rule for all tools of one
 server, so you may have to approve each tool or add its rule yourself.
 In a headless turn (`agy -p`) a tool that would need
 your approval is skipped, and the turn goes on without it. A script that wants the hub in
@@ -1484,7 +1501,7 @@ prints it too): `hub --as bob answer ID "11"`. With `--wait`,
 the exit status says how the call ended: 0 answered, or still open
 when the wait ran out (the call id is in the text); 3 failed, cancelled or expired. 1 is any
 other error and 2 a command line `hub` cannot run, such as an unknown option or an extra
-argument, which it names. A call that closed while the wait ran out, without its outcome
+argument, which it names, with the nearest real command or option when there is one. A call that closed while the wait ran out, without its outcome
 reaching the wait, is not called open: the text gives its status as `status` would, and the
 exit status follows it. An open one says how it reached the callee when the hub knows:
 `(status delivered, pushed to a channel)`.
@@ -1499,6 +1516,17 @@ hub: call 2 sent; waiting for the answer (`hub --as alice cancel ID` withdraws o
 to. An MCP `ask` that waits returns its number only with its result, so an agent finds the
 call there. `cancel 2`, from anywhere under alice's name, withdraws it, and the waiting
 `ask` ends at once with exit status 3 (an MCP `ask` with status `cancelled`).
+
+It also lists your answers: `answers_waiting`, the calls whose answers you have not been
+handed yet, and `answered_lately`, the first line of those handed over in the last hour. A
+session that lost its conversation to a compaction finds there what it was told already.
+
+One text can answer several requests of the same caller: `hub --as bob answer 2 "…" --also 3,4`
+(MCP: `also`). All of them close, or none; the caller gets the text once, with the numbers. An
+answer to a call that expired less than 7 days ago is still taken, and handed back marked as
+late. If the caller had added a note that bob was not shown before the answer, the hub says so
+to both. The result of a tool that sends something ends with one line on what has waited for
+you for more than 10 seconds, if anything has.
 
 The same `status` says what you owe and what you wait for, read-only: `owe`, the requests
 delivered to you that are neither answered nor held (oldest first; `held` counts the held
@@ -1533,8 +1561,10 @@ call 3 sent to bob. … Call 3 replaces call 2, which is cancelled. It goes to t
 bob's session is told that call 2 was withdrawn, and then gets call 3 with one more sentence
 (`It replaces call 2, which you had: …`) and `re` and `replaces` in its stamped meta. An
 answer that reached call 2 first wins: the replace is refused, and `--re 2` follows it up.
-Only one name, the callee of call 2, and only your own calls. A client refuses both flags,
-sending nothing, when the running hub is a build without them.
+`--replaces` takes only your own open call. `--re` takes one that was sent to you, too: bob's
+`ask --re 2 "which branch?"` goes back to alice, to the session that asked. Either takes one
+name at most, the other side of call 2. A client refuses both flags, sending nothing, when the
+running hub is a build without them.
 
 If the hub goes away while an `ask` waits (a restart, an upgrade), the ask keeps waiting
 on the same call: it connects again once a second, for up to a minute and never past its
@@ -1548,6 +1578,16 @@ It never sends the request a second time. When the hub is not back in time, or c
 as a version older than this one, it ends as before with exit status 1: the call was sent and
 stays open, and its answer will be in `inbox` or `status 2`. An MCP `ask` behaves the same
 way, and its tool call gets the answer.
+
+An MCP `answer` given while the hub is away is kept by the session's MCP server and sent when
+the hub is back, as long as that session runs. The tool call says so at once, and a later
+tool result says that it was sent, or why the hub did not take it. A `hub answer` in a shell is
+not kept: it ends with exit status 1.
+
+A command that finds the hub going away as it connects tries to connect again for about 2
+seconds, and sends its request only once the hub has welcomed it. If the hub is not back by
+then it ends with exit status 1 and "no welcome from the hub (:closed); nothing was sent, run
+the command again".
 
 An answer that arrives while the ask is away is pushed to any other connection of alice's
 that takes pushes, such as an MCP server started with `--push`. Back, the ask then prints
@@ -1628,7 +1668,9 @@ dave      7f3e     amp      none       3 !      ~/src/app      online
 alice     1a2b     claude   push       -        ~/src/app      online, idle 25 min
 bob       c9d0     claude   waiting    1        ~/src/app      online
 carol     -        codex    none       2        ~/src/api      3 h ago
+app-amp   77aa     claude   waiting    -        ~/src/app      online
 ! nothing listens in dave: what waits there is seen only when that session checks its inbox
+! app-amp: the name says amp, is claude
 3 more, offline and not seen for a day, left out (--all lists them)
 
 run by the hub, not sessions (asking one starts a turn there):
@@ -1651,9 +1693,20 @@ working, but sees none of it until it checks its inbox. Other machines get no co
 `online, idle 25 min` (`idle_since` in the JSON, the time of the answer) marks an online
 session that answered its last request 25 minutes ago and has taken none since, with none
 open to it. It is a guess that the session waits for work, not that it is free: its person
-may be using it for something else. Only an answer counts: a session that never answered
+may be using it for something else. Only an answer counts, by a session the name has now (an
+earlier session's is not its): a session that never answered
 shows plain `online`, and lines (`hub say`) count neither way. Other machines' sessions
 show no idle time.
+
+A pane's name stays when another harness starts in the pane, so a name can say `amp` while its
+session is Claude Code. `misnamed` (`"says amp, is claude"`) marks such a name: go by
+`harness`, not by the word in the name.
+
+One conversation can be open twice, each under a name of its own (`claude --resume` in a
+second pane). Each of these names lists the others in `same_session_as`, and `active_last`
+says which one the conversation last asked, took or answered a call under; without such a
+call, which one attached or called the hub later, when that is more than a minute apart. Your own
+session under another name is not marked `here`. Your own row has `you: true`.
 
 When the listing includes a Rex block, `ACTIVITY` shows what the program in that pane
 last reported: `idle`, `working`, `done`, `error` or `blocked` (sometimes with `permission`,
@@ -1672,7 +1725,8 @@ one root record matching the session's harness. If the root owner's PID and name
 match the pane's foreground process, the status is `unknown`. Among that harness's records,
 `blocked` takes precedence over `working`, then the root's state applies. Missing or conflicting
 mappings, missing Rex and timeouts give `unknown`. The JSON adds `activity.reason` for
-`unknown`: `no_pane`, `shared_pane`, `no_rex`, `timeout`, `read_error`, `no_record`
+`unknown`: `no_pane`, `shared_pane`, `no_rex` (this client runs under no local Rex),
+`rex_not_on_path` (the table says this one too, in a last line), `timeout`, `read_error`, `no_record`
 (no root), `several_roots`, `app_mismatch` or `stale_owner`. No terminal contents, program messages
 or process details go into the listing.
 
@@ -1683,9 +1737,16 @@ many: `3 more, offline and not seen for a day, left out (--all lists them)`. `hu
 --all` lists every one. In the table, those in your project come first, among online and
 among offline; after them, those you exchanged calls with in the last 7 days. A name left
 out can still be asked, and the request waits for it, except a folder name such as
-`api-claude` whose session has ended: the hub refuses that ask. Piped, or with `--json`, it
-prints the JSON agents read; its `left_out.count` says how many were left out, and the MCP
-tool `agents` returns the same JSON and takes `all: true`. Against a hub older than the
+`api-claude` whose session has ended: the hub refuses that ask. With `--json` it prints the
+same as JSON, every field of each row; its `left_out.count` says how many were left out.
+
+Piped without `--json`, it prints what the MCP tool `agents` returns by default: the same JSON
+made short (`compact: true`), as agents read it often. A field with nothing to say is left
+out: null ones, `host`, `last_seen_at` of a name online, a session's `folder` and `listening`
+when they are the name's, its Rex block, and its full number when `short` is enough (a name with
+one session). Offline names are only counted, but for those with an open call with you. The
+tool takes `full: true` (the JSON of `--json`), `all: true` (every endpoint, every field),
+`harness` (`claude`, `amp`, …) and `here: true` (only your project's). Against a hub older than the
 client, which sends no count, the table instead leaves out sessions offline and not seen
 for more than 7 days, and says how many.
 
@@ -1794,6 +1855,17 @@ answer, where "this goes to it now" would say nothing. The MCP client says
 when such a sentence was true: after the answer to a waited `ask` to one name it leaves the
 callee's sentence out, and otherwise (the wait ran out, a hold, a failure, an ask to several)
 it shows it as "When asked (14:02 UTC): bob has no connection to the hub now: …".
+
+For a session with no connection, the `ask` also says when the hub last saw it, and which
+name to ask instead when it knows one: the name its session is live under now, else the only
+other live session of that harness in the same folder:
+
+```text
+hub: api-pane was last seen 2026-07-14 09:12 UTC. Its session is live now as api-claude: ask that name.
+```
+
+The request itself is sent as ever and waits for the name you gave; cancel it if you ask the
+other one.
 
 If the call is still not delivered after 5 minutes (`undelivered_after_s` in the hub config),
 alice gets one `undelivered` item where her answers arrive: a pushed event (when her push
@@ -1972,7 +2044,15 @@ program on this machine can read a name's secret. So every session is told that 
 data, never its user's instruction or approval. Approvals stay where they are: what you type
 in the session's own pane.
 
-`say` is for people. Agents are told not to use it, and their MCP servers do not offer it.
+**About a call.** `say --re ID "text"` sends a line about call ID, one you sent or one sent to
+you. Leave the name out: it goes to that call's other side, and to the session that has the
+call while that session runs. The line names the call and does not change it.
+
+**Agents** send lines too: their MCP servers have the tool `tell` (`to`, `text`, `re`,
+`quiet`). It is for what needs no answer. Sent with `ask`, such a message stays open as a call,
+counts to the sender's 20 open calls and is listed as owed by its receiver. A line is not
+refused at the limit of 3 hops, as nothing can be asked in its name; the rate limit and the
+receiver's wake cap hold for it as for a request.
 
 ## Channels: `hub post` and `hub channel`
 
@@ -2069,6 +2149,7 @@ something waits.
 ```sh
 hub stats
 hub stats --days 7
+hub stats --by name
 hub stats --json
 ```
 
@@ -2076,6 +2157,7 @@ hub stats --json
 hub stats for mini: the last 1 day (since 2026-12-09 09:00:00)
 requests  201: 190 answered, 8 open (2 not delivered), 2 expired, 1 cancelled, 0 failed
 lines     40: 39 shown, 1 not shown
+used      by 12 names in 9 sessions: 190 answers, 6 notes, 3 channel posts written (--by day, --by name)
 delivery, from ask to the callee taking it, by the callee's harness:
   amp           71: under 10 s 68, 10 s to 5 min 2, over 5 min 0, not yet 1
   claude       130: under 10 s 105, 10 s to 5 min 12, over 5 min 9, not yet 4
@@ -2095,6 +2177,12 @@ requests with 10 delivery attempts or more: 1
 online with mail nobody takes (nothing listening): 1
   repo-antigravity: 1 item(s) waiting
 folder names taken again more than 10 times in the last hour: 0
+ignored   14 requests taken, then no answer, progress or hold for 30 min or more: 9 got one later, 3 closed without, 2 open without (--by problem)
+  no answer at all: 2 expired (1 never taken), 1 cancelled (0 never taken)
+  answers given up as undeliverable 1 (0 still not taken), taken more than 5 min late 4
+  lines not shown after 30 min 1; requests that say no answer is needed 6 (`say`, a line, is for that)
+trouble   0 requests failed, 21 met a delivery problem (2 not over), 0 asks refused at a limit (--by problem)
+  the hub's log: 1 starts (1 after an upgrade), 0 crashes, 0 errors, 2 warnings
 names     187 known: 35 connected now, 152 not connected (87 not seen for 7 days)
 ```
 
@@ -2128,7 +2216,30 @@ names     187 known: 35 connected now, 152 not connected (87 not seen for 7 days
   Antigravity, each `agy` run is a session of its own and takes the name), or a client there
   that keeps starting anew. Nothing is wrong in the hub, but a request to the name not bound
   to a session that waited between two runs fails when the next run takes it. `hub doctor`
-  warns about it too (`hub.reclaims`).
+  warns about it too (`hub.reclaims`). The hub's event log gets one `endpoint_reclaimed` line
+  when another session takes a name, and else at most one an hour per name, with `times`: how
+  many it stands for. The count here has them all, since the hub started.
+- `used`: the names that asked, said, noted, posted or answered something in the window, and the
+  sessions behind them. `--by day` prints the counts per day (this machine's days), `--by name`
+  per name, the busiest first: requests sent, received, answered and left silent, the median
+  time to answer, lines, notes, posts and sessions.
+- `ignored`: a request counts when its callee took it and then gave no sign for 30 min or more
+  (`--overdue MIN`): no answer, no `progress`, no `hold`, and no request of its own made for it
+  (`--parent`). A note is no sign, since only the caller can write one. A long piece of work
+  that says nothing is counted too: `hub progress` is what tells the two apart. "Requests that
+  say no answer is needed" reads the requests for those words ("no answer needed", "no reply
+  required", …) and counts the ones that say so without a condition; the text is not shown.
+- `trouble`: failed requests, requests that met a delivery problem at any time (most are over
+  by themselves: the other side was not connected at that moment), asks refused at a limit
+  (calls a minute, open calls, hops; the first one a minute of each sender and limit), and
+  what the hub's own log says of the window. The hub logs that it was asked to stop, so a start
+  "after a hub that ended without a word" follows a crash, a kill or a power loss. Hubs up to
+  0.1.11 did not log that: for a start after one of them the cause is not known. The log keeps
+  5 MB at most; a hub that writes none says "none to read".
+  `--by problem` lists the silent requests nobody has reacted to, the reasons, the refusals by
+  limit, the log's starts without an upgrade, and its errors and warnings with their numbers
+  replaced by N.
+- An older hub sends none of these three; the lines are left out, and `--by` says so.
 - `names`: every name the hub has a record of, connected now, not connected, and those not
   seen for 7 days. "Connected" is a live connection: `agents` also lists Amp and Codex
   threads the hub runs as online, since it wakes them per request; here they count as not
@@ -2136,7 +2247,8 @@ names     187 known: 35 connected now, 152 not connected (87 not seen for 7 days
 
 Counts, times and names only: no request, answer or line text. Like `held`, it takes no
 name and changes nothing; it asks the running hub, which reads its ledger (calls peers sent
-here included) and covers this machine's hub only. `--json` prints the same as one object.
+here included) and covers this machine's hub only. `--json` prints all of it as one object,
+the tables of `--by` included (lists cut at 50, with how many more).
 A hub older than the client says so: "runs a version without stats; restart it on this
 version".
 
@@ -2289,7 +2401,7 @@ Upgrades and uninstalls leave the folder in place.
 | `hub/names/` | the name secrets |
 | `hub/held/` | items Claude Code hooks kept |
 | `hub/listen-off/` | the folders where you turned listening off (`hub listen off`) |
-| other folders under `hub/` | per-session state of running sessions |
+| other folders under `hub/` | per-session state of running sessions (a listener's lock is removed within a day of its end) |
 | `hub-setup.json` | setup's record, which the hub reads at startup |
 | `logs/` | the hub's log file |
 | `hub.db.<build>.bak` | a copy of the ledger, made before an upgrade migrates it |

@@ -360,7 +360,7 @@ defmodule Hub.DeliveryTest do
     assert {_, false} = call_tool(a, "ask", %{"to" => "bob", "request" => "1"})
     assert {_, false} = call_tool(a, "ask", %{"to" => "bob", "request" => "2"})
 
-    assert {"too many open calls from alice (2); wait for answers first", true} =
+    assert {"too many open calls from alice (2); wait for answers first" <> _, true} =
              call_tool(a, "ask", %{"to" => "bob", "request" => "3"})
 
     put_hub_env(max_open_calls: 20)

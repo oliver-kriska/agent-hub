@@ -196,7 +196,7 @@ defmodule Hub.AntigravityNumbersTest do
       assert number == n(@a)
       assert Hub.Presence.sessions("work-antigravity").unnumbered == 0
 
-      {text, false} = call_tool(caller, "agents", %{})
+      {text, false} = call_tool(caller, "agents", %{"full" => true})
 
       listed = Jason.decode!(text)["endpoints"] |> Enum.find(&(&1["name"] == "work-antigravity"))
       assert [%{"session" => only}] = listed["sessions"]

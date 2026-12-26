@@ -290,7 +290,7 @@ defmodule Hub.SetupTest do
                Map.merge(
                  initial["permission"],
                  Map.new(
-                   ~w(hub_whoami hub_status hub_channel hub_progress hub_cancel),
+                   ~w(hub_whoami hub_status hub_channel hub_progress hub_tell hub_cancel),
                    &{&1, "allow"}
                  )
                )

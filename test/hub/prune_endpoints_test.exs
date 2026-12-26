@@ -178,8 +178,14 @@ defmodule Hub.PruneEndpointsTest do
 
   test "the sweeper's daily tick runs it and keeps its timer" do
     row("pe-tick-claude", seen: ago(days() + 1))
+    # the same task clears the lock files of ended listeners
+    {:module, _} = Code.ensure_loaded(Hub.ListenLocks)
+    :erlang.trace_pattern({Hub.ListenLocks, :prune, 0}, true, [])
+    :erlang.trace(:new_processes, true, [:call])
     assert {:noreply, %{}} = Hub.Sweeper.handle_info({:prune, 10}, %{})
     assert_receive {:prune, 10}, 1_000
+    assert_receive {:trace, _, :call, {Hub.ListenLocks, :prune, []}}, 5_000
+    :erlang.trace(:new_processes, false, [:call])
     # the prune runs in a task of Hub.TaskSup
     wait = fn wait, n ->
       if there?("pe-tick-claude") and n > 0,

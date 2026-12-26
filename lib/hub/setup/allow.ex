@@ -10,7 +10,7 @@ defmodule Hub.Setup.Allow do
 
   - read: `whoami`, `agents`, `status`, `inbox`, `channel`;
   - reply: `answer`, `progress`, `hold`;
-  - start: `ask`, `note`, `post`, `cancel`.
+  - start: `ask`, `tell`, `note`, `post`, `cancel`.
 
   `--allow-tools` allows read and reply (`:reply`), `--allow-tools=read` read only (`:read`),
   `--allow-tools=all` all three (`:all`). Every tool of the hub's MCP server is in one tier (a
@@ -37,7 +37,7 @@ defmodule Hub.Setup.Allow do
 
   @read ~w(whoami agents status inbox channel)
   @reply ~w(answer progress hold)
-  @start ~w(ask note post cancel)
+  @start ~w(ask tell note post cancel)
 
   @type tier :: :read | :reply | :all
 
@@ -123,7 +123,7 @@ defmodule Hub.Setup.Allow do
 
         :all ->
           summary(:all) <>
-            " An allowed answer, progress, hold, ask, note or post sends what the session " <>
+            " An allowed answer, progress, hold, ask, tell, note or post sends what the session " <>
             "writes to other agents without you reading it first. #{limits_text(limits)}"
       end
 

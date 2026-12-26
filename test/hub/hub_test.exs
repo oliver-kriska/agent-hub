@@ -538,10 +538,12 @@ defmodule HubTest do
       {sent, false} = call_tool(a, "ask", %{"to" => "bob", "request" => "x"})
       id = call_id(sent)
 
-      assert {"call #{id} is not addressed to you", true} ==
+      assert {"call #{id} is not addressed to you: alice sent it to bob", true} ==
                call_tool(c, "answer", %{"call_id" => id, "text" => "y"})
 
-      assert {"call #{id} is not yours", true} == call_tool(c, "cancel", %{"call_id" => id})
+      assert {"call #{id} is not yours: alice sent it to bob", true} ==
+               call_tool(c, "cancel", %{"call_id" => id})
+
       assert {"call #{id} withdrawn", false} == call_tool(a, "cancel", %{"call_id" => id})
       assert %{status: "cancelled", answer_delivered_at: at} = call!(id)
       assert at
@@ -571,17 +573,45 @@ defmodule HubTest do
       assert {"request chain limit reached (2 hops)" <> _, true} =
                call_tool(c, "ask", %{"to" => "alice", "request" => "3"})
 
-      # an explicit parent must be a call addressed to you that is still open
+      # an explicit parent closed meanwhile: its hop still counts, up to the limit
       {_, false} = call_tool(c, "answer", %{"call_id" => second, "text" => "done"})
+      under_second = %{"to" => "alice", "request" => "4", "parent_call_id" => second}
 
-      assert {text, true} =
-               call_tool(c, "ask", %{
-                 "to" => "alice",
-                 "request" => "4",
-                 "parent_call_id" => second
-               })
+      assert {"request chain limit reached (2 hops)" <> _, true} =
+               call_tool(c, "ask", under_second)
 
-      assert text =~ "parent call #{second} is already closed"
+      # below it the ask goes out, with no link to that call, and says so
+      put_hub_env(max_hops: 3)
+      assert {text, false} = call_tool(c, "ask", under_second)
+
+      assert text =~
+               "Call #{second} is closed already, so this goes out with no parent (hop 3 of 3)."
+
+      assert %{hop: 3, parent_call_id: nil} = call!(call_id(text))
+    end
+
+    test "naming an old closed call as the parent makes no chain shorter" do
+      carol = %{name: "carol", kind: "session"}
+      bob = %{name: "bob", kind: "session"}
+      for name <- ~w(bob dave erin), do: {:ok, _} = Hub.register(%{name: name, kind: "session"})
+
+      {:ok, old} = Hub.call(%{from: carol, to: "bob", body: "1"}, dispatch: :none)
+      {:ok, _} = Hub.answer(old.id, "bob", "done", dispatch: :none)
+      # what bob serves now is a hop deeper than the old one
+      {:ok, now} = Hub.call(%{from: carol, to: "bob", body: "2", hop: 2}, dispatch: :none)
+      Hub.repo().update!(Ecto.Changeset.change(now, status: "delivered"))
+
+      attrs = %{from: bob, body: "3", parent_call_id: old.id}
+      assert {:ok, call} = Hub.call(Map.put(attrs, :to, "dave"), dispatch: :none)
+      assert %{hop: 3, parent_call_id: nil} = call
+      assert Hub.re_text(call) =~ "Call #{old.id} is closed already"
+
+      assert {:ok, [_, _] = calls} = Hub.call_many(attrs, ["dave", "erin"], dispatch: :none)
+      assert Enum.all?(calls, &(&1.hop == 3 and Hub.parent_text(&1) == Hub.re_text(call)))
+
+      # with nothing said about a parent, or an open one, there is nothing to tell
+      assert {:ok, call} = Hub.call(%{from: bob, to: "dave", body: "4"}, dispatch: :none)
+      assert call.parent_call_id == now.id and Hub.re_text(call) == nil
     end
 
     test "self-calls are refused" do
@@ -1484,7 +1514,10 @@ defmodule HubTest do
       assert [%{kind: "progress", body: ^line, sender_principal: "bob", sender_via: "cli"}] =
                Enum.filter(Hub.events(call.id), &(&1.kind == "progress"))
 
-      assert %{text: ^line, at: %DateTime{}} = Hub.last_progress(call.id)
+      # the whole text is kept for `status` with the call's id
+      assert %{text: whole, at: %DateTime{}} = Hub.last_progress(call.id)
+      assert whole =~ String.duplicate("x", 200)
+      refute whole =~ "\e"
 
       # a letter with many combining marks is one grapheme: bounded by code points
       assert {:ok, marks} = Hub.progress(call.id, bob, "a" <> String.duplicate("\u0301", 10_000))
@@ -1495,8 +1528,8 @@ defmodule HubTest do
 
     test "only from the callee, only while the call is open, not empty, at most 50",
          %{call: call, bob: bob} do
-      assert {:error, "call #{call.id} is not addressed to you"} ==
-               Hub.progress(call.id, %{name: "alice", kind: "session"}, "hi")
+      assert {:error, text} = Hub.progress(call.id, %{name: "alice", kind: "session"}, "hi")
+      assert text =~ "call #{call.id} is not addressed to you: you sent it to bob"
 
       assert {:error, "the progress line is required"} == Hub.progress(call.id, bob, " \n ")
       assert {:error, "the progress line is required"} == Hub.progress(call.id, bob, "```")

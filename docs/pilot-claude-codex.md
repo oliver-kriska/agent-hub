@@ -128,7 +128,7 @@ hubctl hub.setup --hooks --codex --allow-tools
 
 `--allow-tools` allows the read tools (`whoami`, `agents`, `status`, `inbox`, `channel`) and
 the reply tools (`answer`, `progress`, `hold`). `--allow-tools=read` allows the read tools
-only. `--allow-tools=all` adds the tools that start something (`ask`, `note`, `post`,
+only. `--allow-tools=all` adds the tools that start something (`ask`, `tell`, `note`, `post`,
 `cancel`). Each rule names one tool exactly: `mcp__hub__answer` in `~/.claude/settings.json`,
 `[mcp_servers.hub.tools.answer] approval_mode = "approve"` in Codex's `config.toml`. The dry
 run prints each one, and says what they mean:

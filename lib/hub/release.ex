@@ -137,6 +137,18 @@ defmodule Hub.Release do
     )
   end
 
+  @doc """
+  Logs that the hub ends in order (a signal, `hubd stop`, an upgrade, the machine going down),
+  after `up_ms` ms: Hub.Application calls it before its tree stops.
+  """
+  def say_stopping(up_ms \\ elem(:erlang.statistics(:wall_clock), 0)) do
+    minutes = div(up_ms, 60_000)
+
+    Logger.info(
+      "hubd: the hub was asked to stop, after #{div(minutes, 60)} h #{rem(minutes, 60)} min up"
+    )
+  end
+
   @doc "`hubd pid` on Linux: ask the kernel which process listens on the configured socket."
   def hub_pid(socket \\ Hub.Socket.socket_path()) do
     case Hub.Stop.hub_pid(socket) do

@@ -64,7 +64,7 @@ The caller can be the manager session or any shell, as `CALLER`:
 | 6 | caller | `ask push-check "Wait two minutes, then answer late-ok."`, then once the event is shown, `cancel M` | A `kind="cancelled"` event for call M arrives ("withdrawn by its caller … no longer accepted"). A later `answer` from the session is refused with "call M is already cancelled". |
 | 7 | manager | restart the live hub by its usual procedure, while the session is idle | During the gap, a hub tool call in the session says "the hub is not reachable … this call was not sent". Without touching the session, `agents` shows `push-check` online again within about 20 s of the hub being back. |
 | 8 | caller | after row 7: `ask push-check "Answer with the word restart-ok."` | It arrives as an event and comes back answered, as in rows 2 and 3. |
-| 9 | you | `/exit` | The script removes its temporary configuration. `agents` shows `push-check` offline. |
+| 9 | you | `/exit` | The script removes its temporary configuration. `hub agents --all` shows `push-check` offline. |
 
 **Passed** means rows 1–3, 5, 6 and 8 hold.
 - Row 5 passes either way. Record whether the event arrived during the turn or after it.

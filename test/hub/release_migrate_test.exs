@@ -75,6 +75,11 @@ defmodule Hub.ReleaseMigrateTest do
   # takes a connection.
   # A release at a path that is no version-free one: its own bin/hubd (sh-quoted when needed).
   test "the hub's up line names the socket that answers, the build and how to stop it" do
+    assert {:ok, ending} =
+             with_info_log(fn -> Hub.Release.say_stopping(3 * 3_600_000 + 300_000) end)
+
+    assert ending =~ "hubd: the hub was asked to stop, after 3 h 5 min up"
+
     assert {:ok, log} = with_info_log(fn -> Hub.Release.say_up("/no/such/agent-hub-9") end)
     build = Regex.escape(Hub.Build.current())
     stop = Regex.escape("; stop it with `/no/such/agent-hub-9/bin/hubd stop`")

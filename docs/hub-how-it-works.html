@@ -50,8 +50,8 @@
 <div><dt>Amp busy</dt><dd>One executor per thread. Snooze 60 s up to 10 times; the next busy result fails the request. Ordinary turns have 1 attempt; default turn timeout is 30 min.</dd></div>
 <div><dt>Give-up</dt><dd>Answer retry gate: 50 counted failures, or ≥5 after deadline. Log <code>answer_undeliverable</code>; leave the answer in inbox; reattach re-arms it. An answer held by its caller’s waiting ask (<code>:wait</code>) retries in 60 s without counting.</dd></div>
 <div><dt>Cancel</dt><dd>Only caller withdraws → <code>cancelled</code>; late answers refused. Tell delivered sessions; catch-up after 60 s. Running Amp and Codex turns and peers are not stopped.</dd></div>
-<div><dt>Expiry</dt><dd>After 86,400 s (24 h), the sweep closes open calls as <code>expired</code> and returns “no answer before the deadline”. Expiry does not stop the callee’s work.</dd></div>
-<div><dt>Hop limit</dt><dd>Default 3 hops; refuse hop 4. Use an open <code>parent_call_id</code>, else the deepest delivered request to this caller. No self-calls; ≤20 open calls per caller; ≤200,000 bytes per message.</dd></div>
+<div><dt>Expiry</dt><dd>After 86,400 s (24 h), the sweep closes open calls as <code>expired</code> and returns “no answer before the deadline”. Expiry does not stop the callee’s work: an answer up to 7 days later is still handed back, marked late.</dd></div>
+<div><dt>Hop limit</dt><dd>Default 3 hops; refuse hop 4. Use an open <code>parent_call_id</code>, else the deepest delivered request to this caller; a closed one adds its hop, with no link. No self-calls; ≤20 open calls per caller; ≤200,000 bytes per message.</dd></div>
 <div><dt>Rate limit</dt><dd>30 new calls per rolling minute per sender (per host for peers). Answers/cancels never limited. Refused calls do not consume budget; refusal logging is suppressed for 60 s after a logged refusal.</dd></div>
 </dl></section>
 <section class="trust" aria-labelledby="trust"><h2 id="trust">04 / Trust is local, not magical</h2>

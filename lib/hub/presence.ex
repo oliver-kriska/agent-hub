@@ -229,11 +229,22 @@ defmodule Hub.Presence do
     end
   end
 
-  @doc "The calling connection waits for anything new for `name` (its `ref`)."
-  def waiting(name, ref), do: Registry.register(__MODULE__, {:waiting, name}, ref)
+  @doc """
+  The calling connection waits for anything new for `name` (its `ref`). `front`: an `inbox`
+  the session's agent sits in, beside that session's own background listener (a Claude Code
+  hook): it is offered each item first, and alone when it takes it (`offer_each/4`), so the
+  listener does not wake the session for what it is reading already.
+  """
+  def waiting(name, ref, front? \\ false) do
+    if front?, do: Registry.register(__MODULE__, {:front, name}, ref)
+    Registry.register(__MODULE__, {:waiting, name}, ref)
+  end
 
   @doc "That wait ended."
-  def done_waiting(name, ref), do: Registry.unregister_match(__MODULE__, {:waiting, name}, ref)
+  def done_waiting(name, ref) do
+    Registry.unregister_match(__MODULE__, {:front, name}, ref)
+    Registry.unregister_match(__MODULE__, {:waiting, name}, ref)
+  end
 
   # -- what a session's waits were (in memory, `Hub.Listened`) ---------------------------------
   #
@@ -513,6 +524,7 @@ defmodule Hub.Presence do
 
   @doc "Leave presence as `name` (the calling connection)."
   def leave(name) do
+    Registry.unregister(__MODULE__, {:front, name})
     Registry.unregister(__MODULE__, {:waiting, name})
     Registry.unregister(__MODULE__, name)
   end
@@ -613,13 +625,19 @@ defmodule Hub.Presence do
   defp offer_each(name, event, which, to) do
     # One connection at a time, each with its own deadline: a connection stalled on the
     # database does not make the next one (often idle) drop the offer as late.
-    {took, _bound, told} =
-      Enum.reduce(lookup(name), {[], nil, []}, fn {pid, v}, {took, bound, told} ->
+    # Those with a `front` wait (`waiting/3`) come first; when one took the item, the other
+    # connections of its session are not offered it (`beside_front?/3`).
+    fronts = if which == :waiting, do: MapSet.new(), else: front_pids(name)
+    conns = Enum.sort_by(lookup(name), fn {pid, _v} -> not MapSet.member?(fronts, pid) end)
+
+    {took, _bound, told, _front} =
+      Enum.reduce(conns, {[], nil, [], nil}, fn {pid, v}, {took, bound, told, front} ->
         number = Hub.Numbers.of(v)
 
         # a holder (an Antigravity MCP server's own connection) takes nothing
-        if pid == self() or v[:holder] or (which != :waiting and not for?(to, number, bound)) do
-          {took, bound, told}
+        if pid == self() or v[:holder] or (which != :waiting and not for?(to, number, bound)) or
+             beside_front?(front, number, v[:number_key]) do
+          {took, bound, told, front}
         else
           # A report can move this connection while the offer waits in its mailbox.
           # Only a waiting ask goes by call id alone.
@@ -633,16 +651,19 @@ defmodule Hub.Presence do
               how =
                 if number, do: Map.put(how, "session", number), else: Map.delete(how, "session")
 
-              {[how | took], bound || number, told}
+              front =
+                front || (MapSet.member?(fronts, pid) && {number, v[:number_key]}) || nil
+
+              {[how | took], bound || number, told, front}
 
             {:capped, t} ->
-              {took, bound, [t | told]}
+              {took, bound, [t | told], front}
 
             :held ->
-              {[:held | took], bound, told}
+              {[:held | took], bound, told, front}
 
             [] ->
-              {took, bound, told}
+              {took, bound, told, front}
           end
         end
       end)
@@ -651,6 +672,22 @@ defmodule Hub.Presence do
     if took == [], do: Hub.WakeCap.tell(told)
     Enum.reverse(took)
   end
+
+  defp front_pids(name) do
+    if Process.whereis(__MODULE__),
+      do: MapSet.new(Registry.lookup(__MODULE__, {:front, name}), &elem(&1, 0)),
+      else: MapSet.new()
+  end
+
+  # Whether a connection belongs to the session whose `front` wait took the item: the same
+  # session number, or, where one of the two has none (an MCP server on its start-up number),
+  # the same agent process.
+  defp beside_front?(nil, _number, _key), do: false
+
+  defp beside_front?({front, _}, number, _) when front != nil and number != nil,
+    do: front == number
+
+  defp beside_front?({_, front_key}, _number, key), do: is_binary(key) and key == front_key
 
   # Whether a connection counting as `number` is offered an event for `to`; `bound`: the
   # number of the first connection that took a `:bind` offer.

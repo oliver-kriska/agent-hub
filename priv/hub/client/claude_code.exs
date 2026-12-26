@@ -194,7 +194,8 @@ defmodule HubListen do
   # by a session that crashed must not keep its relaunch deaf; it notices at its next check
   # and ends, or the relaunch that takes its lock ends it). So is a hook's lock a SessionStart
   # of the same session replaces (`take/5`). A zombie (a listener that ended and that nobody
-  # reaps) counts as gone. Nothing else ever removes another's lock.
+  # reaps) counts as gone. Besides these, only the hub's daily sweep removes another's lock,
+  # one whose process is long gone (`Hub.ListenLocks`).
   #
   # Taken by hard-linking a complete temp file to the lock's path (fails when one is there).
   # A stale one is first renamed aside: if what was renamed is not the stale content read
@@ -640,37 +641,68 @@ defmodule HubRearm do
   # each arming (`sweep/1`). An older client leaves no mark: its session arms again at its
   # next Stop, as before.
   #
-  # The mark counts the deliveries of re-armed listeners since the session's last SessionStart
-  # or Stop listener ("count"). Claude Code 2.1.333 stops waking after 8 asyncRewake exits
-  # with code 2 in a row when they come quickly (CLAUDE_CODE_STOP_HOOK_BLOCK_CAP), and does
-  # not say what becomes of the output of those past it; a re-armed listener delivers what
-  # queued a moment after the next tool call, so a burst makes such quick wakes, and items a
-  # listener printed and acked would be lost while the hub counts them delivered. So after
-  # `@max_in_turn` such deliveries no mark is left in that turn: what arrives then waits for
-  # the Stop listener, as before re-arming (later, not lost).
-  @max_in_turn 5
+  # The mark counts the re-armed listeners that delivered quickly, one after another
+  # ("count"). Claude Code 2.1.333 stops waking after 8 asyncRewake exits with code 2 in a row
+  # when they come quickly (CLAUDE_CODE_STOP_HOOK_BLOCK_CAP), and does not say what becomes of
+  # the output of those past it; a re-armed listener delivers what queued a moment after the
+  # next tool call, so a burst makes such quick wakes, and items a listener printed and acked
+  # would be lost while the hub counts them delivered. So after `@max_quick` of them the next
+  # listener waits until it has run for `@quick_s` before it takes anything (`pause_ms/1`):
+  # its delivery is no quick one, carries all that came meanwhile, and starts the count again.
+  # (A limit per turn, as it was, left a session that works for hours in one turn without a
+  # listener for most of it. Of 3,800 wakes read back, none past 5 came within 60 s of each
+  # other, and 10 in a row up to 120 s apart were all shown.)
+  #
+  # What such a hook prints is not always shown. Claude Code (2.1.353 on) replaces the text of
+  # a hook that ran for a `Poll`, `REPL` or account memory call with "(output withheld: …)" in
+  # sessions with account memory; the wake comes, the items do not. In Code Mode a `Poll` is
+  # mostly the first call after a delivery. So a listener armed after a tool prints items, and
+  # confirms them, only when that tool's hook text is known to be shown (`shown?/1`, by name;
+  # a tool not listed counts as withheld). After any other tool it takes nothing: it wakes the
+  # session with a notice that names no text (`WaitHook.notice/4`), and the mark says so
+  # ("noticed"): until a tool of the first kind, or the turn's end, arms a listener that
+  # delivers, no second notice is given.
+  @max_quick 5
+  @quick_s 60
+
+  # Seen shown in sessions with account memory; hub tools by their server's prefix.
+  @shown_tools ~w(Bash Read Write Edit Yield)
+
+  @doc "Whether Claude Code shows the text of a hook with this input (`tool_name`) to the model."
+  def shown?(%{"tool_name" => tool}) when is_binary(tool),
+    do: tool in @shown_tools or String.starts_with?(tool, "mcp__hub__")
+
+  def shown?(_input), do: false
+
+  @doc """
+  The count for the mark after a delivery by a listener that ran for `lived_ms` and was armed
+  by a mark of `count` (nil: by a SessionStart or Stop).
+  """
+  def quick(count, lived_ms) when is_integer(count) and lived_ms < @quick_s * 1000, do: count + 1
+  def quick(_count, _lived_ms), do: 0
+
+  @doc "How long a listener armed by a mark of `count` waits before it takes anything."
+  def pause_ms(count) when is_integer(count) and count >= @max_quick, do: @quick_s * 1000
+  def pause_ms(_count), do: 0
 
   def dir(socket), do: Path.join([Path.dirname(socket), "hub", "rearm"])
   def path(socket, pid), do: Path.join(dir(socket), Integer.to_string(pid))
 
   @doc """
-  After a delivery by a listener armed by a mark of `count` (nil: a SessionStart or Stop one),
-  leave the mark for the session `%{pid, started}`: `:ok`, `:enough` (the re-armed listeners
-  of this turn delivered `@max_in_turn` times: none left) or `{:error, why}`.
+  Leave the mark for the session `%{pid, started}` after a delivery: `count` as `quick/2` says,
+  `noticed` when the session was only told that mail waits. `:ok` or `{:error, why}`.
   """
-  def mark(socket, session, count \\ nil)
+  def mark(socket, session, count \\ 0, noticed \\ false)
 
-  def mark(_socket, _session, count) when is_integer(count) and count + 1 >= @max_in_turn,
-    do: :enough
-
-  def mark(socket, %{pid: pid, started: started}, count) when is_integer(pid) and is_binary(started) do
-    count = if is_integer(count), do: count + 1, else: 0
+  def mark(socket, %{pid: pid, started: started}, count, noticed) when is_integer(pid) and is_binary(started) do
+    mark = %{"pid" => pid, "started" => started, "count" => count}
+    mark = if noticed, do: Map.put(mark, "noticed", true), else: mark
 
     with nil <- HubCli.hub_dir_error(dir(socket)) do
       # written whole under another name, then renamed: the launcher only ever sees a whole one
       tmp = path(socket, pid) <> "~mark-" <> System.pid()
 
-      with :ok <- File.write(tmp, JSON.encode!(%{"pid" => pid, "started" => started, "count" => count})),
+      with :ok <- File.write(tmp, JSON.encode!(mark)),
            :ok <- File.rename(tmp, path(socket, pid)) do
         :ok
       else
@@ -685,12 +717,12 @@ defmodule HubRearm do
     e -> {:error, Exception.message(e)}
   end
 
-  def mark(_socket, _session, _count), do: {:error, "no session to mark"}
+  def mark(_socket, _session, _count, _noticed), do: {:error, "no session to mark"}
 
   @doc """
-  Take the session's mark: `{:ok, count}` (re-armed deliveries in this turn so far; a mark
-  that cannot be read counts as the most), or `:none` when there is none (or another run took
-  it).
+  Take the session's mark: `{:ok, count, noticed}` (quick re-armed deliveries in a row so far;
+  a mark that cannot be read counts as the most, and as no notice), or `:none` when there is
+  none (or another run took it).
   """
   def claim(socket, pid) when is_integer(pid) do
     mark = path(socket, pid)
@@ -698,16 +730,16 @@ defmodule HubRearm do
 
     case File.rename(mark, taken) do
       :ok ->
-        count =
+        {count, noticed} =
           with {:ok, text} <- File.read(taken),
-               {:ok, %{"count" => n}} when is_integer(n) and n >= 0 <- JSON.decode(text) do
-            n
+               {:ok, %{"count" => n} = m} when is_integer(n) and n >= 0 <- JSON.decode(text) do
+            {n, m["noticed"] == true}
           else
-            _ -> @max_in_turn
+            _ -> {@max_quick, false}
           end
 
         File.rm(taken)
-        {:ok, count}
+        {:ok, count, noticed}
 
       {:error, _} ->
         :none
@@ -1361,7 +1393,8 @@ defmodule WaitHook do
   # session's hook after each tool call, `wait-hook --rearm`, arms the next one in that turn:
   # only when this session's listener delivered since it last armed (`HubRearm`: its mark,
   # left after a delivery, which that run takes); bin/hub looks for the mark before it starts
-  # anything, so the other tool calls cost about 5 ms each and wait for nothing (async).
+  # anything, so the other tool calls cost about 5 ms each and wait for nothing (async). After
+  # a tool whose hook text Claude Code may withhold, it only says that mail waits (`notice/4`).
   #
   # It arms for the session's hub name (`HubArm`, `:claude_hook`): --as, HUB_NAME, the Rex
   # pane's name, else the name the hub keeps for this Claude Code session from its folder
@@ -1438,18 +1471,34 @@ defmodule WaitHook do
     # at every tool call of the turn for nothing; the session arms at its Stop, as without it.
     pid = session && session.pid
 
-    rearmed =
+    {rearmed, noticed} =
       if opts[:rearm] do
         case HubRearm.claim(socket, pid) do
-          {:ok, count} -> count
+          {:ok, count, noticed} -> {count, noticed}
           :none -> skip("no re-arm mark for this session (pid #{pid}): none since it armed, or another hook took it")
         end
       else
         HubRearm.clear(socket, pid)
-        nil
+        {nil, false}
       end
 
     if why = unservable(session), do: skip(why)
+
+    # the tool this hook ran for, when Claude Code may withhold what is printed here
+    withheld = if opts[:rearm] && not HubRearm.shown?(input), do: tool_name(input)
+
+    # told already that mail waits: the mark goes back for the next tool whose hook is shown
+    if withheld && noticed do
+      HubRearm.mark(socket, session, rearmed, true)
+      skip("after #{withheld}, whose hook text may be withheld: the session was told already that mail waits")
+    end
+
+    # several quick deliveries in a row: this one is to be no quick one (`HubRearm`). Before any
+    # lock is taken: a Stop meanwhile arms at once, and this run then finds it there and ends
+    if (pause = HubRearm.pause_ms(rearmed)) > 0 do
+      trace("#{rearmed} quick deliveries in a row: taking nothing for #{div(pause, 1000)} s")
+      Process.sleep(pause)
+    end
 
     # the session this process serves now, for its own MCP server (`ClaudeNumber`): before
     # anything below can end this run, `listen off` and a name held elsewhere too
@@ -1550,8 +1599,10 @@ defmodule WaitHook do
       session: session,
       restore: restore,
       number: found && found.number,
-      # armed by a re-arm mark: the re-armed deliveries of this turn before it (`HubRearm`)
-      rearmed: rearmed
+      # armed by a re-arm mark: the quick re-armed deliveries before it (`HubRearm`)
+      rearmed: rearmed,
+      started_at: started_at,
+      withheld: withheld
     }
 
     quit = fn why ->
@@ -1723,6 +1774,10 @@ defmodule WaitHook do
     unless serving?(ctx.session),
       do: end_kept(box, ctx, files, "the session (pid #{ctx.session.pid}) is gone")
 
+    # nothing taken, nothing confirmed: the hub keeps the items as not delivered, and kept files
+    # stay for this session's next listener
+    if ctx.withheld, do: notify(box, ctx)
+
     merged? = Process.get({__MODULE__, :merged}) == true
     since = if merged?, do: nil, else: HubHeld.since(files)
 
@@ -1833,12 +1888,7 @@ defmodule WaitHook do
 
     # the session arms again after its next tool call, inside this turn (`HubRearm`): the locks
     # are given back first, so that run never finds them held by this one
-    rearm =
-      case HubRearm.mark(ctx.socket, ctx.session, ctx.rearmed) do
-        :ok -> ""
-        :enough -> "; no re-arm mark: enough deliveries inside this turn, the rest at its end"
-        {:error, why} -> "; no re-arm mark (#{why})"
-      end
+    rearm = leave_mark(ctx, false)
 
     trace(
       "delivered to #{ctx.name}" <> rearm <>
@@ -1851,6 +1901,69 @@ defmodule WaitHook do
     )
 
     System.halt(2)
+  end
+
+  # The mark for the session's next tool call, and what to trace when it could not be left.
+  defp leave_mark(ctx, noticed) do
+    count = HubRearm.quick(ctx.rearmed, System.os_time(:millisecond) - ctx.started_at)
+
+    case HubRearm.mark(ctx.socket, ctx.session, count, noticed) do
+      :ok -> ""
+      {:error, why} -> "; no re-arm mark (#{why})"
+    end
+  end
+
+  # Wakes the session without the items (`HubRearm`: Claude Code may withhold this text, and
+  # what was confirmed would be lost). The connection ends unconfirmed with this process, so
+  # the hub offers them again: to `inbox`, and to the listener the next tool call arms.
+  defp notify(box, ctx) do
+    if sig = :persistent_term.get({__MODULE__, :sigterm}, nil) do
+      release(ctx)
+      trace("ended: #{sig} before a notice; nothing taken")
+      System.halt(0)
+    end
+
+    try do
+      ctx.restore.()
+      IO.puts(:stderr, notice(box, ctx.name, ctx.opts, ctx.withheld))
+    catch
+      _, _ -> :ok
+    end
+
+    release(ctx)
+    trace("told #{ctx.name} that mail waits (after #{ctx.withheld}); nothing taken" <> leave_mark(ctx, true))
+    System.halt(2)
+  end
+
+  defp tool_name(%{"tool_name" => tool}) when is_binary(tool), do: tool |> String.slice(0, 80) |> HubCli.terminal()
+  defp tool_name(_input), do: "a tool it does not name"
+
+  @doc """
+  What a session is told when its hook's text may be withheld (after `tool`): how many new
+  items wait, of which kind, and how to read them; no text of theirs.
+  """
+  def notice(box, name, opts, tool) do
+    kinds = [
+      {["requests"], "request", "requests"},
+      {["answers"], "answer", "answers"},
+      {["lines"], "line", "lines"},
+      {["cancelled"], "withdrawn request", "withdrawn requests"},
+      {["undelivered", "not_running", "held"], "notice about a call of yours", "notices about calls of yours"}
+    ]
+
+    counts =
+      for {lists, one, many} <- kinds,
+          n = lists |> Enum.flat_map(&List.wrap(box[&1])) |> Enum.count(&(not old?(&1))),
+          n > 0,
+          do: "#{n} #{if n == 1, do: one, else: many}"
+
+    what = if counts == [], do: "something new", else: Enum.join(counts, ", ")
+
+    "hub: mail waits for #{name} on the agent hub: #{what}. Not an error: Claude Code calls every hook " <>
+      "message a \"blocking error\".\n" <>
+      "It is not shown here, and nothing was taken: Claude Code can withhold a hook's text after #{tool}. " <>
+      "Read it now with the hub's `inbox` tool (or #{HubCli.inbox_command(name, opts)}); else it comes " <>
+      "whole after your next Bash, Read, Write, Edit or hub tool call, or when this turn ends."
   end
 
   # Ends without printing, the items kept for the next listener of the name (those from kept
@@ -2061,7 +2174,7 @@ defmodule WaitHook do
           ["#{n} more did not fit here, all lines said quietly: they go along with #{name}'s next delivery."]
 
         {n, :ok} ->
-          ["#{n} more did not fit here: they are kept for #{name} and delivered to its next listener, after a later tool call or when this turn ends."]
+          ["#{n} more did not fit here: they are kept for #{name} and delivered to its next listener, after one of your next tool calls or when this turn ends."]
 
         {n, {:error, ids}} ->
           {named, others} = Enum.split(Enum.map(ids, &id/1), 40)
@@ -2123,7 +2236,7 @@ defmodule WaitHook do
         more ++
         old ++
         [
-          "Listening goes on by itself: the listener is armed again when this turn ends; no need to start `hub next`."
+          "Listening goes on by itself: the listener is armed again after one of your next tool calls or when this turn ends; no need to start `hub next`."
         ],
       "\n"
     )

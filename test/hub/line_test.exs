@@ -346,18 +346,24 @@ defmodule Hub.LineTest do
         })
 
       Hub.repo().update!(Ecto.Changeset.change(deep, status: "delivered"))
-      {reply, true} = say(bob, "carol-h")
-      assert reply =~ "request chain limit"
+      # a line owes nothing, so the limit refuses none; its hop stays at the limit
+      {last, _} = say!(bob, "carol-h")
+      assert Hub.repo().get!(Call, last).hop == Hub.max_hops()
 
       # me-h got a line from bob at hop 2: its own ask starts a chain, not hop 3 under it
       {:ok, next} = Hub.call(%{from: %{name: "me-h", kind: "session"}, to: "carol-h", body: "q"})
       assert next.hop == 1
       assert next.parent_call_id == nil
 
-      {reply, true} =
+      # named as the parent it is one that is closed already: its hop counts, no link to it
+      {reply, false} =
         call_tool(me, "ask", %{"to" => "carol-h", "request" => "q", "parent_call_id" => line})
 
-      assert reply =~ "parent call #{line} is already closed"
+      assert reply =~
+               "Call #{line} is closed already, so this goes out with no parent (hop 3 of 3)"
+
+      [_, id] = Regex.run(~r/call (\d+) sent/, reply)
+      assert %Call{hop: 3, parent_call_id: nil} = Hub.repo().get!(Call, String.to_integer(id))
     end
   end
 

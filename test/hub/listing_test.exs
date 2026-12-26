@@ -1,5 +1,6 @@
 defmodule Hub.ListingTest do
-  # `agents` as an agent reads it: offline names nobody waits on are counted, not listed.
+  # `agents`: offline names nobody waits on are counted, not listed; and as an agent reads it
+  # by default, each row short.
   use Hub.DataCase, async: false
 
   import Hub.Test.Helpers
@@ -69,7 +70,7 @@ defmodule Hub.ListingTest do
     Hub.repo().update!(Ecto.Changeset.change(talked, status: "answered"))
 
     {all_text, false} = call_tool(me, "agents", %{"all" => true})
-    {text, false} = call_tool(me, "agents", %{})
+    {text, false} = call_tool(me, "agents", %{"full" => true})
     all = Jason.decode!(all_text)
     json = Jason.decode!(text)
 
@@ -115,11 +116,87 @@ defmodule Hub.ListingTest do
     me = attach("me-alone")
     offline("today", 60)
 
-    {text, false} = call_tool(me, "agents", %{})
+    {text, false} = call_tool(me, "agents", %{"full" => true})
     assert %{"left_out" => %{"count" => 0} = left} = Jason.decode!(text)
     refute Map.has_key?(left, "how")
 
     {all, false} = call_tool(me, "agents", %{"all" => true})
     refute Map.has_key?(Jason.decode!(all), "left_out")
+  end
+
+  test "by default the rows are short and say what a caller picks a name by" do
+    me = attach("cp-me", harness: "claude", folder: "/p/cp", project: "/p/cp")
+
+    for i <- 1..30 do
+      attach("cp-#{i}",
+        harness: "claude",
+        folder: "/p/cp-#{i}",
+        project: "/p/cp-#{i}",
+        session: "claude:#{Ecto.UUID.generate()}",
+        session_from: "hook",
+        session_agent: %{"pid" => 4_000_000 + i, "started" => "Mon Jan  1 00:00:00 2001"},
+        block: "block:01a2b10c-0000-7000-8000-0000000b1#{100 + i}"
+      )
+    end
+
+    # two sessions of one name: the caller must be able to bind an ask to either
+    for n <- ["claude:two-aaaa", "claude:two-bbbb"],
+        do:
+          attach("cp-two",
+            harness: "claude",
+            folder: "/p/cp",
+            project: "/p/cp",
+            session: n,
+            session_from: "hook"
+          )
+
+    offline("cp-today", 3_600)
+    offline("cp-owes", 9 * 86_400)
+    {_, false} = call_tool(me, "ask", %{"to" => "cp-owes", "request" => "q"})
+
+    {full, false} = call_tool(me, "agents", %{"full" => true})
+    {text, false} = call_tool(me, "agents", %{})
+    json = Jason.decode!(text)
+    row = fn name -> Enum.find(json["endpoints"], &(&1["name"] == name)) end
+
+    # measured here: 13.5 KB with every field, 8.1 KB short; as the client hands them on, with
+    # the panes' activity, 15.1 and 7.6 KB (it drops the blocks from the short one)
+    assert byte_size(text) * 10 < byte_size(full) * 7
+    assert json["compact"] == true
+    refute Map.has_key?(Jason.decode!(full), "compact")
+
+    assert %{"kind" => "session", "harness" => "claude", "online" => true} = row.("cp-1")
+    assert %{"listening" => "none", "folder" => "/p/cp-1", "sessions" => [s]} = row.("cp-1")
+    assert Enum.sort(Map.keys(s)) == ~w(block harness short started)
+    refute Enum.any?(~w(host description last_seen_at here you), &is_map_key(row.("cp-1"), &1))
+    assert %{"you" => true} = row.("cp-me")
+
+    assert %{"here" => true, "sessions" => two} = row.("cp-two")
+    assert Enum.sort(Enum.map(two, & &1["session"])) == ["claude:two-aaaa", "claude:two-bbbb"]
+    assert Enum.all?(two, &(&1["listening"] == "none" and &1["folder"] == "/p/cp"))
+
+    # offline: only one with an open call with the caller, with when it was seen; a count
+    assert %{"online" => false, "last_seen_at" => _} = row.("cp-owes")
+    refute row.("cp-today")
+    assert %{"count" => 1, "how" => how} = json["left_out"]
+    assert how =~ "`all: true` lists them"
+  end
+
+  test "`harness` and `here` list only those; empty or false they filter nothing" do
+    me = attach("fl-me", harness: "claude", folder: "/p/fl", project: "/p/fl")
+    attach("fl-amp", harness: "amp", folder: "/p/fl", project: "/p/fl")
+    attach("fl-cx", harness: "codex", folder: "/p/fl", project: "/p/fl")
+    attach("fl-far", harness: "amp", folder: "/p/far", project: "/p/far")
+
+    listed = fn args ->
+      {text, false} = call_tool(me, "agents", args)
+      text |> Jason.decode!() |> names() |> Enum.sort()
+    end
+
+    assert listed.(%{"harness" => "amp"}) == ["fl-amp", "fl-far"]
+    assert listed.(%{"harness" => "Amp", "here" => true}) == ["fl-amp"]
+    assert listed.(%{"here" => true}) == ["fl-amp", "fl-cx"]
+    all = ["fl-amp", "fl-cx", "fl-far", "fl-me"]
+    assert listed.(%{"harness" => "", "here" => false, "full" => false}) == all
   end
 end

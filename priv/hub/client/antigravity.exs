@@ -386,6 +386,8 @@ defmodule HubMcpRouted do
   defp opencode_args(tool, args) do
     optional = case tool do
       "ask" -> ~w(session re replaces parent_call_id deadline_s wait_seconds)
+      "tell" -> ~w(re quiet)
+      "answer" -> ~w(also)
       "inbox" -> ~w(wait_seconds)
       "status" -> ~w(call_id overdue_minutes)
       "channel" -> ~w(last)
@@ -394,10 +396,10 @@ defmodule HubMcpRouted do
 
     Map.reject(args, fn
       {key, _} when key in ["_hub_session", "_hub_root"] -> true
-      {"to", ""} when tool == "ask" -> true
+      {"to", ""} when tool in ["ask", "tell"] -> true
       {"block", ""} when tool == "agents" -> true
       {"after", ""} when tool == "channel" -> true
-      {key, value} -> value in [nil, "", 0] and key in optional
+      {key, value} -> value in [nil, "", 0, []] and key in optional
     end)
   end
 
@@ -759,7 +761,13 @@ defmodule AntigravityHook do
       spawn(fn ->
         receive do
           {:print, out} ->
-            IO.write(JSON.encode!(out) <> "\n")
+            # raises when Antigravity has closed the pipe already: the VM halts all the same
+            try do
+              IO.write(JSON.encode!(out) <> "\n")
+            catch
+              _, _ -> :ok
+            end
+
             System.halt(0)
         end
       end)
@@ -769,6 +777,9 @@ defmodule AntigravityHook do
     spawn(fn ->
       Process.sleep(@read_ms + @ps_ms + @budget_ms + 500)
       send(printer, {:print, %{}})
+      # past the printer too: no hook process stays
+      Process.sleep(500)
+      :erlang.halt(0, flush: false)
     end)
 
     out =

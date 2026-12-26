@@ -93,7 +93,7 @@ outer=240     # the outer limit on every agy call, seconds
 
 # The hub's tools, as `HubCli.tool_names/0` lists them (a test holds the two equal). The docs
 # name `mcp(server/tool)` rules and no wildcard for one server's tools, so one rule each.
-TOOLS="agents ask inbox answer cancel note progress hold status whoami post channel"
+TOOLS="agents ask tell inbox answer cancel note progress hold status whoami post channel"
 
 # the client knows the hook subcommand once the hook piece is in this checkout
 # (HUB_TRIAL_HOOKS=1 writes it anyway: the tests check the file before the hook exists)

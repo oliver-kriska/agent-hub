@@ -242,7 +242,8 @@ defmodule Hub.AgentsFolderTest do
         })
 
       here = fn sock ->
-        {text, false} = call_tool(sock, "agents", %{})
+        # with the offline ones seen today, as `hub agents` in a terminal asks
+        {text, false} = call_tool(sock, "agents", %{"full" => true})
         for e <- JSON.decode!(text)["endpoints"], e["here"] == true, do: e["name"]
       end
 

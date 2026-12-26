@@ -374,6 +374,46 @@ defmodule Hub.BlockLookupTest do
       env("REX_SERVER", "tcp://elsewhere")
       assert RexActivity.add(text) =~ "no_rex"
       assert File.read!(log) == before
+
+      # under a local Rex whose `rex` this client does not find: that reason, in the table too
+      env("REX_SERVER", "unix:///tmp/stand-in")
+      env("PATH", Path.join(tmp, "none"))
+      json = RexActivity.add(text)
+      assert json =~ ~s("reason":"rex_not_on_path")
+      assert AgentList.text(json) =~ "activity unknown: `rex` is not on PATH here"
+    end
+
+    test "a compact listing loses each block, and a harness that is the name's, once read" do
+      env("REX_SERVER", nil)
+      pane = Map.put(s("claude:x-1111", @b1), "harness", "claude")
+      other = Map.put(s("amp:x-2222", @b2), "harness", "amp")
+      entry = Map.put(ep("a", [pane, other]), "harness", "claude")
+      text = directory([entry])
+      compact = text |> JSON.decode!() |> Map.put("compact", true) |> JSON.encode!()
+
+      assert [%{"sessions" => [a, b]}] = JSON.decode!(RexActivity.add(compact))["endpoints"]
+      refute Map.has_key?(a, "block") or Map.has_key?(a, "harness")
+      assert a["activity"]["reason"] == "no_rex"
+      assert b["harness"] == "amp"
+
+      assert [%{"sessions" => [a, _]}] = JSON.decode!(RexActivity.add(text))["endpoints"]
+      assert %{"block" => @b1, "harness" => "claude"} = a
+    end
+
+    test "the table's last lines name a misleading name and one session under two names" do
+      twin = fn name, other, last ->
+        Map.merge(ep(name, [s("claude:t-1111", nil)]), %{
+          "same_session_as" => [other],
+          "active_last" => last,
+          "online" => true
+        })
+      end
+
+      wrong = Map.put(twin.("x-amp", "x-claude", true), "misnamed", "says amp, is claude")
+      out = AgentList.text(directory([twin.("x-claude", "x-amp", false), wrong]))
+      assert out =~ "! x-amp: the name says amp, is claude"
+      assert out =~ "! x-amp and x-claude are one session; x-amp was active last"
+      assert length(String.split(out, "are one session")) == 2
     end
 
     test "activity batches only named local panes and retries only missing reads",

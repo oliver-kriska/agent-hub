@@ -161,8 +161,12 @@ defmodule Hub.TailTest do
 
     {_, false} = call_tool(bob, "answer", %{"call_id" => id, "text" => "done"})
 
-    assert {%{"from" => "bob-f", "to" => "alice-f", "text" => "done"}, _} =
-             await_json(port, &(&1["kind"] == "answered"))
+    # bob had not read the note: the hub says so below the answer
+    assert {%{
+              "from" => "bob-f",
+              "to" => "alice-f",
+              "text" => "done\n\n[hub: 1 of your notes" <> _
+            }, _} = await_json(port, &(&1["kind"] == "answered"))
   end
 
   test "filters: --name, --call, --after" do

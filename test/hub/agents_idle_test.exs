@@ -215,7 +215,7 @@ defmodule Hub.AgentsIdleTest do
     refute Map.has_key?(row("ai-w"), "waiting")
     refute Map.has_key?(Hub.waiting(), "ai-w")
 
-    # its newest answer still counts from any session of it, the ended one's too
+    # an answer of a session that ended is not the one's here: the name passed on
     later = DateTime.add(answered, 1, :second)
 
     Hub.repo().insert!(%Call{
@@ -230,7 +230,7 @@ defmodule Hub.AgentsIdleTest do
       deadline_at: DateTime.add(DateTime.utc_now(), 3_600, :second)
     })
 
-    assert row("ai-w")["idle_since"] == DateTime.to_iso8601(later)
+    assert row("ai-w")["idle_since"] == DateTime.to_iso8601(answered)
 
     # one bound to the session here, and one bound to no session: busy, and waiting
     Hub.repo().delete!(gone)

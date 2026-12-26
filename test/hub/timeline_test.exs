@@ -188,10 +188,38 @@ defmodule Hub.TimelineTest do
 
     assert [
              %{"kind" => "answered"},
-             %{"kind" => "retry", "item" => "answer", "delay_s" => 10, "reason" => "not_taken"},
+             %{"kind" => "retry", "item" => "answer", "delay_s" => 10, "reason" => "no_listener"},
              %{"kind" => "offered", "item" => "answer", "via" => "inbox"},
              %{"kind" => "answer_delivered"}
            ] = Enum.take(status(bob, c.id), -4)
+  end
+
+  test "an answer its caller's listener refused says not_taken, and waits as long" do
+    bob = attach("bob")
+    c = ask()
+    {:ok, _} = Hub.answer(c.id, "bob", "private answer", dispatch: :none)
+
+    # alice's push connection: it refuses every offer
+    test = self()
+
+    start_supervised!(
+      {Task,
+       fn ->
+         Hub.Presence.register("alice", true, ~w(request answer))
+         send(test, :registered)
+
+         Stream.repeatedly(fn ->
+           receive do: ({:"$gen_call", from, {:offer, _, _, _}} -> GenServer.reply(from, false))
+         end)
+         |> Stream.run()
+       end}
+    )
+
+    assert_receive :registered, 5_000
+    assert Hub.dispatch(c.id) == :retry
+
+    assert %{"kind" => "retry", "item" => "answer", "delay_s" => 10, "reason" => "not_taken"} =
+             List.last(status(bob, c.id))
   end
 
   for attempts <- [0, 50] do

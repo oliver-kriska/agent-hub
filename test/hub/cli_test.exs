@@ -182,8 +182,18 @@ defmodule Hub.CliTest do
           {["--as", "bob", "next", "#", "waits"],
            "unexpected argument(s) after next: # waits; a # in a pasted line is a word"},
           {["--as", "bob", "--wiat", "5", "whoami"],
-           "unknown or malformed option(s): --wiat; text that starts with - goes after --"},
-          {["--as", "bob", "frob"], ~s(unknown command "frob")},
+           "unknown or malformed option(s): --wiat; did you mean --wait?; text that starts with - goes after --"},
+          {["--as", "bob", "ask", "x", "q", "--no-wait"],
+           "unknown or malformed option(s): --no-wait; leave it out: only --wait SECONDS makes an ask wait; "},
+          {["--as", "bob", "--wait", "soon", "whoami"],
+           "unknown or malformed option(s): --wait soon; text that starts with - goes after --"},
+          {["--as", "bob", "answer", "5", "--- a/file"],
+           "unknown or malformed option(s): --- a/file; text that starts with - goes after --"},
+          {["--as", "bob", "frob"], ~s(unknown command "frob" \()},
+          {["--as", "bob", "help"], ~s(unknown command "help" \()},
+          {["--as", "bob", "anser", "5", "x"],
+           ~s(unknown command "anser"; did you mean `hub answer`?)},
+          {["--as", "bob", "show", "5"], ~s(unknown command "show"; `hub status CALL_ID`)},
           {["--as", "bob", "ask", "x"], "ask takes 2 argument(s), got 1"},
           {["--as", "bob", "status", "1", "2"], "unexpected argument(s) after status: 2"},
           {["mcp", "--as", "bob", "extra"], "unexpected argument(s) after mcp: extra"},
@@ -443,6 +453,72 @@ defmodule Hub.CliTest do
                  "and stays open: once the hub is back, its answer is in `inbox` (as rw) or `status 7`\n"
              ),
              inspect({how, out})
+    end
+  end
+
+  # A hub that closes a connection with no welcome (it restarts) or says it is busy: the attach is
+  # made again, and the ask is sent once, after the welcome. HOW is what each connection meets.
+  @tag timeout: 180_000
+  test "a one-shot command attaches again for about 2 s; its ask is sent once, or not at all" do
+    welcome = ~s({"type":"welcome","name":"ra"}\n)
+    busy = ~s({"type":"rejected","reason":"database busy","retry":true}\n)
+    refused = ~s({"type":"rejected","reason":"not now"}\n)
+
+    for {how, replies, code, attaches, said} <- [
+          {"closed", [nil, busy, welcome], 0, 3..3, "sent as call 7"},
+          # the socket is away while the hub restarts
+          {"away", [:away, welcome], 0, 2..2, "sent as call 7"},
+          {"down", [nil], 1, 2..8,
+           "hub: no welcome from the hub (:closed); nothing was sent, run the command again\n"},
+          {"refused", [refused, welcome], 1, 1..1, "hub: hub refused: not now\n"}
+        ] do
+      path = Path.join(Path.dirname(Hub.Socket.socket_path()), "ra-#{how}.sock")
+      test = self()
+      seen = :counters.new(1, [])
+
+      accepts =
+        fake_hub(path, fn s ->
+          :counters.add(seen, 1, 1)
+          {:ok, attach} = :gen_tcp.recv(s, 0, child_wait_ms())
+          %{"type" => "attach"} = JSON.decode!(attach)
+
+          case Enum.at(replies, :counters.get(seen, 1) - 1) do
+            nil ->
+              :ok
+
+            :away ->
+              File.rename!(path, path <> ".away")
+
+              spawn(fn ->
+                Process.sleep(600)
+                File.rename!(path <> ".away", path)
+              end)
+
+            reply ->
+              :gen_tcp.send(s, reply)
+
+              with {:ok, tool} <- :gen_tcp.recv(s, 0, child_wait_ms()) do
+                %{"ref" => ref, "name" => name} = JSON.decode!(tool)
+                send(test, {:tool, how, name})
+
+                :gen_tcp.send(
+                  s,
+                  ~s({"type":"tool_result","ref":"#{ref}","text":"sent as call 7","is_error":false}\n)
+                )
+              end
+          end
+        end)
+
+      assert {out, ^code} =
+               System.cmd("elixir", [@client, "--socket", path, "--as", "ra", "ask", "x", "q"],
+                 stderr_to_stdout: true
+               )
+
+      assert out =~ said, inspect({how, out})
+      assert :counters.get(accepts, 1) in attaches, how
+
+      if code == 0, do: assert_received({:tool, ^how, "ask"})
+      refute_received {:tool, _, _}
     end
   end
 
@@ -1954,7 +2030,7 @@ defmodule Hub.CliTest do
     tools = rpc.(2, "tools/list", %{})["result"]["tools"] |> Enum.map(& &1["name"])
 
     assert tools ==
-             ~w(agents ask inbox answer cancel note progress hold status whoami post channel)
+             ~w(agents ask tell inbox answer cancel note progress hold status whoami post channel)
 
     await_attach(fn -> Hub.Presence.online?("mcp-1") end)
     whoami = rpc.(3, "tools/call", %{"name" => "whoami", "arguments" => %{}})
@@ -2671,6 +2747,75 @@ defmodule Hub.CliTest do
       Port.close(port)
     end
 
+    test "an answer given while the hub is away is kept, and sent once it is back" do
+      dir = Path.join(Path.dirname(Hub.Socket.socket_path()), "mcp-kept")
+      File.rm_rf!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+      File.mkdir_p!(dir)
+      sock = Path.join(dir, "h.sock")
+
+      pipe = fn s ->
+        {:ok, up} = :gen_tcp.connect({:local, Hub.Socket.socket_path()}, 0, [:binary])
+        :ok = :inet.setopts(s, active: true)
+        pipe(s, up)
+      end
+
+      fake_hub(sock, pipe)
+      port = mcp_port("mcp-kept", sock)
+      await_child(fn -> Hub.Presence.online?("mcp-kept") end)
+
+      [one, two] =
+        for text <- ~w(one two) do
+          {:ok, call} =
+            Hub.call(%{from: %{name: "kept-asker", kind: "session"}, to: "mcp-kept", body: text},
+              dispatch: :none
+            )
+
+          call.id
+        end
+
+      # closed by its caller meanwhile: its kept answer is refused, and the agent is told
+      {:ok, _} = Hub.cancel(two, "kept-asker")
+
+      File.rm!(sock)
+      stop_connections()
+      eventually(fn -> not Hub.Presence.online?("mcp-kept") end, 300)
+
+      answer = fn id, args ->
+        Port.command(port, rpc_line(id, "tools/call", %{"name" => "answer", "arguments" => args}))
+        r = await_line(port, &(&1["id"] == id))["result"]
+        {hd(r["content"])["text"], r["isError"]}
+      end
+
+      # a call sent before the server read the close meets the drop itself: tried again
+      assert Enum.any?(1..10, fn id ->
+               {text, _} = answer.(id, %{"call_id" => one, "text" => "the work"})
+
+               text =~ "This server keeps it and sends it once the hub is back" or
+                 (Process.sleep(200) && false)
+             end)
+
+      assert {text, false} = answer.(20, %{"call_id" => two, "text" => "too late"})
+      assert text =~ "your answer to call #{two} is not sent yet"
+
+      # what is no answer is refused as before
+      assert {text, true} = answer.(21, %{"call_id" => one})
+      assert text =~ "this call was not sent"
+      assert Hub.repo().get!(Hub.Call, one).status == "pending"
+
+      fake_hub(sock, pipe)
+      await_child(fn -> Hub.repo().get!(Hub.Call, one).status == "answered" end)
+      assert Hub.repo().get!(Hub.Call, one).answer == "the work"
+
+      # each is said once, with a later result (the second reply may come after the first call)
+      texts = for id <- 30..32, do: elem(whoami(port, id), 0)
+      said = Enum.join(texts, "\n")
+      assert said =~ "your answer to call #{one}, kept while the hub was away, is sent now"
+      assert said =~ "your answer to call #{two}, kept while the hub was away, was NOT taken"
+      assert length(String.split(said, "is sent now")) == 2
+      Port.close(port)
+    end
+
     # until either side closes
     defp pipe(a, b) do
       receive do
@@ -2925,6 +3070,62 @@ defmodule Hub.CliTest do
       assert {_, _, 0} = hub_apart(["--as", "w", "ask", "x", "plain"], sock)
       assert_received {:older_hub_tool, "ask"}
       refute_received {:older_hub_tool, _}
+    end
+
+    test "an older hub: say --re and answer --also are refused before anything is sent (CLI)" do
+      sock = older_hub("old-hub-say-re")
+
+      assert {"", err, 1} = hub_apart(["--as", "w", "say", "--re", "5", "fyi"], sock)
+      assert err =~ "the running hub is a build without lines about a call"
+
+      assert {"", err, 1} = hub_apart(["--as", "w", "answer", "5", "x", "--also", "6,7"], sock)
+      assert err =~ "the running hub is a build that answers one call at a time"
+      refute_received {:older_hub_tool, _}
+    end
+
+    test "say --re without a name, answer --also, and what they refuse" do
+      a = attach("also-a")
+      {_, 0} = hub(["--as", "also-b", "inbox"])
+
+      [one, two] =
+        for _ <- 1..2 do
+          {sent, false} = call_tool(a, "ask", %{"to" => "also-b", "request" => "q"})
+          [_, id] = Regex.run(~r/call (\d+)/, sent)
+          id
+        end
+
+      assert {out, 0} = hub(["--as", "also-b", "say", "--re", one, "on it"])
+      assert out =~ "to also-a (about call #{one})"
+      assert {out, 0} = hub(["--as", "also-b", "answer", one, "both", "--also", two])
+      assert out =~ "It also answers #{two}"
+
+      assert {out, 2} = hub(["--as", "also-b", "answer", one, "x", "--also", "5,x"])
+      assert out =~ "--also takes call ids with commas between them"
+      assert {out, 2} = hub(["--as", "also-b", "inbox", "--also", "5"])
+      assert out =~ "--also is an option of answer only"
+      assert {out, 2} = hub(["--as", "also-b", "say", "alone"])
+      assert out =~ "say takes 2 argument(s), got 1"
+    end
+
+    test "a text from an empty stdin sends nothing" do
+      a = attach("eof-a")
+      {_, 0} = hub(["--as", "eof-b", "inbox"])
+      {sent, false} = call_tool(a, "ask", %{"to" => "eof-b", "request" => "q"})
+      [_, id] = Regex.run(~r/call (\d+)/, sent)
+
+      for {input, args} <- [{"", ["answer", id, "-"]}, {"\n \n", ["ask", "eof-a", "-"]}] do
+        args = [@client, "--socket", Hub.Socket.socket_path(), "--as", "eof-b" | args]
+        # $1 is the text, which goes in through the pipe; the rest is the command
+        script = "in=$1; shift; printf '%s' \"$in\" | elixir \"$@\""
+
+        assert {out, 1} =
+                 System.cmd("/bin/sh", ["-c", script, "sh", input | args], stderr_to_stdout: true)
+
+        assert out =~ "nothing on stdin; nothing was sent"
+      end
+
+      assert call_status(sent) in ~w(pending delivered)
+      assert calls_from("eof-b") == []
     end
 
     test "an older hub: say --quiet is refused before anything is sent (CLI)" do

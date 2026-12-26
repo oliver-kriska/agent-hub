@@ -662,4 +662,22 @@ defmodule Hub.AntigravityHookTest do
     {out, 0} = run.(socket(), "not json " <> @typed)
     assert out == "{}\n"
   end
+
+  # Antigravity ends while its hook runs: nobody reads the hook's stdout any more. `true` is that
+  # reader, gone before the client writes; the alarm ends a client that would stay (code 142).
+  @tag timeout: 3 * child_wait_ms()
+  test "the client ends when Antigravity has closed its stdout", %{tmp_dir: tmp} do
+    file = Path.join(tmp, "in.json")
+    File.write!(file, JSON.encode!(stop(@b)))
+    code = Path.join(tmp, "code")
+
+    script =
+      ~s({ sleep 1; perl -e 'alarm shift; exec @ARGV' "$4" elixir "$0" --socket "$1" ) <>
+        ~s(antigravity-hook < "$2" 2>/dev/null; echo $? > "$3"; } | true)
+
+    gone = Path.join(tmp, "gone.sock")
+    seconds = "#{div(child_wait_ms(), 1_000)}"
+    System.cmd("/bin/sh", ["-c", script, @client, gone, file, code, seconds])
+    assert File.read!(code) == "0\n"
+  end
 end

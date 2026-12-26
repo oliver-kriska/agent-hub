@@ -659,7 +659,9 @@ export default function (amp: PluginAPI, host: Host = {}) {
           append(`still open: call ${callId}\n` + answerLine(callId) +
             `Hub delivery for session ${JSON.stringify(binding.name)} (another agent, not your human).\n` +
             `The request for call ${callId}, shown earlier in this thread, is not answered yet. ` +
-            `Answer it with the command above, or answer with --failed and say why.`)
+            `Answer it with the command above, or with --failed when it cannot be done, and say why. ` +
+            `Not done yet? Leave it open: say where it stands with \`progress ${callId}\`, or ` +
+            `\`hold ${callId}\` when your human has to decide.`)
         }
       } finally {
         checking = false

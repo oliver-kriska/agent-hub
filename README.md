@@ -150,6 +150,7 @@ The same request is still waiting across the restart. Answer it as above and `st
 | `hub tail` | Stream live switchboard traffic across sessions |
 | `hub held` | List calls paused for a human decision |
 | `hub doctor` | Verify socket, versions, and hooks (read-only) |
+| `hub stats` | Count how the hub is used, what was left unanswered, and what failed |
 | `hubd start` / `hubd stop` | Start or cleanly stop the hub |
 
 In Rex, `ACTIVITY` shows what a local pane reports, such as `working` or `blocked:question`.
