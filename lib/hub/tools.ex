@@ -1842,7 +1842,7 @@ defmodule Hub.Tools do
           view
       end
 
-    {:reply, Jason.encode!(view), false, %{"status" => c.status}}
+    {:reply, Jason.encode!(view), false, %{"status" => c.status, "timed_out" => timed_out}}
   end
 
   # ---------------------------------------------------------------- waits

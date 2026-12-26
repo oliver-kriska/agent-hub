@@ -31,6 +31,9 @@ defmodule Hub.McpReconnectTest do
 
     # Answer at the wire rather than sleeping through the harness's five-minute limit.
     for {id, name, args, expected} <- [
+          {8, "ask", %{"to" => "w", "request" => "q", "wait_seconds" => 600}, 280},
+          {9, "inbox", %{"wait_seconds" => 600}, 280},
+          {10, "status", %{"call_id" => 8, "wait_seconds" => 600}, 280},
           {1, "status", %{"call_id" => 8, "wait_seconds" => 281}, 280},
           {2, "ask", %{"to" => "w", "request" => "q", "wait_seconds" => 600}, 280},
           {3, "inbox", %{"wait_seconds" => " 310 "}, 280},
@@ -42,11 +45,13 @@ defmodule Hub.McpReconnectTest do
       assert {:ok, line} = :gen_tcp.recv(sock, 0, child_wait_ms())
       assert %{"name" => ^name, "ref" => ref, "args" => sent} = JSON.decode!(line)
       assert sent == Map.put(args, "wait_seconds", expected)
-      text = ~s({"call_id":8,"timed_out":true})
+      timed_out = id < 7
+      text = JSON.encode!(%{"call_id" => 8, "timed_out" => timed_out})
 
       send_line(sock, %{
         "type" => "tool_result",
         "ref" => ref,
+        "timed_out" => timed_out,
         "text" => text,
         "is_error" => false
       })
@@ -57,6 +62,12 @@ defmodule Hub.McpReconnectTest do
       if id in 1..3 do
         assert [%{"type" => "text", "text" => note}] = notes
         assert note =~ "Amp" and note =~ "300" and note =~ "280"
+
+        if name == "inbox" do
+          refute note =~ "call_id"
+        else
+          assert note =~ "still open" and note =~ "status" and note =~ "call_id"
+        end
       else
         assert notes == []
       end

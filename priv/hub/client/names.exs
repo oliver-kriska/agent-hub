@@ -759,8 +759,8 @@ defmodule HubName do
   # `refused`: what any refusal but the hub's "no name is bound" gives (a command goes on as
   # with none: its own attach then says what is wrong)
   #
-  # Closed before its welcome: retry as an attach does, so the pane's name does not
-  # replace a name the hub already holds for this agent.
+  # Retry a close before the welcome. A failed first connect, a busy hub or closes
+  # beyond the retry window still give :down: settle/2 may then use the pane's name.
   defp bound(socket, plan, only \\ true, attach_ms \\ 60_000, refused \\ :none) do
     with nil <- HubCli.socket_path_error(socket),
          {:ok, sock} <- :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false], min(5_000, attach_ms)) do

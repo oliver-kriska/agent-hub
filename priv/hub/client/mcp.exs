@@ -2,6 +2,7 @@ defmodule HubMcp do
   @moduledoc false
   @reconnect_ms 2_000
   @amp_wait_s 280
+  @amp_grace_ms 10_000
 
   # The description the Amp plugin gives the client it starts for a desktop thread (its title),
   # in the environment rather than the arguments, which every user's `ps` shows.
@@ -598,7 +599,8 @@ defmodule HubMcp do
           st = if k.warning, do: put_in(st.warnings[ref], k.warning), else: st
           st = if k.note, do: put_in(st.notes[ref], k.note), else: st
 
-          call_deadline(ref, "await", args)
+          # A resumed wait gets only its remaining time, not a fresh Amp budget.
+          call_deadline(ref, "await", args, st.harness == "amp" && k.until + @amp_grace_ms)
 
           %{st | pending: Map.put(st.pending, ref, k.id), accepted: Map.put(st.accepted, ref, k.call_id),
                  awaits: Map.put(st.awaits, ref, k.call_id), acks: MapSet.put(st.acks, ref), next: st.next + 1}
@@ -773,6 +775,8 @@ defmodule HubMcp do
         state
 
       {:ok, %{"method" => "tools/call", "id" => id, "params" => %{} = p}} ->
+        # Count a reconnect against the client's limit too. Leave ten seconds for Amp.
+        limit = state.harness == "amp" && System.monotonic_time(:millisecond) + @amp_wait_s * 1_000 + @amp_grace_ms
         # an unknown tool is answered without touching the hub
         state =
           if known?(state, p["name"]),
@@ -848,7 +852,7 @@ defmodule HubMcp do
             {args, state} =
               if state.harness == "amp" and p["name"] in ~w(ask inbox status) and is_map(args) and
                    not is_float(args["wait_seconds"]) and wait_ms(args["wait_seconds"]) > @amp_wait_s * 1_000 do
-                {Map.put(args, "wait_seconds", @amp_wait_s), put_in(state.notes[ref], :amp_wait)}
+                {Map.put(args, "wait_seconds", @amp_wait_s), put_in(state.notes[ref], {:amp_wait, p["name"]})}
               else
                 {args, state}
               end
@@ -869,7 +873,7 @@ defmodule HubMcp do
                    not (is_map(args) and is_integer(args["wait_seconds"]) and args["wait_seconds"] > 0),
                 do: put_in(state.notes[ref], HubName.desktop_ask_note(state.name)),
                 else: state
-            state = if p["name"] == "ask" and is_map(args), do: until(state, ref, args["wait_seconds"]), else: state
+            state = if p["name"] == "ask" and is_map(args), do: until(state, ref, args["wait_seconds"], limit), else: state
 
             # an inbox or ask that waits is confirmed (`ack`) once its result is written, so a cancel that
             # came first takes nothing (an older hub skips the key and marks at its write); one that
@@ -897,7 +901,7 @@ defmodule HubMcp do
               _ ->
                 acks = if ack?, do: MapSet.put(state.acks, ref), else: state.acks
                 listens = if p["name"] == "listen", do: MapSet.put(state.listens, ref), else: state.listens
-                call_deadline(ref, p["name"], args)
+                call_deadline(ref, p["name"], args, limit)
                 %{state | pending: Map.put(state.pending, ref, id), next: state.next + 1, acks: acks, listens: listens}
             end
         end
@@ -1038,7 +1042,7 @@ defmodule HubMcp do
             text = if is_binary(note) and not error?, do: text <> "\n\nNote: " <> note, else: text
             text = Enum.join([text | state.news], "\n\nNote: ")
             state = %{state | warnings: warnings, notes: notes, afters: afters, news: []}
-            result(id, text, error?, note)
+            result(id, text, error?, r["timed_out"] == true && note)
             if listen?, do: Enum.each(state.listen_also, &result(&1, text, error?))
             state = if listen?, do: %{state | listen_also: []}, else: state
             if ref in state.acks, do: HubCli.send_line(state.sock, %{"type" => "ack", "ref" => ref})
@@ -1099,15 +1103,17 @@ defmodule HubMcp do
   @call_ms 180_000
   @call_grace_ms 60_000
 
-  defp call_deadline(_ref, "listen", _args), do: :ok
+  defp call_deadline(ref, name, args, limit \\ nil)
+  defp call_deadline(_ref, "listen", _args, _limit), do: :ok
 
-  defp call_deadline(ref, _name, args) do
+  defp call_deadline(ref, _name, args, limit) do
     ms =
       case wait_ms(is_map(args) && args["wait_seconds"]) do
         0 -> call_ms(@call_ms)
         wait -> wait + call_ms(@call_grace_ms)
       end
 
+    ms = if limit, do: min(ms, max(0, limit - System.monotonic_time(:millisecond))), else: ms
     Process.send_after(self(), {:call_over, ref}, ms)
     :ok
   end
@@ -1152,10 +1158,12 @@ defmodule HubMcp do
   end
 
   # when a waiting `ask`'s own time ends (the hub's cap is 600 s): how long a re-wait may last
-  defp until(state, ref, ws) when is_integer(ws) and ws > 0,
-    do: put_in(state.untils[ref], System.monotonic_time(:millisecond) + min(ws, 600) * 1_000)
+  defp until(state, ref, ws, limit) when is_integer(ws) and ws > 0 do
+    stop = System.monotonic_time(:millisecond) + min(ws, 600) * 1_000
+    put_in(state.untils[ref], if(limit, do: min(stop, limit - @amp_grace_ms), else: stop))
+  end
 
-  defp until(state, _ref, _ws), do: state
+  defp until(state, _ref, _ws, _limit), do: state
 
   # A waited `ask`'s warning comes with `accepted` and goes out with the tool's result. With the
   # callees' sentences in it (`callee`, `callees`: where each stood, `Hub.Tools.callee/2`), it
@@ -1203,9 +1211,14 @@ defmodule HubMcp do
 
   defp result(id, text, error?, note \\ nil) do
     # Leave the first block (often JSON) intact.
-    extra = if note == :amp_wait and not error?,
-      do: [%{"type" => "text", "text" => "Amp ends tool calls after about 300 seconds, so the hub shortened this wait to #{@amp_wait_s} seconds."}],
-      else: []
+    extra =
+      case note do
+        {:amp_wait, tool} when not error? ->
+          why = "Amp ends tool calls after about 300 seconds, so the hub shortened this wait to #{@amp_wait_s} seconds."
+          next = if tool == "inbox", do: "", else: " For each request still open, wait on with `status` and its `call_id`. Do not send it again."
+          [%{"type" => "text", "text" => why <> next}]
+        _ -> []
+      end
     respond(id, %{"content" => [%{"type" => "text", "text" => text} | extra], "isError" => error?})
   end
 

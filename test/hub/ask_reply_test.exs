@@ -316,7 +316,7 @@ defmodule Hub.AskReplyTest do
     ref = wait_in(callee, "ar-timer")
     # its timer fires now, not after its 30 s
     expire("ar-timer", ref)
-    assert full(callee, ref)["text"] =~ "inbox is empty"
+    assert %{"timed_out" => true, "text" => "inbox is empty"} = full(callee, ref)
     eventually(fn -> Hub.Presence.listened("ar-timer", nil)[:ended] == "timeout" end)
 
     r = ask_to(me, "ar-timer")
@@ -579,6 +579,24 @@ defmodule Hub.AskReplyTest do
 
     # a call recorded before the hub lost its `agent` kind (see `Hub.Call`)
     assert Hub.Tools.callee(%Call{to_kind: "agent", to_name: "t-agent"}) == nil
+  end
+
+  test "the client can tell a wait ran out without reading the wording of an ask or status" do
+    me = attach("ar-timed")
+    attach("ar-first")
+    attach("ar-second")
+
+    for to <- ["ar-first", ["ar-first", "ar-second"]] do
+      ref = tool(me, "ask", %{"to" => to, "request" => "w", "wait_seconds" => 30})
+      accepted = accepted(me, ref)
+      expire("ar-timed", ref)
+      assert %{"timed_out" => true} = full(me, ref)
+
+      if id = accepted["call_id"] do
+        ref = tool(me, "status", %{"call_id" => id, "wait_seconds" => 1})
+        assert %{"timed_out" => true} = full(me, ref)
+      end
+    end
   end
 
   test "a waited ask: callee on `accepted`; the sentence in its warning only when nothing listens" do

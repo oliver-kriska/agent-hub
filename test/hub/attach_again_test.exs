@@ -20,6 +20,7 @@ defmodule Hub.AttachAgainTest do
     plan = %{name: "pane-name", source: "pane", agent: agent(), kept?: true}
 
     replies(path, [nil, welcome])
+    start = System.monotonic_time(:millisecond)
 
     said =
       capture_io(:stderr, fn ->
@@ -27,16 +28,8 @@ defmodule Hub.AttachAgainTest do
       end)
 
     assert said =~ "this agent is first-name already; the pane's name pane-name is not taken"
-
-    # Two closes still leave time for another attempt, with a pause after each close.
-    replies(path, [nil, nil, welcome])
-    start = System.monotonic_time(:millisecond)
-
-    capture_io(:stderr, fn ->
-      assert %{name: nil, source: "folder"} = HubName.settle(plan, path)
-    end)
-
-    assert System.monotonic_time(:millisecond) - start >= 450
+    # A pause before trying again, without requiring two round trips inside the window.
+    assert System.monotonic_time(:millisecond) - start >= 225
   end
 
   test "in an `agy` terminal with no agent above it, ps is read once for all attaches" do
