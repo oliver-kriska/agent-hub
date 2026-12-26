@@ -649,6 +649,22 @@ defmodule Hub.AntigravityClientTest do
     assert await_child(fn -> not Hub.Presence.online?("work-a-antigravity") end)
   end
 
+  test "a broken MCP stdout ends the runtime even with stdin still open", ctx do
+    # No reader from the first reply on. Keep stderr on the test's port.
+    broken = ~S"""
+    pipe(my $reader, my $writer) or die;
+    close $reader or die;
+    open STDOUT, '>&', $writer or die;
+    exec @ARGV or die;
+    """
+
+    argv = [System.find_executable("perl"), "-e", broken | hub(["mcp", "--as", "broken-test"])]
+    {_, port} = detached(ctx, argv, [])
+    send_rpc(port, 1, "initialize", %{"protocolVersion" => "2025-11-25"})
+    assert {out, 1} = collect(port)
+    assert out =~ "[hub-mcp] write failed"
+  end
+
   test "MCP EOF bounds a pending port flush even with the stdout reader still open", ctx do
     # Queue output on a separate fd port, so the main loop reaches EOF instead of
     # blocking in a synchronous write. The parent holds the pipe without draining it.
@@ -668,12 +684,16 @@ defmodule Hub.AntigravityClientTest do
     Code.require_file(#{inspect(@client)})
     """
 
-    [elixir, _stub | args] = hub(["mcp", "--as", "flush-test"])
-    argv = [System.find_executable("perl"), "-e", parent, elixir, "-e", script, "--" | args]
-    {_, port} = detached(ctx, argv, [])
-    assert_receive {^port, {:data, {:eol, "queued"}}}, child_wait_ms()
-    # OTP's exit code when the runtime interrupts a flush.
-    assert {_, 255} = collect(port)
+    for {host, [elixir, _stub | args]} <- [
+          {System.find_executable("perl"), hub(["mcp", "--as", "flush-test"])},
+          {Path.join(ctx.tmp_dir, "bin/agy"), mcp()}
+        ] do
+      argv = [host, "-e", parent, elixir, "-e", script, "--" | args]
+      {_, port} = detached(ctx, argv, [])
+      assert_receive {^port, {:data, {:eol, "queued"}}}, child_wait_ms()
+      # OTP's exit code when the runtime interrupts a flush.
+      assert {_, 255} = collect(port)
+    end
   end
 
   test "the listener exits when OpenCode is killed without disposing the plugin", ctx do

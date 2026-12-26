@@ -174,7 +174,7 @@ defmodule HubParts do
         missing ->
           IO.write(:stderr, "hub: this client is incomplete: #{Enum.join(missing, ", ")} " <>
             "not found; check it out or install it again\n")
-          :erlang.halt(1, flush_timeout: 1_000)
+          :erlang.halt(1, flush_timeout: 5_000)
       end
     end
 
@@ -392,7 +392,7 @@ defmodule HubCli do
       if root && not File.dir?(Path.join(root, "lib")) do
         IO.write(:stderr, "hub: the release this client ran from (#{root}) is gone, most likely " <>
           "replaced by an upgrade; start the client again\n")
-        :erlang.halt(1, flush_timeout: 1_000)
+        :erlang.halt(1, flush_timeout: 5_000)
       else
         :erlang.raise(kind, reason, stack)
       end
@@ -1929,7 +1929,7 @@ defmodule HubCli do
 
   def die(msg) do
     warn(msg)
-    :erlang.halt(1, flush_timeout: 1_000)
+    :erlang.halt(1, flush_timeout: 5_000)
   end
 
   def tool_names, do: @tool_names

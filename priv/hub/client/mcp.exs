@@ -258,7 +258,7 @@ defmodule HubMcp do
     receive do
       {:DOWN, ^ref, _, _, _} -> :ok
     after
-      250 -> :ok
+      2_000 -> :ok
     end
     :erlang.halt(1, flush: false)
   end
