@@ -472,10 +472,13 @@ Known limits:
     says how many were held. A new request that another session of the name could be handed
     instead (its wait is open, or it takes pushed requests) comes on its own, and its
     `wake_cap` field says how many stay held for the next batch.
-  - **What others see:** the sender's `status N` says when the cap held the call, and its
-    `undelivered` notice says so while the cap still holds. The owner sees one
+  - **What others see:** when the cap blocks delivery to a listener, the sender's `status N`
+    says so, as does its `undelivered` notice while the cap still holds. The owner sees one
     `wake_cap_reached` event per session per window in `hub tail`; `hub agents --json` (`wake_cap`)
-    and `hub held` show the queue, apart from holds.
+    and `hub held` show the queue, apart from holds. A `status ID --wait` alone takes no
+    delivery: the cap can delay its `other_mail` signal without recording a held call.
+    That delay does not appear in the sender's `status`, `hub held`, `agents` or `doctor`.
+    The mail stays in `inbox` unless another listener takes it.
   - **Setting it:** set `HUB_MAX_WAKES_PER_HOUR` in the hub's environment (0 turns it off). A
     brew install has no setting for it yet, so 30 is what you get.
   - **After a restart:** the count is kept in memory, so a restart starts it again.

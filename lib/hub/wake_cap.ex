@@ -112,8 +112,9 @@ defmodule Hub.WakeCap do
   @doc """
   Count one wake for `key` (a connection of `name`), for one pushed or waited `item`
   (`item/1`), or for a batch (nil):
-  - `{:ok, token, notice}`: counted; `token` gives it back (`give_back/2`); `notice` (else nil)
-    for the first pushed item after a hold, once a window at most (`notice/1` renders it);
+  - `{:ok, token, notice}`: `token` undoes the take (`give_back/2`), leaving a wake shared
+    with a status wait counted; `notice` (else nil) for the first pushed item after a hold,
+    once a window at most (`notice/1` renders it);
   - `:already`: this item was counted for the session already (another of its connections);
   - `{:capped, free_in_ms}`: nothing counted, `limit/0` wakes are in the window already;
   - `:uncounted`: the cap is off, or the counter did not answer: deliver, nothing to give back.
@@ -137,7 +138,7 @@ defmodule Hub.WakeCap do
   it goes back, and so does what that take changed (the item's place among the held, the
   notice).
   """
-  def give_back(key, token) when is_reference(token) do
+  def give_back(key, token) when is_reference(token) or elem(token, 0) == :shared do
     if Process.whereis(__MODULE__), do: GenServer.cast(__MODULE__, {:give_back, key, token})
     :ok
   end
@@ -465,6 +466,10 @@ defmodule Hub.WakeCap do
     end
   end
 
+  # A failed push can owe a held notice even though status already used the wake.
+  # A joined push gives back only a wake of its own, so give_back_wake/2 ignores this token.
+  defp pop_wake(wakes, {:shared, take}), do: {take, wakes}
+
   defp pop_wake(wakes, token) do
     case Enum.split_with(wakes, &(&1.token == token)) do
       {[wake], rest} -> {wake, rest}
@@ -564,21 +569,22 @@ defmodule Hub.WakeCap do
     entry = entry(state, key, name)
     item = if mode == :take, do: offered, else: Enum.at(offered, 0)
     call_id = if mode == :take && item, do: elem(item, 1)
+    held? = call_id != nil and MapSet.member?(entry.held, call_id)
+
+    counted? =
+      case mode do
+        :signal -> Enum.any?(entry.wakes, &(&1.item in offered))
+        :take -> item != nil and Enum.any?(entry.wakes, &(&1.item == item))
+      end
 
     cond do
-      mode == :signal and Enum.any?(entry.wakes, &(&1.item in offered)) ->
+      counted? and not held? ->
         {:already, state}
 
-      # this item was counted for the session already (another of its connections)
-      item && Enum.any?(entry.wakes, &(&1.item == item)) ->
-        {:already, Map.put(state, key, drop_held(entry, call_id))}
-
-      length(entry.wakes) >= max ->
+      not counted? and length(entry.wakes) >= max ->
         {{:capped, free_in(entry, now, window)}, state}
 
       true ->
-        held? = call_id != nil and MapSet.member?(entry.held, call_id)
-
         # the first pushed item after a hold says what was held, once a window at most
         tell? =
           held? and entry.since != nil and
@@ -602,10 +608,15 @@ defmodule Hub.WakeCap do
           }
         }
 
+        # A signal took no mail. The listener still takes the held call and its notice,
+        # but must neither charge another wake nor refund the signal if its write fails.
+        {token, wakes} =
+          if counted?, do: {{:shared, wake}, entry.wakes}, else: {token, entry.wakes ++ [wake]}
+
         entry = %{
           drop_held(entry, call_id)
           | name: name,
-            wakes: entry.wakes ++ [wake],
+            wakes: wakes,
             told_at: if(tell?, do: now, else: entry.told_at),
             seen_at: now,
             retry: 0
