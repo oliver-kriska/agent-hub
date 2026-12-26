@@ -2514,6 +2514,7 @@ ok       hub.build             the hub runs this install's build: agent-hub 0.2.
 ok       hub.wake_cap          no session is at its wake cap
 ok       hub.reclaims          no folder name was taken again more than 10 times in the last hour
 ok       hub.programs          for the hub itself: `amp` not found (no endpoint needs it); `codex` not found (no endpoint needs it)
+ok       hub.leftovers         no hub client process whose agent is gone
 ok       caller.listen         listening is on in ~/work (no folder is turned off)
 ok       caller.name           a command here is work-claude: the name the hub holds for this claude session (pid 4242)
 ok       claude                found: `claude` on PATH (~/.local/bin/claude)
@@ -2533,7 +2534,7 @@ ok       sessions.claude       2 name(s) online, 2 session(s), 2 listening
 warn     antigravity.sessions  the hook tells a conversation to call `listen`, which the server of these open agy sessions does not offer (started before listening was set up): work-agy-1a2b3c
                                fix: restart that agy session
 
-21 ok, 1 warn, 0 fail, 2 skipped
+22 ok, 1 warn, 0 fail, 2 skipped
 ```
 
 What it looks at:
@@ -2550,6 +2551,14 @@ What it looks at:
   (`claude`, `codex`, `amp`, `opencode` or `agy`) above the process answering on that socket.
   It names the agent and its PID. An agent visible only as `node` or another runtime can
   go undetected: this check reads neither command arguments nor environment variables.
+- **Leftover client processes** (`hub.leftovers`, a `warn`). Hub hooks and MCP servers of a
+  release, of any version, that still run although the agent that started them is gone: up to
+  0.1.11 an Antigravity hook could stay like that until the machine restarted, about 30 MB
+  each, and an upgrade does not end it. The line gives their number, versions and PIDs, and the
+  `kill` that ends them; doctor ends none itself. It names only commands that an agent alone
+  runs, more than a minute old, whose parent is now launchd or an init. A command you may have started
+  detached yourself (`hub tail`, `hub next`, a waiting `ask`) is never named, nor is
+  `wait-hook`, which ends by itself when its session is gone, nor a source checkout's client.
 - **Linux** (on Linux only). `linux.systemd` (whether `agent-hub.service` is installed, enabled
   and active), `linux.perl` (`perl` for `hubd stop`), and `linux.ps` (`ps` from `procps`).
 - **The data folder**, a `warn` line only when there is something in it to clear away

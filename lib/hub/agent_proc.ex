@@ -265,6 +265,17 @@ defmodule Hub.AgentProc do
     _ -> :error
   end
 
+  @doc """
+  What `ps` prints in `columns` for `select` (every process), whole lines: `{:ok, text}` or
+  `:error`. With `args` among the columns the text can hold a prompt or a cookie of any
+  program: for reading, never for output.
+  """
+  def list(columns, select \\ ["-A"], ms \\ @ps_ms) do
+    run_ps(["-ww" | select] ++ ["-o", columns], ms)
+  rescue
+    _ -> :error
+  end
+
   # one `ps` with `args`, in the C locale and UTC, killed after `ms`
   defp run_ps(args, ms) do
     port =

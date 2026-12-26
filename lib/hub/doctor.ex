@@ -20,6 +20,7 @@ defmodule Hub.Doctor do
     answer, a hub running inside an agent session, the hub's build against this install's,
     sessions at their wake cap, and whether the hub itself finds the programs its thread
     endpoints need (`Hub.Programs`; its PATH is not this process's);
+  - client processes of a release whose agent is gone (`Hub.Leftovers`): named, never ended;
   - the data folder, a line only when there is something in it to clear away: a crash dump an
     earlier hub left (it may hold calls' text), and database copies made by hand
     (`hub.db.before-…`, the reference's manual upgrade steps; the hub never removes them);
@@ -69,7 +70,8 @@ defmodule Hub.Doctor do
       amp_exe: absolute_exe("amp"),
       codex_exe: absolute_exe("codex"),
       opencode_exe: absolute_exe("opencode"),
-      agy_exe: absolute_exe("agy")
+      agy_exe: absolute_exe("agy"),
+      processes: fn -> Hub.AgentProc.list(Hub.Leftovers.columns()) end
     })
     |> Hub.Setup.defaults()
   end
@@ -122,6 +124,7 @@ defmodule Hub.Doctor do
   def checks(opts) do
     groups = [
       {"hub", &hub/1},
+      {"hub.leftovers", &leftovers/1},
       {"linux", &linux/1},
       {"data", &data/1},
       {"caller", &caller/1},
@@ -218,6 +221,62 @@ defmodule Hub.Doctor do
   end
 
   defp check(id, status, found, fix), do: %{id: id, status: status, found: found, fix: fix}
+
+  # PIDs in the line, and in the command that ends them: every one has to be typed or copied
+  @pids_named 5
+  @pids_ended 20
+
+  # Client processes whose agent is gone (`Hub.Leftovers`), from one `ps`. They cost memory and
+  # nothing else, so a warning; the person ends them, as the check cannot know more than `ps`.
+  defp leftovers(opts) do
+    with uid when is_integer(uid) <- opts[:uid],
+         list when is_function(list, 0) <- opts[:processes],
+         {:ok, text} <- list.() do
+      [leftovers_check(Hub.Leftovers.find(text, uid))]
+    else
+      _ ->
+        [
+          check(
+            "hub.leftovers",
+            :skipped,
+            "not known: `ps` did not list the processes in time",
+            nil
+          )
+        ]
+    end
+  end
+
+  defp leftovers_check([]),
+    do: check("hub.leftovers", :ok, "no hub client process whose agent is gone", nil)
+
+  defp leftovers_check(found) do
+    pids = Enum.map(found, & &1.pid)
+    commands = found |> Enum.map(& &1.command) |> Enum.uniq() |> Enum.sort()
+
+    versions =
+      found |> Enum.map(&(&1.version || "unknown")) |> Enum.uniq() |> Enum.sort(&older?/2)
+
+    named = Enum.take(pids, @pids_named)
+    more = length(pids) - length(named)
+
+    check(
+      "hub.leftovers",
+      :warn,
+      "#{length(pids)} hub client process(es) whose agent is gone, still running " <>
+        "(#{Enum.join(commands, ", ")}; version #{Enum.join(versions, ", ")}): " <>
+        "PID #{Enum.join(named, ", ")}" <> if(more > 0, do: " and #{more} more", else: ""),
+      "they do nothing but hold memory, and do not end by themselves: " <>
+        "`kill #{pids |> Enum.take(@pids_ended) |> Enum.join(" ")}`" <>
+        if(length(pids) > @pids_ended, do: ", then run this again for the rest", else: "")
+    )
+  end
+
+  defp older?(a, b) do
+    case {Version.parse(a), Version.parse(b)} do
+      {{:ok, a}, {:ok, b}} -> Version.compare(a, b) != :gt
+      _ -> a <= b
+    end
+  end
 
   defp linux(opts) do
     if :os.type() == {:unix, :linux} do

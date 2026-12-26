@@ -70,7 +70,9 @@ defmodule Hub.DoctorTest do
       build: "agent-hub 2 (commit abc)",
       start: "`hubd start`",
       codex_exe: nil,
-      agy_exe: nil
+      agy_exe: nil,
+      # no process of this machine
+      processes: fn -> {:ok, ""} end
     }
     |> Map.merge(extra)
     |> Hub.Setup.defaults()
@@ -513,6 +515,54 @@ defmodule Hub.DoctorTest do
 
     assert %{status: :skipped, found: "not known: the hub's answer does not say"} =
              by_id(Hub.Doctor.checks(opts(ctx)), "hub.reclaims")
+  end
+
+  describe "hub client processes whose agent is gone" do
+    # `n` of them, as `ps` lists them, of three versions in turn
+    defp leftovers!(ctx, n) do
+      uid = File.stat!(ctx.home).uid
+
+      lines =
+        for i <- 1..n//1 do
+          root = "/x/Cellar/agent-hub/0.1.#{Enum.at([10, 4, 2], rem(i, 3))}/libexec"
+          version = root |> Path.dirname() |> Path.basename()
+
+          "#{100 + i} 1 #{uid} 05:00 #{root}/erts-1/bin/beam.smp -- -root #{root} -setcookie SECRET " <>
+            "-config #{root}/releases/#{version}/sys -extra --eval HubCli.main(System.argv()) " <>
+            "end) -- antigravity-hook --listen\n"
+        end
+
+      text = Enum.join(["1 0 0 10-00:00:00 /sbin/launchd\n" | lines])
+      by_id(Hub.Doctor.checks(opts(ctx, %{processes: fn -> {:ok, text} end})), "hub.leftovers")
+    end
+
+    test "none: ok", ctx do
+      assert %{status: :ok, fix: nil} = leftovers!(ctx, 0)
+    end
+
+    test "some: a warning with how many, which, and the command that ends them", ctx do
+      assert %{status: :warn, found: found, fix: fix} = leftovers!(ctx, 7)
+
+      assert found ==
+               "7 hub client process(es) whose agent is gone, still running (antigravity-hook; " <>
+                 "version 0.1.2, 0.1.4, 0.1.10): PID 101, 102, 103, 104, 105 and 2 more"
+
+      assert fix =~ ~r/: `kill 101 102 103 104 105 106 107`\z/
+      refute found <> fix =~ "SECRET"
+      refute found <> fix =~ "/x/"
+    end
+
+    test "many: the command names the first 20 and says to run this again", ctx do
+      assert %{fix: fix} = leftovers!(ctx, 21)
+      assert fix =~ " 120`, then run this again for the rest"
+    end
+
+    test "no list, or no user to compare: skipped, not ok", ctx do
+      for extra <- [%{processes: fn -> :error end}, %{processes: nil}, %{uid: nil}] do
+        checks = Hub.Doctor.checks(opts(ctx, extra))
+        assert %{status: :skipped} = by_id(checks, "hub.leftovers")
+      end
+    end
   end
 
   describe "the programs the hub itself finds" do
