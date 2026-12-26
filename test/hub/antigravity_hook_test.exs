@@ -368,13 +368,35 @@ defmodule Hub.AntigravityHookTest do
       assert AntigravityHook.respond(path, stop(@a), fn -> nil end, listen: true) == %{}
     end
 
-    test "mail comes first: its line, and the listen line at the next quiet Stop" do
+    test "a Stop with mail asks for inbox then listen, without continuing the next Stop" do
       caller = attach("peer-caller")
-      _a = conversation("work-antigravity", @a)
+      a = conversation("work-antigravity", @a)
       ask!(caller, "work-antigravity")
 
-      assert heard(stop(@a)) == continued()
+      assert heard(stop(@a)) == %{
+               "decision" => "continue",
+               "reason" =>
+                 AntigravityHook.line() <>
+                   " When your work for now is done and nothing else is running, call the hub's listen tool once as your last step."
+             }
+
+      {mail, false} = call_tool(a, "inbox", %{})
+      assert mail =~ "PEER-TEXT"
+      assert heard(stop(@a, %{"continuationActive" => true})) == %{}
       assert heard(stop(@a)) == listen_line()
+    end
+
+    test "a subagent's own mail and a folder with listening off get just the mail line" do
+      peer = attach("peer-caller")
+      _a = conversation("work-antigravity", @a)
+      child = conversation("work-antigravity", @child, @a)
+      id = ask!(child, "peer-caller")
+      {_, false} = call_tool(peer, "answer", %{"call_id" => id, "text" => "done"})
+      assert heard(stop(@child, %{"rootConversationId" => @a})) == continued()
+
+      off(["/work"])
+      ask!(peer, "work-antigravity")
+      assert heard(stop(@a)) == continued()
     end
 
     test "hub listen off for the agent's folder (or above it), or HUB_LISTEN=off: nothing" do
