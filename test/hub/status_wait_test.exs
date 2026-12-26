@@ -3,7 +3,7 @@ defmodule Hub.StatusWaitTest do
   import Ecto.Query
 
   import Hub.Test.Helpers,
-    except: [call_tool: 3, await_result: 2, await_event: 1, eventually: 1]
+    except: [call_tool: 3, await_result: 2, await_event: 1, eventually: 1, await_dispatches: 0]
 
   # a test may wait more than once
   @moduletag timeout: 3 * Hub.Test.Helpers.child_wait_ms()
@@ -23,6 +23,11 @@ defmodule Hub.StatusWaitTest do
   defp await_result(sock, ref), do: await_result(sock, ref, child_wait_ms())
   defp await_event(sock), do: await_event(sock, child_wait_ms())
   defp eventually(fun), do: await_child(fun)
+
+  defp await_dispatches do
+    eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end)
+    Hub.Test.Helpers.await_dispatches()
+  end
 
   # Until `count` waits under `name` have read the call and the inbox and wait for something
   # new. Their Registry entry alone is there before the first read, so what a test does after
@@ -72,6 +77,8 @@ defmodule Hub.StatusWaitTest do
     reply = finish_wait(ctx.alice, ref)
     assert %{"other_mail" => true, "timed_out" => false, "status" => "delivered"} = reply
     refute reply["held"]
+    # a hold reads as shown while it is offered: the next wait must find it in the inbox again
+    await_dispatches()
 
     ref = start_wait(ctx.alice, ctx.args)
     Hub.Presence.offer("status-watcher", event.())
@@ -105,6 +112,8 @@ defmodule Hub.StatusWaitTest do
     assert %{"timed_out" => false, "held" => %{"question" => "Publish?"}} =
              finish_wait(ctx.alice, ref)
 
+    # a hold reads as shown while it is offered, until nobody took it
+    await_dispatches()
     assert [held] = Hub.inbox("status-watcher").held
 
     # the same hold offered again, and its question replaced, are not a new hold
