@@ -23,7 +23,7 @@ archive with `uname -m`.
 If you already have the archive and its `.sha256`, skip both `curl` lines.
 
 ```sh
-V=0.1.11
+V=0.1.12
 base="$HOME/.local/agent-hub"
 case $(uname -m) in
   aarch64) arch=arm64 ;;
