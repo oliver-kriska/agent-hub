@@ -285,7 +285,9 @@ defmodule Hub.SocketTest do
       :sys.get_state(Hub.Socket)
     end
 
-    assert ExUnit.CaptureLog.capture_log(minute) =~ "2 more connections"
+    summary = ExUnit.CaptureLog.capture_log(minute)
+    assert summary =~ "2 more connections"
+    if log =~ "client PID", do: assert(summary =~ "client PID #{System.pid()}")
     assert ExUnit.CaptureLog.capture_log(minute) == ""
   end
 

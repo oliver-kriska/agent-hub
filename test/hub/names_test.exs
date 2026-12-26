@@ -432,7 +432,9 @@ defmodule Hub.NamesTest do
     refute Hub.repo().get_by(Endpoint, name: "nobody-yet")
     assert {_, false} = call_tool(reader, "whoami", %{})
     _ = attach("nobody-yet")
-    assert {_, true} = call_tool(reader, "whoami", %{})
+    assert {why, true} = call_tool(reader, "whoami", %{})
+    assert why =~ "claimed"
+    refute why =~ "--takeover"
   end
 
   test "registration counts a letter and its combining accent as one character" do

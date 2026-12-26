@@ -47,7 +47,16 @@ defmodule Hub.Socket do
 
       me = self()
       acceptor = spawn_link(fn -> accept_loop(lsock, me) end)
-      {:ok, %{lsock: lsock, acceptor: acceptor, inode: inode, silent_timer: nil, silent_count: 0}}
+
+      {:ok,
+       %{
+         lsock: lsock,
+         acceptor: acceptor,
+         inode: inode,
+         silent_timer: nil,
+         silent_count: 0,
+         silent_pid: nil
+       }}
     else
       {:path, why} -> stop(:socket_path_too_long, why)
       {:error, why} -> stop(:listen_failed, why)
@@ -72,25 +81,34 @@ defmodule Hub.Socket do
     {:noreply, silent_minute(state)}
   end
 
-  def handle_cast({:silent, _, _}, state),
-    do: {:noreply, %{state | silent_count: state.silent_count + 1}}
+  def handle_cast({:silent, _, pid}, state),
+    do:
+      {:noreply,
+       %{state | silent_count: state.silent_count + 1, silent_pid: pid || state.silent_pid}}
 
   @impl true
   def handle_info({:timeout, ref, :silent}, %{silent_timer: ref, silent_count: 0} = state),
     do: {:noreply, %{state | silent_timer: nil}}
 
   def handle_info({:timeout, ref, :silent}, %{silent_timer: ref, silent_count: n} = state) do
+    client = if state.silent_pid, do: " (last known client PID #{state.silent_pid})"
+
     Logger.info(
-      "hub: in the last minute closed #{n} more connection#{if n != 1, do: "s"} that sent no attach"
+      "hub: in the last minute closed #{n} more connection#{if n != 1, do: "s"} that sent no attach#{client}"
     )
 
     {:noreply, silent_minute(state)}
   end
 
-  def handle_info({:timeout, _, :silent}, state), do: {:noreply, state}
+  def handle_info(_, state), do: {:noreply, state}
 
   defp silent_minute(state),
-    do: %{state | silent_timer: :erlang.start_timer(60_000, self(), :silent), silent_count: 0}
+    do: %{
+      state
+      | silent_timer: :erlang.start_timer(60_000, self(), :silent),
+        silent_count: 0,
+        silent_pid: nil
+    }
 
   @doc """
   The reason a Unix socket path cannot be used (`sun_path`: 104 bytes with its NUL on macOS
@@ -2442,6 +2460,10 @@ defmodule Hub.Conn do
         "hub: the welcome for #{name} did not reach the client (#{why}) and its new secret " <>
           "could not be withdrawn (#{Exception.message(e)}); attach with --takeover to use the name"
       )
+  end
+
+  defp taken_over(%{secret_hash: nil, name: name}) do
+    "Another session claimed #{name} after this connection opened. Attach again with its secret."
   end
 
   defp taken_over(ep) do
