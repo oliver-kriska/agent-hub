@@ -663,6 +663,8 @@ defmodule Hub.AntigravityClientTest do
     send_rpc(port, 1, "initialize", %{"protocolVersion" => "2025-11-25"})
     assert {out, 1} = collect(port)
     assert out =~ "[hub-mcp] write failed"
+    refute out =~ "Writer crashed"
+    refute out =~ "Failed to write log message"
   end
 
   test "MCP EOF bounds a pending port flush even with the stdout reader still open", ctx do

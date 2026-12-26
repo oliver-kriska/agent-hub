@@ -243,6 +243,14 @@ defmodule HubMcp do
 
   # Only the top-level server owns the VM, never a routed conversation.
   def watch_main do
+    # As in Hub.ReleaseCLI, suppress only the tty writer's duplicate broken-pipe
+    # report. The standalone client has no release modules; fatal/1 reports the write.
+    filter = fn
+      %{msg: {~c"Writer crashed (~p)", [:epipe]}, meta: %{mfa: {:user_drv, _, _}}}, _ -> :stop
+      _, _ -> :ignore
+    end
+    _ = :logger.add_primary_filter(:hub_closed_stdout, {filter, nil})
+
     main = self()
     spawn(fn ->
       ref = Process.monitor(main)
