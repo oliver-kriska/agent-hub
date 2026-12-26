@@ -67,7 +67,8 @@ defmodule Hub.CliTest do
   end
 
   @tag timeout: 6 * child_wait_ms()
-  test "status --wait times out open, then exits 3 on failure during a wait; plain status exits 0" do
+  test "status --wait times out open, then exits 3 on failure during a wait; plain status exits 0",
+       %{tmp_dir: tmp} do
     bob = attach("status-b", push: true)
     assert {_, 0} = hub(["--as", "status-a", "ask", "status-b", "check this"])
     id = await_event(bob, child_wait_ms())["meta"]["call_id"]
@@ -89,6 +90,24 @@ defmodule Hub.CliTest do
     assert %{"status" => "failed", "timed_out" => false} = Jason.decode!(text)
     assert {text, 0} = hub(args)
     refute Map.has_key?(Jason.decode!(text), "timed_out")
+
+    # An already closed call returns immediately, even at the wait limit.
+    assert {text, 3} = hub(args ++ ["--wait", "600"])
+    assert %{"status" => "failed"} = Jason.decode!(text)
+    err = Path.join(tmp, "err")
+
+    assert {text, 3} =
+             System.cmd("sh", [
+               "-c",
+               ~S(exec elixir "$@" 2> "$0"),
+               err,
+               @client,
+               "--socket",
+               Hub.Socket.socket_path() | args ++ ["--wait", "601"]
+             ])
+
+    assert %{"status" => "failed"} = Jason.decode!(text)
+    assert File.read!(err) == "hub: status --wait 601 shortened to 600 seconds\n"
   end
 
   # `cancelled` exits 3 with failed and expired (HubCli.exit_code/2); a caller's own cancel

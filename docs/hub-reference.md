@@ -1668,7 +1668,8 @@ for this call wakes the wait once: `notice: "undelivered"` if it hasn't reached 
 wait returns it immediately, once. The wake cap can delay other mail, never this call's
 outcome or the start or end of its hold. Replacing the question on
 the same hold doesn't wake a wait. Progress ends the wait only if it ends a hold. Zero
-seconds is plain `status`, without `timed_out`.
+seconds is plain `status`, without `timed_out`. Like `ask`, `status` caps longer waits at
+600 seconds. The `status` command reports the shorter wait once on stderr.
 
 On `other_mail: true`, read `inbox` before waiting again. The wait takes nothing, including
 the answer. Unread mail that would wake a listener ends the first wait immediately. The
