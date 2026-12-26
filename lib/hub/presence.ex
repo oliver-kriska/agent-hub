@@ -252,6 +252,16 @@ defmodule Hub.Presence do
     Registry.register(__MODULE__, {:status, name}, {number, to_string(id)})
   end
 
+  @doc "Sessions whose passive waits can hear of this request without taking it."
+  def status_watchers(%Hub.Call{id: id, to_name: name, to_session: to}) do
+    for {_, {number, watched}} <- lookup({:status, name}),
+        watched != to_string(id),
+        for?(to || :bind, number, nil),
+        is_nil(to) or is_binary(number) or Hub.inbox_number(name) in [nil, to],
+        uniq: true,
+        do: number
+  end
+
   defp notify_status(name, event, to) do
     for {pid, {number, id}} <- lookup({:status, name}), for?(to, number, nil) do
       case event["meta"] do

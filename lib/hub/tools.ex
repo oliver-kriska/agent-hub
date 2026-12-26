@@ -2690,6 +2690,7 @@ defmodule Hub.Tools do
       Antigravity `listen`): at `ask`, the request goes to it now; in `status`, it has not
       taken it yet.
     * "push": a connection that takes pushed requests: the same.
+    * "status_wait": a wait on another call can signal mail, but takes none.
     * "antigravity": an Antigravity conversation not in `listen` whose `agy` still runs.
     * "listener_ended": nothing listens now, and what the session's last wait did is known
       (`listener_ended`: "delivered", "closed", "timeout", "cancelled"), while it is still
@@ -2720,14 +2721,15 @@ defmodule Hub.Tools do
     %{name: to, state: "thread", sentence: sentence}
   end
 
-  def callee(%Call{to_kind: "session", to_name: to, to_session: number}, at) do
+  def callee(%Call{to_kind: "session", to_name: to, to_session: number} = call, at) do
     reach = Hub.Presence.reach(to, number)
     online? = if number, do: number in reach.numbers, else: Hub.Presence.online?(to)
     who = callee_who(to, number, reach)
     turn = turn(to, number, reach)
     held_until = held_until(to, reach)
+    watchers = if reach.listening == "none", do: Hub.Presence.status_watchers(call), else: []
     # the cap of every session that could take it, when nothing listens now (`capped/3`)
-    capped = capped(to, number, reach)
+    capped = capped(to, number, %{reach | numbers: reach.numbers ++ watchers})
 
     {state, sentence, active} =
       cond do
@@ -2746,6 +2748,16 @@ defmodule Hub.Tools do
 
         reach.listening in ["waiting", "push"] ->
           {reach.listening, listening_sentence(who, reach.listening, at), nil}
+
+        watchers != [] ->
+          sentence = "#{who} is in `status --wait` for another call"
+
+          if capped do
+            {"status_wait", sentence <> capped_sentence(capped), nil}
+          else
+            {"status_wait",
+             sentence <> ": the wait signals new mail; it reads this at its next `inbox`.", nil}
+          end
 
         antigravity_session?(to, number, online?) ->
           {"antigravity",

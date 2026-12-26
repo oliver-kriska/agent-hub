@@ -140,6 +140,37 @@ defmodule Hub.StatusWaitTest do
     end)
   end
 
+  test "a passive wait hears of another request without listening or taking it", ctx do
+    one_wake()
+    reader = attach("status-watcher", register: false)
+    :gen_tcp.close(ctx.alice)
+    eventually(fn -> not Hub.Presence.online?("status-watcher") end)
+    ref = start_wait(reader, ctx.args)
+    call = %Hub.Call{to_kind: "session", to_name: "status-watcher"}
+    assert Hub.Presence.listening(call.to_name) == "none"
+    assert %{state: "status_wait", sentence: sentence} = Hub.Tools.callee(call)
+    assert sentence =~ "inbox"
+    assert Hub.callee_state(call) =~ "status --wait"
+    assert {:ok, _, _} = Hub.WakeCap.take({:name, call.to_name}, call.to_name)
+    assert Hub.Tools.callee(call, :status).sentence =~ "over its wake cap"
+    assert_only_answer_ends(ctx, reader, ref)
+  end
+
+  test "a status wait hears only other requests offered to its session", ctx do
+    number = "claude:status-number-1"
+    reader = attach("status-watcher", session: number, session_from: "hook", register: false)
+    ref = start_wait(reader, ctx.args)
+    call = %Hub.Call{to_kind: "session", to_name: "status-watcher", to_session: number}
+    assert Hub.Tools.callee(call).state == "status_wait"
+
+    for other <- [%{call | id: ctx.id}, %{call | to_session: "claude:status-number-2"}] do
+      refute Hub.Tools.callee(other).state == "status_wait"
+      refute Hub.callee_state(other) =~ "status --wait"
+    end
+
+    assert_only_answer_ends(ctx, reader, ref)
+  end
+
   test "capped mail wakes the wait when a wake frees without another offer", ctx do
     {_, false} = call_tool(ctx.bob, "say", %{"to" => "status-watcher", "text" => "queued"})
     await_dispatches()

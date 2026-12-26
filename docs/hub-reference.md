@@ -477,8 +477,9 @@ Known limits:
     `wake_cap_reached` event per session per window in `hub tail`; `hub agents --json` (`wake_cap`)
     and `hub held` show the queue, apart from holds. A `status ID --wait` alone takes no
     delivery: the cap can delay its `other_mail` signal without recording a held call.
-    That delay does not appear in the sender's `status`, `hub held`, `agents` or `doctor`.
-    The mail stays in `inbox` unless another listener takes it.
+    The sender's `status` shows a `status_wait` and says when every known session that
+    could take the request is over its cap. That signal alone adds nothing to `hub held`,
+    `agents` or `doctor`. The mail stays in `inbox` unless another listener takes it.
   - **Setting it:** set `HUB_MAX_WAKES_PER_HOUR` in the hub's environment (0 turns it off). A
     brew install has no setting for it yet, so 30 is what you get.
   - **After a restart:** the count is kept in memory, so a restart starts it again.
