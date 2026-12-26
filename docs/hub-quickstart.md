@@ -65,9 +65,10 @@ Ubuntu 22.04 and Ubuntu 24.04 arm64 containers. The released x86_64 archive is b
 under emulation. Client setup is tested with stand-ins. These tests don't cover login,
 logout or real agent clients.
 
-A minimal Linux system needs a UTF-8 locale, `libc6`, `libgcc-s1`, `libstdc++6`, `libtinfo6`,
+A minimal Linux system needs `libc6`, `libgcc-s1`, `libstdc++6`, `libtinfo6`,
 `perl` (for `hubd stop`, on Linux 5.3+ with pidfd support), and `procps` (for `ps` session
 detection); see [package requirements](../rel/linux/README.md#install-as-your-own-user).
+Before 0.1.13 it also needs a UTF-8 locale.
 Starting with 0.1.6, each [release](https://github.com/oliver-kriska/agent-hub/releases)
 includes Linux arm64 and x86_64 archives. On Linux, 0.1.4 and 0.1.5 support arm64 only.
 Run this as yourself in an empty download folder. `uname -m` selects the archive:

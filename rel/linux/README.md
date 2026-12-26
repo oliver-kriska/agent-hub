@@ -10,7 +10,8 @@ stand-ins. These tests don't cover login, logout or real agent clients.
 
 ## Install as your own user
 
-Use a UTF-8 locale (for example `export LANG=C.UTF-8`). The archive includes Erlang,
+From 0.1.13 the hub and its commands read and write UTF-8 whatever the locale; with an
+older version, use a UTF-8 locale (for example `export LANG=C.UTF-8`). The archive includes Erlang,
 Elixir, SQLite and OpenSSL's libcrypto. It needs `libc6`, `libgcc-s1`, `libstdc++6`
 and `libtinfo6`. If the loader names `libtinfo.so.6`, install `libtinfo6`; for
 `libstdc++.so.6`, install `libstdc++6`. For `hubd stop` you need `perl` and Linux
