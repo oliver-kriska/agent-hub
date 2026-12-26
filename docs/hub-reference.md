@@ -1256,10 +1256,12 @@ the delay to at most a minute. Calling a hub tool retries immediately.
 The server's entry has `"timeout": 630000`, in milliseconds. Without it OpenCode 1.17 ends a
 tool call after 60 seconds, and a hub wait can last 600. Setups before 0.1.13 didn't write
 it: `hub doctor` says so, and `hub setup --opencode` adds it (`--dry-run` shows it first).
-Restart OpenCode after that. The hub never adds it by itself. Another whole number there is
+Restart OpenCode after that: setup asks for it whenever it changed something there, and only
+then. The hub never adds it by itself. Another whole number there is
 yours, and setup leaves it.
 
-Setup keeps existing comments and backs up the config before editing. If both config files
+Setup keeps existing comments and backs up the config before editing. `--remove-opencode`
+keeps a comment you wrote inside the hub's entry too, on a line of its own. If both config files
 exist or `mcp.hub` already points elsewhere, it stops. Permissions stay unchanged unless
 you opt in with `--allow-tools` (read and reply), `--allow-tools=read` or `--allow-tools=all`.
 
@@ -1482,10 +1484,10 @@ restarted. Add `--allow-tools` if you do not want to be asked for the new tool.
   Antigravity ends any tool call after 3 minutes by default (after 630 seconds with the setup
   that has no `--listen`), and a call it ends comes back as an error that starts a turn, so the
   limit has to be off. If you set a number of your own there, `--listen` refuses to replace
-  it: take that line out first (a -1 of your own is fine). An entry that already listens and
-  whose `timeoutSeconds` was changed by hand is refused whole ("is not what --antigravity
-  writes"): run `hub setup --remove-antigravity`, then `hub setup --antigravity --listen`.
-  It is one setting per server: it is
+  it: take that line out first (a -1 of your own is fine). In an entry that already listens,
+  `hub setup --antigravity --listen` sets another `timeoutSeconds`, or a missing one, back to
+  -1 (`--dry-run` shows it first). Any other change of yours there is refused, and the entry
+  stays as it is. It is one setting per server: it is
   off for every hub tool call of that `agy` and for connecting. The hub's server bounds its other calls itself: a call the hub does not answer ends with an error after
   180 seconds, a waiting one (`inbox`, `ask` or `status` with `wait_seconds`) after its wait plus 60
   (the hub tools of every harness, from this release; not the `hub` command).
@@ -1536,7 +1538,9 @@ While it waits, answer it in bob's terminal with the call id the ask printed (bo
 prints it too): `hub --as bob answer ID "11"`. With `--wait`,
 the exit status says how the call ended: 0 answered, or still open
 when the wait ran out (the call id is in the text); 3 failed, cancelled or expired. 1 is any
-other error and 2 a command line `hub` cannot run, such as an unknown option or an extra
+other error. What the hub refuses, such as an unknown name or call, is printed on stdout,
+where its results go. What stops the client itself, such as no running hub or nothing on
+stdin, is on stderr. A script that wants the reason reads both. 2 is a command line `hub` cannot run, such as an unknown option or an extra
 argument, which it names, with the nearest real command or option when there is one. A call that closed while the wait ran out, without its outcome
 reaching the wait, is not called open: the text gives its status as `status` would, and the
 exit status follows it. An open one says how it reached the callee when the hub knows:
@@ -2607,7 +2611,8 @@ What it looks at:
   registered with it: a `warn` when a thread's program is missing there, or cannot start
   because what its first line names is missing, with whether your shell finds it and what to
   change. For a program that `HUB_AMP_BIN` or `HUB_CODEX_BIN` names it gives the variable and the
-  file's name, not the path. The hub says the same in `hub.log` when it starts. With
+  file's name, not the path. The hub says the same in `hub.log` when it starts. When the hub
+  could not look, the line is `skipped` and says so. With
   `HUB_SOCKET` or `hub doctor --socket PATH` naming another socket it checks that one,
   as the client does, and says so. `hub.session` warns only when `ps` shows an agent
   (`claude`, `codex`, `amp`, `opencode` or `agy`) above the process answering on that socket.
@@ -2666,11 +2671,15 @@ What it looks at:
   without a word, and the fix is `/hooks`, then `t`, or space for one turned off). For
   Antigravity also whether the
   server entry and the hook agree about `--listen`, whether the settings `--listen` needs
-  are there, and whether the files match the choice setup recorded. A harness you do not
+  are there, and whether the files match the choice setup recorded. An entry of Antigravity's
+  that runs this install's client but was changed is named with the keys that differ, without
+  their values. A harness you do not
   have is one `skipped` line. So are Codex, OpenCode and Antigravity when none of the hub's
   parts is there: you never set the hub up for it, or took it out again. When
   `hub-setup.json` still records a choice for it, such as `--allow-tools`, the line says so: the
-  hub's part may then have been lost, for example with a config file that was replaced.
+  hub's part may then have been lost, for example with a config file that was replaced. A
+  choice recorded for another `CODEX_HOME` or `XDG_CONFIG_HOME` doesn't count. For Antigravity
+  it can also mean that setup ran before `~/.gemini/config` was there.
 - **Who is online** (asked of the hub, which registers nothing for it). One line per
   harness with someone online: how many names, their sessions and how many listen; one
   `sessions` line when nobody is. And, when the Antigravity hook asks for `listen` and an

@@ -2562,10 +2562,10 @@ defmodule Hub do
   # `show_missed_cancels/1`, and bounded the same way: one offer per call at most blocks.
   defp show_missed_notes(now, only \\ nil) do
     case pass("note", only) do
-      {[], _} ->
+      {[], _, _} ->
         :ok
 
-      {names, capped} ->
+      {names, capped, _} ->
         settled = DateTime.add(now, -60, :second)
 
         unseen =
@@ -2781,23 +2781,25 @@ defmodule Hub do
   # Lines to push connections that name `line`, not shown yet (offline or busy when said).
   defp show_missed_lines(now, only \\ nil) do
     case pass("line", only) do
-      {[], _} ->
+      {[], _, _} ->
         :ok
 
-      {names, capped} ->
+      {names, capped, free} ->
         # A line bound to a session (`re_bound/1`) stays unshown while that one has no push
-        # connection: those a connection takes now come first, else 50 that nobody takes would
-        # fill every pass, for all names.
-        {any, bound} = Enum.split_with(Hub.Presence.push_keys("line"), &is_nil(elem(&1, 1)))
-        any = Enum.map(any, &elem(&1, 0))
-        numbers = Enum.map(bound, &elem(&1, 1))
+        # connection under the line's name, or only one the wake cap holds: those a connection
+        # takes now come first, else 50 that nobody takes would fill every pass, for all names.
+        any = for {name, nil} <- free, do: name
+        # a name holds no space, so the first one ends it
+        bound = for {name, number} <- free, number, do: "#{name} #{number}"
 
         repo().all(
           from c in unseen_lines_query(now, :loud),
             where: c.to_name in ^names,
             where: is_nil(c.to_session) or c.to_session not in ^capped,
             order_by: [
-              desc: is_nil(c.to_session) or c.to_session in ^numbers or c.to_name in ^any,
+              desc:
+                is_nil(c.to_session) or c.to_name in ^any or
+                  fragment("? || ' ' || ?", c.to_name, c.to_session) in ^bound,
               asc: c.id
             ],
             limit: @lines_listed
@@ -3262,10 +3264,10 @@ defmodule Hub do
   # nothing waits on the sweeper.
   defp show_missed_cancels(now, only \\ nil) do
     case pass("cancelled", only) do
-      {[], _} ->
+      {[], _, _} ->
         :ok
 
-      {names, capped} ->
+      {names, capped, _} ->
         settled = DateTime.add(now, -60, :second)
 
         repo().all(
@@ -3877,25 +3879,29 @@ defmodule Hub do
   defp one_at_a_time(kind, fun),
     do: :global.trans({{__MODULE__, :show_missed, kind}, self()}, fun, [node()], 0)
 
-  # The names a re-offer of `kind` goes to, and the session numbers whose rows it leaves out:
-  # a drain's own name (`only`), all its rows; or in the sweep's pass every name with a push
-  # connection for it, less the names and session numbers the wake cap holds now. Their own
-  # drain offers those once a wake frees: else 50 rows of one capped session would fill every
-  # pass, and other sessions' would wait behind them.
-  defp pass(kind, only) when is_list(only),
-    do: {Enum.filter(Hub.Presence.push_names(kind), &(&1 in only)), []}
+  # The names a re-offer of `kind` goes to, the session numbers whose rows it leaves out, and
+  # the push connections that can take it now, as `{name, session number or nil}`: for a drain
+  # its own name (`only`), all its rows; or in the sweep's pass every name with such a
+  # connection, less those the wake cap holds now, by session number (whatever name it was
+  # capped under) or, without one, by name (`Hub.WakeCap.key/1`). Their own drain offers those
+  # once a wake frees: else 50 rows of one capped session would fill every pass, and other
+  # sessions' would wait behind them.
+  defp pass(kind, only) when is_list(only) do
+    free = for {name, _} = key <- Hub.Presence.push_keys(kind), name in only, do: key
+    {free |> Enum.map(&elem(&1, 0)) |> Enum.uniq(), [], free}
+  end
 
   defp pass(kind, nil) do
     capped = Hub.WakeCap.capped()
-    full = MapSet.new(capped, &{&1.name, &1.session})
+    numbers = for %{session: n} <- capped, n, do: n
+    full = for %{session: nil, name: name} <- capped, do: name
 
-    names =
-      for {name, number} <- Hub.Presence.push_keys(kind),
-          not MapSet.member?(full, {name, number}),
-          uniq: true,
-          do: name
+    free =
+      for {name, number} = key <- Hub.Presence.push_keys(kind),
+          if(number, do: number not in numbers, else: name not in full),
+          do: key
 
-    {names, for(%{session: n} <- capped, n, do: n)}
+    {free |> Enum.map(&elem(&1, 0)) |> Enum.uniq(), numbers, free}
   end
 
   # ---------------------------------------------------------------- session numbers
@@ -4926,10 +4932,10 @@ defmodule Hub do
   # again to the push connections that take it, while the call is still held.
   defp show_missed_held(only \\ nil) do
     case pass("held", only) do
-      {[], _} ->
+      {[], _, _} ->
         :ok
 
-      {names, capped} ->
+      {names, capped, _} ->
         repo().all(
           from c in unseen_held_query(),
             where: c.from_name in ^names,

@@ -271,6 +271,104 @@ defmodule Hub.SetupTest do
       assert File.read!(path) == original
     end
 
+    test "a comment stays with the line it ends, and both edits give the file back", ctx do
+      path = ctx.json <> "c"
+      File.mkdir_p!(ctx.config)
+
+      for original <- [
+            # no comma after the last server, then one with a comma, in the file's own layout
+            """
+            {
+              "mcp": {
+                // servers
+                "mine": {"type": "remote", "url": "https://example.org"} // my server
+              }
+            }
+            """,
+            """
+            {
+              "mcp": {
+                "mine": {"type": "remote", "url": "https://example.org"},  /* a */ // my, server
+              }, // that is all
+            }
+            """,
+            # nothing under mcp yet
+            """
+            {
+              "theme": "x" // dark
+            }
+            """
+          ] do
+        File.write!(path, original)
+        run(ctx.install)
+        text = File.read!(path)
+
+        for comment <- ["// my server", "// my, server", "// dark"], original =~ comment do
+          assert [line] = text |> String.split("\n") |> Enum.filter(&(&1 =~ comment))
+          refute line =~ ctx.install.client
+        end
+
+        run(ctx.remove)
+        assert File.read!(path) == original
+      end
+    end
+
+    test "a removal keeps comments whole, each on a line of its own, and leaves no stray comma",
+         ctx do
+      path = ctx.json <> "c"
+      File.mkdir_p!(ctx.config)
+      File.write!(path, earlier_entry(ctx))
+      run(ctx.remove)
+
+      # the comment inside the hub's entry, in the place of the entry
+      assert File.read!(path) == """
+             {
+               // servers
+               "mcp": {
+                 // ours
+                 "mine": {"type": "remote", "url": "https://example.org"},
+               },
+             }
+             """
+
+      hub =
+        ~s("hub": {"type": "local", "command": ["#{ctx.install.client}", "mcp", "--harness", "opencode"], ) <>
+          ~s("enabled": true, "timeout": 630000})
+
+      for {before, then} <- [
+            # last, with the closing brace on its line and a comment above it
+            {~s({\n  "mcp": {\n    "a": {}, // one, two\n    #{hub}}\n}\n),
+             ~s({\n  "mcp": {\n    "a": {} // one, two\n  }\n}\n)},
+            # a comment of its own at its end
+            {~s({\n  "mcp": {\n    "a": {},\n    #{hub} // hub's\n  }\n}\n),
+             ~s({\n  "mcp": {\n    "a": {} // hub's\n  }\n}\n)},
+            # alone
+            {~s({\n  "mcp": {\n    // none yet\n    #{hub}\n  },\n  "theme": "x"\n}\n),
+             ~s({\n  // none yet\n  "theme": "x"\n}\n)},
+            {~s({"mcp": {/* a */ #{hub}}}\n), ~s({ /* a */ }\n)}
+          ] do
+        File.write!(path, before)
+        assert run(ctx.remove) =~ "removed mcp.hub"
+        assert File.read!(path) == then
+      end
+    end
+
+    test "a restart is asked for only by a run that changed something for OpenCode", ctx do
+      restart = "Restart OpenCode"
+      refute run(%{ctx.install | dry_run: true}) =~ restart
+      assert run(ctx.install) =~ restart
+      refute run(ctx.install) =~ restart
+
+      # a link alone
+      File.rm!(ctx.inbox)
+      assert run(ctx.install) =~ restart
+
+      assert run(ctx.remove) =~ restart
+      out = run(ctx.remove)
+      assert out =~ "no mcp.hub to remove"
+      refute out =~ restart
+    end
+
     # an entry as a setup before the timeout wrote it, with a person's comments around it
     defp earlier_entry(ctx, timeout \\ "") do
       """

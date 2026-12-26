@@ -749,6 +749,46 @@ defmodule Hub.WakeCapTest do
     assert id == line.id
   end
 
+  test "nor lines bound to an absent session of a name whose unnumbered connection is capped" do
+    cap(1)
+    attach("w", push: true, push_kinds: @kinds)
+    s1 = session("claude:one")
+    eventually(fn -> length(numbers()) == 1 end)
+    [here] = numbers()
+    away = String.replace(here, "one", "two")
+    assert {:ok, _, _} = Hub.WakeCap.take({:name, "w"}, "w")
+    assert {:first, _} = Hub.WakeCap.held({:name, "w"}, "w", [0], :sync)
+
+    {:ok, [line]} = Hub.say(%{from: %{name: "b2", kind: "session"}, body: "fyi"}, ["w"])
+    line = Hub.repo().update!(Ecto.Changeset.change(line, to_session: away))
+    for _ <- 1..50, do: line_copy(line, away)
+    mine = line_copy(line, here)
+
+    Hub.sweep()
+    assert {id, _} = pushed_id(s1)
+    assert id == mine.id
+  end
+
+  test "nor lines bound to a session that pushes under another name now" do
+    {:ok, _} = Hub.register(%{name: "v", kind: "session"})
+    s1 = session("claude:one")
+    eventually(fn -> length(numbers()) == 1 end)
+    [here] = numbers()
+
+    attach("v", push: true, push_kinds: @kinds, session: "claude:two", session_from: "hook")
+    eventually(fn -> length(Hub.Presence.numbers("v")) == 1 end)
+    [moved] = Hub.Presence.numbers("v")
+
+    {:ok, [line]} = Hub.say(%{from: %{name: "b2", kind: "session"}, body: "fyi"}, ["w"])
+    line = Hub.repo().update!(Ecto.Changeset.change(line, to_session: moved))
+    for _ <- 1..50, do: line_copy(line, moved)
+    mine = line_copy(line, here)
+
+    Hub.sweep()
+    assert {id, _} = pushed_id(s1)
+    assert id == mine.id
+  end
+
   test "the sweep's pass leaves a capped session number's notes to its drain, not its name's" do
     cap(1)
     s1 = session("claude:one")

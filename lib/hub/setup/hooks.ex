@@ -690,10 +690,16 @@ defmodule Hub.Setup.Hooks do
 
   # -- editing ------------------------------------------------------------------------------
 
+  # after a value: a comment that ends its line, with the comma before it, if there is one
+  @line_comment ~r{\A,?(?:[ \t]*(?://[^\r\n]*|/\*[^\r\n]*?\*/))+[ \t]*(?=\r?\n)}
+  # after the last item: up to a comma, past whitespace and comments
+  @end_comma ~r{\A(?:\s++|//[^\r\n]*+|/\*.*?\*/)*+,}s
+
   # OpenCode masks comments and trailing commas with spaces for this reader. The offsets
   # therefore apply to the original file too. Its caller has already validated the JSON.
+  # `comments` lists the comments of a slice, in order: a removal keeps them.
   @doc false
-  def edit_member(text, json, group, key, value, keep_comments) do
+  def edit_member(text, json, group, key, value, comments) do
     root = parse!(json)
 
     case member(root, group) do
@@ -705,11 +711,11 @@ defmodule Hub.Setup.Hooks do
 
       {_, {:object, _, _, [_]}} ->
         {i, _} = member_at(root, group)
-        cut(text, root, i, keep_comments)
+        cut_keeping(text, json, root, i, comments)
 
       {_, object} ->
         {i, _} = member_at(object, key)
-        cut(text, object, i, keep_comments)
+        cut_keeping(text, json, object, i, comments)
     end
   end
 
@@ -815,8 +821,7 @@ defmodule Hub.Setup.Hooks do
     pretty? = String.contains?(String.trim(text), "\n") or String.trim(text) == "{}"
     base = line_indent(text, s)
     at = base <> indent_unit(text)
-    # the file's own line ending
-    nl = if String.contains?(text, "\r\n"), do: "\r\n", else: "\n"
+    nl = line_end(text)
     item = render.(if(pretty?, do: {at, indent_unit(text), nl}))
 
     case items do
@@ -830,13 +835,28 @@ defmodule Hub.Setup.Hooks do
 
       _ ->
         last_end = item_end(List.last(items))
-        sep = if pretty?, do: "," <> nl <> at, else: ","
-        splice(text, last_end, last_end, sep <> item)
+        rest = binary_part(text, last_end, close - last_end)
+
+        case Regex.run(@line_comment, rest) do
+          # its comment stays with the item before it, and a comma at the end stays one
+          ["," <> _ = tail] ->
+            splice(text, last_end, last_end + byte_size(tail), tail <> nl <> at <> item <> ",")
+
+          [tail] ->
+            splice(text, last_end, last_end + byte_size(tail), "," <> tail <> nl <> at <> item)
+
+          nil ->
+            sep = if pretty?, do: "," <> nl <> at, else: ","
+            splice(text, last_end, last_end, sep <> item)
+        end
     end
   end
 
+  # the file's own line ending
+  defp line_end(text), do: if(String.contains?(text, "\r\n"), do: "\r\n", else: "\n")
+
   # Takes item `i` out of the object or array `node`, with its comma.
-  defp cut(text, {_kind, s, e, items}, i, keep \\ nil) do
+  defp cut(text, {_kind, s, e, items}, i) do
     item = Enum.at(items, i)
 
     {from, to} =
@@ -846,7 +866,71 @@ defmodule Hub.Setup.Hooks do
         true -> {s + 1, e - 1}
       end
 
-    splice(text, from, to, if(keep, do: keep.(binary_part(text, from, to - from)), else: ""))
+    splice(text, from, to, "")
+  end
+
+  # The same in a file with comments. Those before the item stay where they are; one inside it,
+  # or between it and the next item, gets a line of its own.
+  defp cut_keeping(text, json, {_kind, s, e, items}, i, comments) do
+    item = Enum.at(items, i)
+    next = Enum.at(items, i + 1)
+    base = line_indent(text, s)
+    line = line_end(text) <> base <> indent_unit(text)
+    part = fn from, to -> binary_part(text, from, to - from) end
+
+    cond do
+      next ->
+        {from, to} = {item_start(item), item_start(next)}
+        sep = if String.contains?(part.(from, to), "\n"), do: line, else: " "
+        splice(text, from, to, Enum.map_join(comments.(part.(from, to)), &(&1 <> sep)))
+
+      i > 0 ->
+        from = item_end(Enum.at(items, i - 1))
+        gap = part.(from, item_start(item))
+        rest = part.(item_end(item), e)
+
+        # One comma goes: the one after the item, where the file ends its lists with one, else
+        # the one before it.
+        {gap, rest} =
+          case Regex.run(@end_comma, rest) do
+            [until] ->
+              n = byte_size(until)
+              {gap, binary_part(until, 0, n - 1) <> binary_part(rest, n, byte_size(rest) - n)}
+
+            nil ->
+              {at, 1} = :binary.match(binary_part(json, from, byte_size(gap)), ",")
+              {splice(gap, at, at + 1, ""), rest}
+          end
+
+        inside = Enum.map_join(comments.(part.(item_start(item), item_end(item))), &(line <> &1))
+        kept = String.trim_trailing(gap) <> inside
+
+        # nothing may follow a `//` comment on its line
+        rest =
+          cond do
+            comments.(kept) == [] or rest =~ ~r/\A[ \t]*\r?\n/ -> rest
+            rest =~ ~r/\A\s*[}\]]/ -> line_end(text) <> base <> String.trim_leading(rest)
+            true -> line <> String.trim_leading(rest)
+          end
+
+        splice(text, from, e, kept <> rest)
+
+      true ->
+        all = part.(s + 1, e - 1)
+
+        inner =
+          case comments.(all) do
+            [] ->
+              ""
+
+            kept ->
+              if String.contains?(all, "\n"),
+                do: Enum.map_join(kept, &(line <> &1)) <> line_end(text) <> base,
+                else: " " <> Enum.join(kept, " ") <> " "
+          end
+
+        splice(text, s + 1, e - 1, inner)
+    end
   end
 
   # a scalar {:scalar, start, stop} has a member's shape {key, key start, node}: first

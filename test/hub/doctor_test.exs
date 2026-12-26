@@ -229,7 +229,27 @@ defmodule Hub.DoctorTest do
       said = for %{status: :skipped, found: f} = c <- checks, f =~ "still records", do: {c.id, f}
       assert [{^harness, found}] = said
       assert found =~ "hub-setup.json still records a choice for it"
+      assert found =~ "may be lost"
+      # setup records Antigravity's choices also before its folder is there
+      assert found =~ "or ran before" == (harness == "antigravity")
     end
+
+    # a choice for the files of another CODEX_HOME or XDG_CONFIG_HOME says nothing of these
+    here = Path.join(opts(ctx).opencode_config, "opencode.jsonc")
+
+    for {key, file, said?} <- [
+          {"codex_allow", Path.join(ctx.tmp_dir, "other/config.toml"), false},
+          {"opencode_allow", here, true},
+          {"opencode_allow", Path.join(ctx.tmp_dir, "other/opencode.json"), false}
+        ] do
+      write!(record, Jason.encode!(%{key => %{"tier" => "read", "file" => file}}))
+      checks = Hub.Doctor.checks(opts(ctx, %{opencode_exe: "/unused/opencode"}))
+      assert Enum.any?(checks, &(&1.found =~ "still records")) == said?, "#{key} #{file}"
+    end
+
+    # for this very config.toml, Codex's own line warns of the approvals that are gone
+    write!(record, Jason.encode!(%{"codex_allow" => %{"tier" => "read", "file" => config}}))
+    assert %{status: :warn} = by_id(Hub.Doctor.checks(opts(ctx)), "codex.allow")
 
     File.rm!(record)
     entry = %{"hub" => Hub.Setup.Antigravity.hook(@client, false)}
@@ -845,6 +865,16 @@ defmodule Hub.DoctorTest do
       assert %{status: :skipped, found: "not known: the hub's answer does not say"} =
                by_id(Hub.Doctor.checks(opts(ctx)), "hub.programs")
     end
+
+    test "a hub whose own lookup failed: skipped, and not as an older one", ctx do
+      fake_hub(ctx, %{"type" => "held_list", "build" => "agent-hub 9", "programs" => nil})
+
+      assert %{status: :skipped, found: found} =
+               by_id(Hub.Doctor.checks(opts(ctx)), "hub.programs")
+
+      assert found =~ "not known: the hub could not look them up"
+      assert found =~ "hub.log"
+    end
   end
 
   describe "Claude Code" do
@@ -1115,6 +1145,80 @@ defmodule Hub.DoctorTest do
       )
 
       assert %{status: :ok} = by_id(Hub.Doctor.checks(opts(ctx)), "antigravity.listen")
+    end
+
+    test "a listening entry whose limit is not -1 is this install's: the limit is named", ctx do
+      antigravity!(ctx, true, true)
+      write!(Path.join(ctx.data, "hub-setup.json"), ~s({"antigravity_listen":true}\n))
+      path = Path.join(Hub.Setup.Antigravity.config_dir(ctx.home), "mcp_config.json")
+      doc = Jason.decode!(File.read!(path))
+      limit = &put_in(doc, ["mcpServers", "hub", "timeoutSeconds"], &1)
+      {_, gone} = pop_in(doc, ["mcpServers", "hub", "timeoutSeconds"])
+
+      for {doc, is} <- [
+            {limit.(900), "is 900"},
+            {limit.(0), "is 0"},
+            {gone, "is missing"},
+            {limit.("SECRET"), "is no whole number"}
+          ] do
+        File.write!(path, Jason.encode!(doc))
+        checks = Hub.Doctor.checks(opts(ctx))
+        assert %{status: :warn, found: found, fix: fix} = by_id(checks, "antigravity.mcp")
+
+        assert found =~
+                 "mcpServers.hub, this install's client with --listen: its timeoutSeconds #{is}"
+
+        refute found =~ "not this install's"
+        refute found =~ "SECRET"
+
+        assert fix ==
+                 "hubctl hub.setup --antigravity --listen, then restart open agy sessions"
+
+        # one thing is wrong, and it is said once
+        assert %{status: :ok} = by_id(checks, "antigravity.listen")
+      end
+    end
+
+    test "an entry of this install's client with other changes: what differs, not whose it is",
+         ctx do
+      antigravity!(ctx, true, true)
+      config = Hub.Setup.Antigravity.config_dir(ctx.home)
+      server = Path.join(config, "mcp_config.json")
+      doc = Jason.decode!(File.read!(server))
+      hub = doc["mcpServers"]["hub"]
+
+      for {changed, differs} <- [
+            {Map.put(hub, "env", %{"TOKEN" => "SECRET"}), "env"},
+            {hub |> Map.delete("tools") |> Map.put("timeoutSeconds", 9), "timeoutSeconds, tools"},
+            {Map.put(hub, "args", ["mcp", "SECRET"]), "args, tools"}
+          ] do
+        File.write!(server, Jason.encode!(%{"mcpServers" => %{"hub" => changed}}))
+
+        assert %{status: :warn, found: found} =
+                 by_id(Hub.Doctor.checks(opts(ctx)), "antigravity.mcp")
+
+        assert found =~
+                 "mcpServers.hub runs this install's client, but differs from what setup writes in: #{differs}"
+
+        refute found =~ "not this install's"
+        refute found =~ "SECRET"
+      end
+
+      hooks = Path.join(config, "hooks.json")
+      hook = Jason.decode!(File.read!(hooks))
+      {event, [handler]} = Enum.min(hook["hub"])
+      hook = put_in(hook, ["hub", event], [Map.put(handler, "timeout", 1)])
+      File.write!(hooks, Jason.encode!(hook))
+      found = by_id(Hub.Doctor.checks(opts(ctx)), "antigravity.hook").found
+
+      assert found =~
+               "the hook hub runs this install's client, but differs from what setup writes in: #{event}"
+
+      # another install's client is still named as that
+      other = %{"mcpServers" => %{"hub" => Map.put(hub, "command", "/other/bin/hub")}}
+      File.write!(server, Jason.encode!(other))
+      found = by_id(Hub.Doctor.checks(opts(ctx)), "antigravity.mcp").found
+      assert found =~ "mcpServers.hub is not this install's (it runs /other/bin/hub)"
     end
 
     # a connection present as `name` for agy process `process`, its server offering `listen`

@@ -1127,6 +1127,98 @@ defmodule Hub.Setup.AntigravityTest do
       assert entry(ctx) == other
     end
 
+    # the listening entry with its limit changed by hand (:gone: that line taken out), and with
+    # `extra` in it
+    defp listening!(ctx, limit, extra \\ %{}) do
+      hub = @client |> Hub.Setup.Antigravity.server(true) |> Jason.encode!() |> Jason.decode!()
+
+      hub =
+        if limit == :gone,
+          do: Map.delete(hub, "timeoutSeconds"),
+          else: Map.put(hub, "timeoutSeconds", limit)
+
+      put(mcp(ctx), Jason.encode!(%{"mcpServers" => %{"hub" => Map.merge(hub, extra)}}))
+    end
+
+    test "a listening entry whose limit is not -1 any more gets it back, after a dry run that says so",
+         ctx do
+      run(opts(ctx, %{antigravity: :add, antigravity_listen: true}))
+      listening = entry(ctx)
+
+      for {limit, was} <- [
+            {900, "it was 900"},
+            {0, "it was 0"},
+            {:gone, "it was missing"},
+            {"630", "it was no whole number"},
+            {nil, "it was no whole number"}
+          ],
+          # the choice of the earlier run, and said again
+          flag <- [%{}, %{antigravity_listen: true}] do
+        listening!(ctx, limit)
+        before = tree(ctx)
+        add = Map.put(flag, :antigravity, :add)
+
+        out = run(opts(ctx, %{}))
+
+        assert out =~
+                 "the hub MCP server is there with --listen, but its timeoutSeconds is not -1"
+
+        assert out =~ "hubctl hub.setup --antigravity sets it back"
+        refute out =~ "would refuse"
+
+        out = run(opts(ctx, Map.put(add, :dry_run, true)))
+        assert out =~ "would set timeoutSeconds of mcpServers.hub back to -1 (#{was})"
+        assert tree(ctx) == before
+
+        out = run(opts(ctx, add))
+        assert out =~ "mcp_config.json: set timeoutSeconds of mcpServers.hub back to -1 (#{was})"
+        assert out =~ "restart open agy sessions"
+        assert entry(ctx) == listening
+        assert run(opts(ctx, add)) =~ "the hub's MCP server is there already"
+      end
+    end
+
+    test "--no-listen on such an entry: a number of the user's own stays, anything else is 630",
+         ctx do
+      for {limit, then} <- [{900, 900}, {0, 630}, {:gone, 630}, {"630", 630}, {-1, 630}] do
+        run(opts(ctx, %{antigravity: :add, antigravity_listen: true}))
+        listening!(ctx, limit)
+        run(opts(ctx, %{antigravity: :add, antigravity_listen: false}))
+        assert entry(ctx) == %{@ours | "timeoutSeconds" => then}
+        # a number that stayed would refuse the next --listen
+        run(opts(ctx, %{antigravity: :remove}))
+      end
+    end
+
+    test "any other change of a listening entry is refused as before; its limit is shown, no secret",
+         ctx do
+      run(opts(ctx, %{antigravity: :add, antigravity_listen: true}))
+      listening!(ctx, 900, %{"env" => %{"TOKEN" => "SECRET"}, "note" => "SECRET"})
+
+      for flag <- [%{}, %{antigravity_listen: true}, %{antigravity_listen: false}] do
+        message = refused_alike(ctx, Map.put(flag, :antigravity, :add))
+        assert message =~ "mcpServers.hub is there and is not what --antigravity writes"
+        assert message =~ ~s("timeoutSeconds": 900)
+        assert message =~ ~s|"TOKEN": "(hidden)"|
+        refute message =~ "SECRET"
+      end
+
+      # a limit that is no number could hold anything
+      listening!(ctx, "SECRET", %{"note" => 1})
+      refute refused_alike(ctx, %{antigravity: :add}) =~ "SECRET"
+    end
+
+    test "--remove names, and --remove-antigravity takes out, a listening entry whatever its limit",
+         ctx do
+      for limit <- [900, 0, :gone, "630"] do
+        run(opts(ctx, %{antigravity: :add, antigravity_listen: true}))
+        listening!(ctx, limit)
+        assert run(opts(ctx, %{mode: :remove})) =~ "hubctl hub.setup --remove-antigravity"
+        assert run(opts(ctx, %{antigravity: :remove})) =~ "removed mcpServers.hub"
+        refute File.read!(mcp(ctx)) =~ "hub"
+      end
+    end
+
     test "a dry run shows it and writes nothing; with --allow-tools the rule of listen too",
          ctx do
       dry = run(opts(ctx, %{antigravity: :add, antigravity_listen: true, dry_run: true}))
