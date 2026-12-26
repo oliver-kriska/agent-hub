@@ -147,6 +147,7 @@ The same request is still waiting across the restart. Answer it as above and `st
 | `hub ask TO "msg" --wait 60` | Send a call and wait up to 60s (omit `--wait` to keep working) |
 | `hub answer CALL_ID "reply"` | Reply to an incoming call |
 | `hub status [CALL_ID]` | Show open calls, what you owe, or one call's state |
+| `hub status CALL_ID --wait 50` | Wait up to 50s for news about one call instead of polling it |
 | `hub inbox` / `hub next` | Check mail now / block until the next call arrives |
 | `hub say TO "note"` | Send a message that needs no answer (agents use the `tell` MCP tool) |
 | `hub tail` | Stream live switchboard traffic across sessions |
