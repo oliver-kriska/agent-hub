@@ -1747,7 +1747,7 @@ don't send it again, look with `status` or `inbox`.
 | OpenCode 1.17 | 60 s. | `--opencode` writes `"timeout": 630000` (milliseconds). |
 | OpenCode 2.x | 12 hours. | The same entry, which makes it 630 s. |
 | Antigravity CLI | 180 s. | `--antigravity` writes `"timeoutSeconds": 630`. `--listen` turns the limit off. |
-| Amp | About 300 s. In a live session, a 70 s `inbox` wait returned after 71 s. Both 310 s and 600 s waits ended after 301 s with `MCP error -32001: Request timed out`. | Nothing: no documented setting. Keep `wait_seconds` below 300, for example 280. |
+| Amp | About 300 s. Before the hub shortened waits, a 70 s `inbox` wait returned after 71 s. Both 310 s and 600 s waits ended after 301 s with `MCP error -32001: Request timed out`. | Amp has no documented setting. The hub's Amp MCP server shortens longer waits to 280 s and says so after the result. To keep waiting for an answer, use `status` with the call ID. |
 
 The other limits come from each harness's source or documentation, read on 2026-12-26.
 A `hub` command run in a harness's shell has that shell tool's limit instead.

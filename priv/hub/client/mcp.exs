@@ -1,6 +1,7 @@
 defmodule HubMcp do
   @moduledoc false
   @reconnect_ms 2_000
+  @amp_wait_s 280
 
   # The description the Amp plugin gives the client it starts for a desktop thread (its title),
   # in the environment rather than the arguments, which every user's `ps` shows.
@@ -539,7 +540,7 @@ defmodule HubMcp do
       Map.new(keep, fn {ref, id} ->
         stop = min(state.untils[ref], now + HubCli.rewait_ms())
 
-        {ref, %{id: id, call_id: state.accepted[ref], until: state.untils[ref], warning: state.warnings[ref],
+        {ref, %{id: id, call_id: state.accepted[ref], until: state.untils[ref], warning: state.warnings[ref], note: state.notes[ref],
                 timer: Process.send_after(self(), {:rewait_over, ref}, stop - now)}}
       end)
 
@@ -594,6 +595,7 @@ defmodule HubMcp do
 
         if k.until - now >= 1_000 and HubCli.send_line(st.sock, %{"type" => "tool", "ref" => ref, "name" => "await", "args" => args, "ack" => true, "ends_on" => ["held"]}) == :ok do
           st = if k.warning, do: put_in(st.warnings[ref], k.warning), else: st
+          st = if k.note, do: put_in(st.notes[ref], k.note), else: st
 
           call_deadline(ref, "await", args)
 
@@ -841,6 +843,15 @@ defmodule HubMcp do
                   {args, state}
               end
 
+            # Shorten only an actual wait, before deriving its ack, retry and client timers.
+            {args, state} =
+              if state.harness == "amp" and p["name"] in ~w(ask inbox status) and is_map(args) and
+                   not is_float(args["wait_seconds"]) and wait_ms(args["wait_seconds"]) > @amp_wait_s * 1_000 do
+                {Map.put(args, "wait_seconds", @amp_wait_s), put_in(state.notes[ref], :amp_wait)}
+              else
+                {args, state}
+              end
+
             # under Codex's shared app server, or inside another agent, `whoami` says why its
             # name is the folder's
             note = p["name"] == "whoami" && plan_note(state)
@@ -1023,10 +1034,10 @@ defmodule HubMcp do
             text = Enum.join(shown_parts(parts, error? and r["kept"] != true) ++ [text], "\n\n")
             text = if is_binary(warning), do: text <> "\n\nNote: " <> warning, else: text
             {note, notes} = Map.pop(state.notes, ref)
-            text = if note && not error?, do: text <> "\n\nNote: " <> note, else: text
+            text = if is_binary(note) and not error?, do: text <> "\n\nNote: " <> note, else: text
             text = Enum.join([text | state.news], "\n\nNote: ")
             state = %{state | warnings: warnings, notes: notes, afters: afters, news: []}
-            result(id, text, error?)
+            result(id, text, error?, note)
             if listen?, do: Enum.each(state.listen_also, &result(&1, text, error?))
             state = if listen?, do: %{state | listen_also: []}, else: state
             if ref in state.acks, do: HubCli.send_line(state.sock, %{"type" => "ack", "ref" => ref})
@@ -1103,7 +1114,7 @@ defmodule HubMcp do
   defp wait_ms(w) when is_number(w) and w > 0, do: min(trunc(w), 600) * 1_000
 
   defp wait_ms(w) when is_binary(w) do
-    case Integer.parse(w) do
+    case Integer.parse(String.trim(w)) do
       {n, ""} -> wait_ms(n)
       _ -> 0
     end
@@ -1189,7 +1200,14 @@ defmodule HubMcp do
     end
   end
 
-  defp result(id, text, error?), do: respond(id, %{"content" => [%{"type" => "text", "text" => text}], "isError" => error?})
+  defp result(id, text, error?, note \\ nil) do
+    # Leave the first block (often JSON) intact.
+    extra = if note == :amp_wait and not error?,
+      do: [%{"type" => "text", "text" => "Amp ends tool calls after about 300 seconds, so the hub shortened this wait to #{@amp_wait_s} seconds."}],
+      else: []
+    respond(id, %{"content" => [%{"type" => "text", "text" => text} | extra], "isError" => error?})
+  end
+
   defp respond(id, result), do: out(%{"jsonrpc" => "2.0", "id" => id, "result" => result})
 
   # A failed stdout ends the transport. Do not send an error down the same pipe
