@@ -1550,32 +1550,42 @@ defmodule Hub.Tools do
     Hub.Presence.watch_status(ep.name, number, id)
 
     initial = Hub.call_id?(id) && status_open(id, ep.name)
-    key = {:mail, ep.name, number, id}
+    key = {ep.name, number, id}
 
     reason =
       case initial do
         {held_at} ->
-          mail = status_mail(Hub.inbox(ep.name, number), id)
-
-          if MapSet.subset?(mail, Hub.Presence.status_mail(key)) do
-            case status_change(id, ep.name, until, held_at, mail) do
-              {:offered, item} ->
-                # Include everything waiting now, even if one listener already took the offer.
-                current = status_mail(Hub.inbox(ep.name, number), id)
-                {:other_mail, MapSet.put(current, item)}
-
-              reason ->
-                reason
-            end
-          else
-            {:other_mail, mail}
-          end
+          if held_at && Hub.Presence.status_seen({:held, key}) != held_at,
+            do: :changed,
+            else: wait_status_mail(key, until, held_at)
 
         _ ->
           :immediate
       end
 
     unless reason == :stop, do: call_status(%{"call_id" => raw_id}, ep, {initial, key, reason})
+  end
+
+  defp wait_status_mail({name, number, id} = key, until, held_at) do
+    mail = status_mail(Hub.inbox(name, number), id)
+    seen = Hub.Presence.status_seen({:mail, key}) || MapSet.new()
+
+    if MapSet.subset?(mail, seen) do
+      # An inbox read between waits can only shrink the set. Forget what it took.
+      if mail != seen, do: Hub.Presence.remember_status({:mail, key}, mail)
+
+      case status_change(id, name, until, held_at, mail) do
+        {:offered, item} ->
+          # Include everything waiting now, even if one listener already took the offer.
+          current = status_mail(Hub.inbox(name, number), id)
+          {:other_mail, MapSet.put(current, item)}
+
+        reason ->
+          reason
+      end
+    else
+      {:other_mail, mail}
+    end
   end
 
   # The tuple distinguishes an open call with no hold from a closed or inaccessible call.
@@ -1597,7 +1607,8 @@ defmodule Hub.Tools do
         c.id != id and c.status == "pending",
         do: {"request", to_string(c.id), nil}
       ),
-      for(c <- inbox.answers, do: {"answer", to_string(c.id), nil}),
+      # A late answer replaces an expiry under the same call id.
+      for(c <- inbox.answers, do: {"answer", to_string(c.id), c.status}),
       for(c <- inbox.cancelled, do: {"cancelled", to_string(c.id), nil}),
       for(c <- inbox.not_running, do: {"not_running", to_string(c.id), nil}),
       for(c <- inbox.previous, do: {"previous", to_string(c.id), nil}),
@@ -1707,6 +1718,16 @@ defmodule Hub.Tools do
              c.to_session == Hub.Numbers.of(ep),
            do: notes |> Enum.reject(& &1.shown) |> Hub.notes_told("status")
 
+        if c.held_at && c.status in Call.open_statuses() do
+          key =
+            case reason do
+              :plain -> {ep.name, Hub.Numbers.of(ep), id}
+              {_, key, _} -> key
+            end
+
+          Hub.Presence.remember_status({:held, key}, c.held_at)
+        end
+
         status_reply(view, c, ep, reason)
 
       _ ->
@@ -1736,7 +1757,7 @@ defmodule Hub.Tools do
     view =
       case reason do
         {:other_mail, items} when unchanged ->
-          Hub.Presence.remember_status_mail(key, items)
+          Hub.Presence.remember_status({:mail, key}, items)
           Map.put(view, :other_mail, true)
 
         _ ->

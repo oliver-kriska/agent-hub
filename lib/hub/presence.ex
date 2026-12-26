@@ -267,6 +267,9 @@ defmodule Hub.Presence do
         %{"call_id" => ^id, "kind" => kind} when kind in ~w(answer cancelled) ->
           send(pid, :changed)
 
+        %{"kind" => "answer", "call_id" => cid, "status" => status} ->
+          send(pid, {:other_mail, {"answer", cid, status}})
+
         %{"kind" => kind, "call_id" => cid} = meta ->
           send(
             pid,
@@ -290,10 +293,10 @@ defmodule Hub.Presence do
     end)
   end
 
-  def status_mail(key), do: :ets.lookup_element(Hub.StatusReads, key, 2, MapSet.new())
+  def status_seen(key), do: guard(fn -> :ets.lookup_element(Hub.StatusReads, key, 2, nil) end)
 
-  def remember_status_mail(key, items),
-    do: :ets.insert(Hub.StatusReads, {key, items, DateTime.utc_now()})
+  def remember_status(key, value),
+    do: guard(fn -> :ets.insert(Hub.StatusReads, {key, value, DateTime.utc_now()}) end)
 
   # -- what a session's waits were (in memory, `Hub.Listened`) ---------------------------------
   #

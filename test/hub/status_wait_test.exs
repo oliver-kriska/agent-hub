@@ -1,5 +1,6 @@
 defmodule Hub.StatusWaitTest do
   use Hub.DataCase, async: false
+  import Ecto.Query
   import Hub.Test.Helpers
 
   setup do
@@ -40,11 +41,12 @@ defmodule Hub.StatusWaitTest do
     assert %{"timed_out" => false, "held" => %{"question" => "Publish?"}} = JSON.decode!(text)
     assert [held] = Hub.inbox("status-watcher").held
 
-    ref = tool(ctx.alice, "status", %{ctx.args | "wait_seconds" => 1})
+    ref = tool(ctx.alice, "status", %{ctx.args | "wait_seconds" => 2})
     assert {:error, :timeout} = recv(ctx.alice, 150)
     Hub.Presence.offer("status-watcher", Hub.Adapter.Session.held_event(held))
+    {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => ctx.id, "text" => "Publish now?"})
     assert {text, false} = await_result(ctx.alice, ref)
-    assert %{"timed_out" => true, "held" => %{"question" => "Publish?"}} = JSON.decode!(text)
+    assert %{"timed_out" => true, "held" => %{"question" => "Publish now?"}} = JSON.decode!(text)
 
     ref = tool(ctx.alice, "status", ctx.args)
     assert {:error, :timeout} = recv(ctx.alice, 150)
@@ -52,6 +54,52 @@ defmodule Hub.StatusWaitTest do
     assert {text, false} = await_result(ctx.alice, ref)
     assert %{"timed_out" => false, "progress" => %{"text" => "resuming"}} = JSON.decode!(text)
     refute JSON.decode!(text)["held"]
+  end
+
+  test "an unseen hold returns once per session, then the wait hears the answer", ctx do
+    {_, false} = call_tool(ctx.bob, "hold", %{"call_id" => ctx.id, "text" => "Ship?"})
+    {text, false} = call_tool(ctx.alice, "status", ctx.args)
+    assert %{"held" => %{"question" => "Ship?"}, "timed_out" => false} = JSON.decode!(text)
+    refute JSON.decode!(text)["other_mail"]
+
+    other = attach("status-watcher", session: "claude:held-3333", session_from: "hook")
+    {plain, false} = call_tool(other, "status", %{"call_id" => ctx.id})
+    assert JSON.decode!(plain)["held"]["question"] == "Ship?"
+
+    waits = for sock <- [ctx.alice, other], do: {sock, tool(sock, "status", ctx.args)}
+    for {sock, _} <- waits, do: assert({:error, :timeout} = recv(sock, 150))
+    {_, false} = call_tool(ctx.bob, "answer", %{"call_id" => ctx.id, "text" => "shipped"})
+
+    for {sock, ref} <- waits do
+      assert {text, false} = await_result(sock, ref)
+      assert %{"answer" => "shipped", "timed_out" => false} = JSON.decode!(text)
+    end
+  end
+
+  test "a late answer between waits wakes again after the expiry was read", ctx do
+    reader = attach("status-watcher", session: "claude:late-4444", session_from: "hook")
+    {_, false} = call_tool(reader, "ask", %{"to" => "status-worker", "request" => "extra"})
+    id = String.to_integer(await_event(ctx.bob)["meta"]["call_id"])
+    eventually(fn -> Hub.repo().get!(Hub.Call, id).status == "delivered" end)
+
+    Hub.repo().update_all(from(c in Hub.Call, where: c.id == ^id),
+      set: [deadline_at: DateTime.add(DateTime.utc_now(), -60)]
+    )
+
+    Hub.sweep()
+    assert Hub.repo().get!(Hub.Call, id).status == "expired"
+    {text, false} = call_tool(reader, "status", ctx.args)
+    assert JSON.decode!(text)["other_mail"]
+    {_, false} = call_tool(reader, "inbox", %{})
+    eventually(fn -> Hub.repo().get!(Hub.Call, id).answer_delivered_at != nil end)
+
+    {_, false} = call_tool(ctx.bob, "answer", %{"call_id" => id, "text" => "late"})
+    {text, false} = call_tool(reader, "status", ctx.args)
+    assert JSON.decode!(text)["other_mail"]
+    {_, false} = call_tool(reader, "inbox", %{})
+    eventually(fn -> Hub.repo().get!(Hub.Call, id).answer_delivered_at != nil end)
+    {text, false} = call_tool(reader, "status", %{ctx.args | "wait_seconds" => 1})
+    assert JSON.decode!(text)["timed_out"]
   end
 
   test "unread mail wakes once across reconnects, including mail between waits", ctx do
