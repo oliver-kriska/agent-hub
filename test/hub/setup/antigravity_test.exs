@@ -25,7 +25,11 @@ defmodule Hub.Setup.AntigravityTest do
   }
   """
 
-  @ours %{"command" => @client, "args" => ["mcp", "--harness", "antigravity"]}
+  @ours %{
+    "command" => @client,
+    "args" => ["mcp", "--harness", "antigravity"],
+    "timeoutSeconds" => 630
+  }
 
   setup %{tmp_dir: tmp} do
     home = Path.join(tmp, "home")
@@ -169,7 +173,8 @@ defmodule Hub.Setup.AntigravityTest do
                      "mcp",
                      "--harness",
                      "antigravity"
-                   ]
+                   ],
+                   "timeoutSeconds": 630
                  }
                }
              }
@@ -254,12 +259,97 @@ defmodule Hub.Setup.AntigravityTest do
 
     # ours, written by hand in one line: the same entry, so nothing to write
     by_hand =
-      ~s({"mcpServers":{"hub":{"args":["mcp","--harness","antigravity"],"command":"#{@client}"}}})
+      ~s({"mcpServers":{"hub":{"timeoutSeconds":630,"args":["mcp","--harness","antigravity"],"command":"#{@client}"}}})
 
     put(mcp(ctx), by_hand)
     out = run(opts(ctx, %{antigravity: :add}))
     assert File.read!(mcp(ctx)) == by_hand
     assert out =~ "the hub's MCP server is there already"
+  end
+
+  describe "the entry of an earlier setup, without a limit for a tool call" do
+    defp hub_entry!(ctx, extra) do
+      hub = @ours |> Map.delete("timeoutSeconds") |> Map.merge(extra)
+      put(mcp(ctx), Jason.encode!(%{"mcpServers" => %{"hub" => hub}, "extra" => 1}))
+      hub
+    end
+
+    defp hub_now(ctx), do: Jason.decode!(File.read!(mcp(ctx)))["mcpServers"]["hub"]
+
+    test "gets it from --antigravity, after a dry run that says so; then nothing more", ctx do
+      hub_entry!(ctx, %{})
+      before = tree(ctx)
+      out = run(opts(ctx, %{}))
+      assert out =~ "the hub MCP server of an earlier setup, without timeoutSeconds"
+      assert out =~ "no hub hook (hubctl hub.setup --antigravity adds it)"
+      assert out =~ "--antigravity adds the tool timeout"
+      refute out =~ "would refuse"
+
+      put(mcp(ctx), elem(before[mcp(ctx)], 2))
+      out = run(opts(ctx, %{antigravity: :add, dry_run: true}))
+      assert out =~ "mcp_config.json: would add to mcpServers.hub (from an earlier setup)"
+      assert out =~ ~s("timeoutSeconds": 630)
+      assert File.read!(mcp(ctx)) == elem(before[mcp(ctx)], 2)
+
+      out = run(opts(ctx, %{antigravity: :add}))
+      assert out =~ "mcp_config.json: added to mcpServers.hub (from an earlier setup)"
+      assert out =~ "restart open agy sessions"
+      assert hub_now(ctx) == @ours
+      assert Jason.decode!(File.read!(mcp(ctx)))["extra"] == 1
+
+      assert run(opts(ctx, %{antigravity: :add})) =~ "the hub's MCP server is there already"
+    end
+
+    test "is still the hub's: named by --remove, taken out by --remove-antigravity", ctx do
+      hub_entry!(ctx, %{})
+      assert run(opts(ctx, %{mode: :remove})) =~ "hubctl hub.setup --remove-antigravity"
+      assert hub_now(ctx)
+      assert run(opts(ctx, %{antigravity: :remove})) =~ "removed mcpServers.hub"
+      assert hub_now(ctx) == nil
+    end
+
+    test "--listen replaces it, with the limit off", ctx do
+      hub_entry!(ctx, %{})
+      run(opts(ctx, %{antigravity: :add, antigravity_listen: true}))
+      assert %{"timeoutSeconds" => -1, "tools" => _} = hub_now(ctx)
+    end
+
+    test "the refresh at a hub start mends the skill link and leaves the entry alone", ctx do
+      put(mcp(ctx), "")
+      run(opts(ctx, %{antigravity: :add}))
+      hub_entry!(ctx, %{})
+      before = File.read!(mcp(ctx))
+      File.rm!(skill(ctx))
+      File.ln_s!(Path.join(ctx.tmp_dir, "Cellar/agent-hub/1/libexec/skills/hub"), skill(ctx))
+
+      context = fn home, mode -> opts(ctx, %{home: home, mode: mode}) end
+      data = Path.join(ctx.tmp_dir, "data")
+      ExUnit.CaptureLog.capture_log(fn -> Hub.Setup.refresh(data, context) end)
+
+      assert File.read_link(skill(ctx)) == {:ok, Path.join(ctx.rel, "skills/hub")}
+      assert File.read!(mcp(ctx)) == before
+    end
+
+    test "a whole number of the user's own stays, and --listen refuses to turn it off", ctx do
+      for seconds <- [900, 60, 0, -1] do
+        hub = hub_entry!(ctx, %{"timeoutSeconds" => seconds})
+        out = run(opts(ctx, %{antigravity: :add}))
+        assert out =~ "the hub's MCP server is there already"
+        assert hub_now(ctx) == hub
+
+        assert refused_alike(ctx, %{antigravity: :add, antigravity_listen: true}) =~
+                 "It runs a client named hub: --remove-antigravity takes it out."
+      end
+    end
+
+    test "any other limit is a different server", ctx do
+      for bad <- ["630", nil, %{"call" => 630}] do
+        hub_entry!(ctx, %{"timeoutSeconds" => bad})
+
+        assert refused_alike(ctx, %{antigravity: :add}) =~
+                 "mcpServers.hub is there and is not what --antigravity writes"
+      end
+    end
   end
 
   test "a removal that leaves no server makes the file empty again, as Antigravity made it",

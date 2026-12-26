@@ -33,14 +33,15 @@ defmodule Hub.Setup.OpenCode do
       "timeout" => @timeout_ms
     }
 
-  # `:no_timeout` is the entry an earlier setup wrote.
+  # `:no_timeout` is the entry an earlier setup wrote; `:bad_timeout` is ours with a timeout
+  # OpenCode does not take in this place.
   defp state(entry, client) do
     {ms, rest} = if is_map(entry), do: Map.pop(entry, "timeout"), else: {nil, entry}
 
     cond do
       rest != Map.delete(server(client), "timeout") -> :other
       is_integer(ms) and ms > 0 -> :same
-      Map.has_key?(entry, "timeout") -> :other
+      Map.has_key?(entry, "timeout") -> :bad_timeout
       true -> :no_timeout
     end
   end
@@ -82,6 +83,13 @@ defmodule Hub.Setup.OpenCode do
 
   defp server_status(path, _old, _config, :other),
     do: {:error, "#{path}: mcp.hub is different; edit it by hand"}
+
+  defp server_status(path, _old, _config, :bad_timeout),
+    do:
+      {:error,
+       "#{path}: the timeout of mcp.hub is not a whole number above 0; write it as " <>
+         "\"timeout\": #{@timeout_ms} (milliseconds, a plain number and not an object), or " <>
+         "take that line out"}
 
   defp server_status(path, old, config, state), do: {:ok, path, old, config, state}
 
@@ -205,7 +213,7 @@ defmodule Hub.Setup.OpenCode do
       case plan.mcp do
         [{_, "timeout", ms}] ->
           "#{verb.("added", "add")} to mcp.hub (from an earlier setup) the tool timeout, so a " <>
-            "wait up to 600 s is not cut at OpenCode 1.x's default 60 s: \"timeout\": #{ms}"
+            "wait up to 600 s is not cut at OpenCode 1.17's default 60 s: \"timeout\": #{ms}"
 
         [{_, _, nil}] ->
           "#{verb.("removed", "remove")} mcp.hub"

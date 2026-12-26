@@ -1288,7 +1288,12 @@ The dry run prints what the second line would write. For Antigravity that is thr
 in its personal folder `~/.gemini/config/`:
 
 - `mcp_config.json`: one server, `hub`, that runs the hub's client as
-  `hub mcp --harness antigravity`. Your other servers stay as they are, in their order. The
+  `hub mcp --harness antigravity`, with `"timeoutSeconds": 630`. Antigravity ends a tool call
+  after 180 seconds by default, which would cut a longer `ask`, `inbox` or `status` wait. The
+  number is also its limit for connecting (300 seconds by default). A hub that is not running
+  does not keep `agy` waiting that long: the server answers it without the hub. An entry from an
+  earlier setup, without the limit, gets it when you run `hub setup --antigravity` again; a
+  whole number of your own stays. Your other servers stay as they are, in their order. The
   file is written back in a plain layout (two spaces, one key per line); a string escape or
   a number may come back written another way that means the same.
 - `hooks.json`: one named hook, `hub`, on `PreInvocation` and `Stop`. It runs
@@ -1461,10 +1466,11 @@ restarted. Add `--allow-tools` if you do not want to be asked for the new tool.
   wake it uncounted.
 - What setup writes for it, in the hub's entry in `mcp_config.json`: the argument
   `--listen`, `"tools": {"listen": {"background": "always"}}` and `"timeoutSeconds": -1`.
-  Antigravity ends any tool call after 3 minutes by default, and a call it ends comes back
-  as an error that starts a turn, so the limit has to be off. It is one setting per server:
-  it is off for every hub tool call of that `agy` and for connecting. The hub's server
-  bounds its other calls itself: a call the hub does not answer ends with an error after
+  Antigravity ends any tool call after 3 minutes by default (after 630 seconds with the setup
+  that has no `--listen`), and a call it ends comes back as an error that starts a turn, so the
+  limit has to be off. If you set a number of your own there, `--listen` refuses to replace
+  it. It is one setting per server: it is off for every hub tool call of that `agy` and for
+  connecting. The hub's server bounds its other calls itself: a call the hub does not answer ends with an error after
   180 seconds, a waiting one (`inbox`, `ask` or `status` with `wait_seconds`) after its wait plus 60
   (the hub tools of every harness, from this release; not the `hub` command).
   The hook's command gets `--listen` too.
@@ -1708,7 +1714,7 @@ don't send it again, look with `status` or `inbox`.
 | Codex | 300 s since 0.141.0, 120 s from 0.105, 60 s before. | `--codex` writes `tool_timeout_sec = 630`. |
 | OpenCode 1.17 | 60 s. | `--opencode` writes `"timeout": 630000` (milliseconds). |
 | OpenCode 2.x | 12 hours. | The same entry, which makes it 630 s. |
-| Antigravity CLI | 180 s. | `--antigravity` leaves it, so wait for at most 170 seconds. `--listen` turns it off. |
+| Antigravity CLI | 180 s. | `--antigravity` writes `"timeoutSeconds": 630`. `--listen` turns the limit off. |
 | Amp | Not documented. | Nothing: no setting is known. |
 
 These limits come from each harness's source or documentation, read on 2026-12-26, not from

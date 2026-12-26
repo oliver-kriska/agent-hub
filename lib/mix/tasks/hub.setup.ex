@@ -126,7 +126,7 @@ defmodule Mix.Tasks.Hub.Setup do
   - `--opencode` adds the local server `mcp.hub` to `opencode.json` (or the existing
     `opencode.jsonc`), keeping comments and backing up a file before changing it. The server
     gets `"timeout": 630000` (ms), so a wait up to the hub's 600 s is not cut at OpenCode
-    1.x's default 60 s; the entry of an earlier setup gets it added. It links
+    1.17's default 60 s; the entry of an earlier setup gets it added. It links
     `plugins/hub-inbox.ts` and `skills/hub`. Restart OpenCode to load the plugin.
   - `--allow-tools` uses the tiers below and exact `permission.hub_TOOL` rules, leaving
     existing rules and denials alone. `--no-allow-tools` takes out only recorded allows.
@@ -165,7 +165,9 @@ defmodule Mix.Tasks.Hub.Setup do
   written and no folder is made. A plain run says whether the hub's part is there.
 
   - `--antigravity` adds, after the usual setup, the hub's MCP server to `mcp_config.json`
-    (`mcpServers.hub`: `<hub> mcp --harness antigravity`) and links the hub skill into
+    (`mcpServers.hub`: `<hub> mcp --harness antigravity`, with `timeoutSeconds` 630, so a wait
+    up to 600 s is not cut at Antigravity's default 180 s; the entry of an earlier setup gets it
+    added, a whole number of your own stays) and links the hub skill into
     `~/.gemini/config/skills/`, and adds the hook `hub` to `hooks.json` (`<hub>
     antigravity-hook` on PreInvocation and Stop: it tells a conversation when it has hub
     mail, once per arrival). The other entries stay, in their order; the files are written

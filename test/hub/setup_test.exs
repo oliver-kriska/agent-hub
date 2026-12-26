@@ -325,7 +325,7 @@ defmodule Hub.SetupTest do
       assert File.read!(path) =~ "https://example.org"
     end
 
-    test "a whole number of the user's stays; any other timeout is a different server", ctx do
+    test "a whole number of the user's stays; any other timeout is refused by name", ctx do
       path = ctx.json <> "c"
       File.mkdir_p!(ctx.config)
 
@@ -340,13 +340,41 @@ defmodule Hub.SetupTest do
         File.write!(path, text)
 
         capture_io(fn ->
-          assert_raise Mix.Error, ~r/mcp\.hub is different; edit it by hand/, fn ->
-            Hub.Setup.run(ctx.install)
-          end
+          assert_raise Mix.Error,
+                       ~r/the timeout of mcp\.hub is not a whole number above 0; write it as "timeout": 630000/,
+                       fn -> Hub.Setup.run(ctx.install) end
         end)
 
         assert File.read!(path) == text
       end
+
+      # another server under that name is not ours to correct, whatever its timeout
+      text = String.replace(earlier_entry(ctx, ~s(, "timeout": 0)), ~s("mcp",), ~s("mcp", "-x",))
+      File.write!(path, text)
+
+      capture_io(fn ->
+        assert_raise Mix.Error, ~r/mcp\.hub is different; edit it by hand/, fn ->
+          Hub.Setup.run(ctx.install)
+        end
+      end)
+
+      assert File.read!(path) == text
+    end
+
+    test "the refresh at a hub start mends the plugin link and leaves an earlier setup's server alone",
+         ctx do
+      run(ctx.install)
+      File.rm!(ctx.json)
+      path = ctx.json <> "c"
+      File.write!(path, earlier_entry(ctx))
+      linked = File.read_link!(ctx.inbox)
+      File.rm!(ctx.inbox)
+      File.ln_s!(String.replace(linked, "agent-hub/2/", "agent-hub/1/"), ctx.inbox)
+
+      refresh_with(ctx, %{opencode_config: ctx.config})
+      assert File.read_link!(ctx.inbox) == linked
+      assert File.read!(path) == earlier_entry(ctx)
+      assert Path.wildcard(path <> "*.bak") == []
     end
 
     test "exact tier exceptions only; never override wildcard denials, legacy false, or exact ask",

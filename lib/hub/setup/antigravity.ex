@@ -5,7 +5,9 @@ defmodule Hub.Setup.Antigravity do
   says applies to every project on the machine:
 
   - `mcp_config.json`: the hub's MCP server, `mcpServers.hub`, running
-    `<client> mcp --harness antigravity`, with no `env`;
+    `<client> mcp --harness antigravity`, with no `env` and a limit of 630 s for one tool call
+    (`timeoutSeconds`). An entry of an earlier setup, without the limit, is still ours: a plain
+    run says so, `--antigravity` adds the limit alone, `--remove-antigravity` takes it out;
   - `hooks.json`: the named hook `hub`, `<client> antigravity-hook` on PreInvocation and Stop,
     timeout 5 s: it tells the conversation when it has hub mail (`AntigravityHook` in the
     client). Nothing on SessionStart, and nothing on a tool event: it approves nothing.
@@ -53,6 +55,11 @@ defmodule Hub.Setup.Antigravity do
   # the hub's MCP tools, as the client lists them (`HubMcp.tools/0` in priv/hub/client/mcp.exs; a
   # test fails when the two differ)
   @tools ~w(agents ask tell inbox answer cancel note progress hold status whoami post channel)
+  # Antigravity's limit for one tool call of this server, in seconds: its default cuts a call at
+  # 180 s, and a hub wait lasts up to 600 s. The same number is its limit for connecting (300 s
+  # by default), which a hub that is down does not use up: the server answers `initialize` and
+  # `tools/list` by itself
+  @timeout_seconds 630
   # `--listen`: the MCP server lists `listen`, and the hook adds its line when a conversation's
   # turn ended (the client reads the flag from its own arguments)
   @listen "--listen"
@@ -77,7 +84,8 @@ defmodule Hub.Setup.Antigravity do
   def rules(listen \\ false), do: for(t <- tools(listen), do: "mcp(hub/#{t})")
 
   @doc """
-  The `mcpServers.hub` entry, keys in the order written. With `listen` (`--listen`): the
+  The `mcpServers.hub` entry, keys in the order written: the limit for a tool call is 630 s, so a
+  wait of up to 600 s ends by itself. With `listen` (`--listen`): the
   argument `--listen`, Antigravity's limit for a tool call (`timeoutSeconds`) off (-1), and
   `listen` run in the background (`tools.listen.background`), so a held call does not keep the
   turn open. The limit is per server entry: off for every hub tool call of that `agy` and for
@@ -86,7 +94,13 @@ defmodule Hub.Setup.Antigravity do
   """
   def server(client, listen \\ false)
 
-  def server(client, false), do: OrderedObject.new([{"command", client}, {"args", @args}])
+  def server(client, false) do
+    OrderedObject.new([
+      {"command", client},
+      {"args", @args},
+      {"timeoutSeconds", @timeout_seconds}
+    ])
+  end
 
   def server(client, true) do
     OrderedObject.new([
@@ -119,8 +133,8 @@ defmodule Hub.Setup.Antigravity do
 
   - `:none`: a plain run and no `~/.gemini/config`, so nothing to say;
   - `:absent`: an add or a removal and no `~/.gemini/config`: nothing is written;
-  - `{:status, mcp, hook}`: a plain run; each `{:ok, :absent | :same | {:other, entry}}` or
-    `{:error, why}`;
+  - `{:status, mcp, hook}`: a plain run; each `{:ok, :absent | :same | {:other, entry}}`, for
+    the server also `{:ok, :no_timeout}` (an earlier setup's), or `{:error, why}`;
   - `{:change, [change]}`: an add or a removal; a change is
     `%{path, old, new, action: :write | :delete | :none, shown, notes}`, only for files
     that change or have something to say;
@@ -146,7 +160,7 @@ defmodule Hub.Setup.Antigravity do
   def installed?({:status, mcp, hook}) do
     # An older --remove could clear the listening choice but leave both --listen entries.
     owned = fn
-      {:ok, :same}, _ -> true
+      {:ok, state}, _ when state in [:same, :no_timeout] -> true
       {:ok, {:other, entry}}, ours? -> ours?.(entry)
       _, _ -> false
     end
@@ -163,8 +177,22 @@ defmodule Hub.Setup.Antigravity do
 
   defp server_state(doc, client, listen) do
     with {:ok, servers} <- servers(doc),
-         do: {:ok, compare(fetch(servers, "hub"), server(client, listen))}
+         do: {:ok, compare_server(fetch(servers, "hub"), client, listen)}
   end
+
+  # Without `--listen` a whole number of the user's own is theirs to set: the entry is the same.
+  # `:no_timeout` is the entry an earlier setup wrote.
+  defp compare_server({:ok, %OrderedObject{} = entry}, client, false) do
+    ours? = same?(delete(entry, "timeoutSeconds"), delete(server(client), "timeoutSeconds"))
+
+    case fetch(entry, "timeoutSeconds") do
+      :error when ours? -> :no_timeout
+      {:ok, seconds} when ours? and is_integer(seconds) -> :same
+      _ -> {:other, entry}
+    end
+  end
+
+  defp compare_server(found, client, listen), do: compare(found, server(client, listen))
 
   defp hook_state(doc, client, listen),
     do: {:ok, compare(fetch(doc, "hub"), hook(client, listen))}
@@ -307,26 +335,32 @@ defmodule Hub.Setup.Antigravity do
   # -- the edits: the decoded document in, `{:ok, new_doc | :same, shown, notes}` out --------
 
   # this install's entry with or without `--listen`: the other form is replaced by the one
-  # chosen (turning listening on or off), anything else that differs is refused
+  # chosen (turning listening on or off), an earlier setup's gets the limit it lacks (`:limit`
+  # in the notes), anything else that differs is refused; so is `--listen` over a limit of the
+  # user's own, which it would have to turn off
   defp add_server(doc, client, listen) do
     want = server(client, listen)
 
     with {:ok, servers} <- servers(doc) do
-      case fetch(servers, "hub") do
-        :error ->
-          {:ok, put(doc, "mcpServers", put(servers, "hub", want)), want, []}
+      write = &put(doc, "mcpServers", put(servers, "hub", &1))
+      found = fetch(servers, "hub")
 
-        {:ok, entry} ->
-          cond do
-            same?(entry, want) ->
-              {:ok, :same, nil, []}
+      case {compare_server(found, client, listen), found} do
+        {:absent, _} ->
+          {:ok, write.(want), want, []}
 
-            same?(entry, server(client, not listen)) ->
-              {:ok, put(doc, "mcpServers", put(servers, "hub", want)), want, []}
+        {:same, _} ->
+          {:ok, :same, nil, []}
 
-            true ->
-              {:error, differs("mcpServers.hub", entry, want, ours_server?(entry))}
-          end
+        {:no_timeout, {:ok, entry}} ->
+          entry = put(entry, "timeoutSeconds", @timeout_seconds)
+          {:ok, write.(entry), entry, [:limit]}
+
+        {{:other, entry}, _} ->
+          if same?(entry, server(client, not listen)) or
+               (listen and compare_server(found, client, false) == :no_timeout),
+             do: {:ok, write.(want), want, []},
+             else: {:error, differs("mcpServers.hub", entry, want, ours_server?(entry))}
       end
     end
   end
@@ -665,6 +699,7 @@ defmodule Hub.Setup.Antigravity do
         {:add, nil} -> "already configured"
         {:remove, nil} -> "nothing to remove"
         {_, %{action: :none, notes: notes}} -> Enum.join(notes, "; ")
+        {:add, %{notes: [:limit]}} -> "would add timeoutSeconds to #{entry_name(path)}"
         {:add, _} -> "would add #{entry_name(path)}"
         {:remove, _} -> "would remove #{entry_name(path)}"
       end
@@ -752,6 +787,11 @@ defmodule Hub.Setup.Antigravity do
           case Enum.find(changes, &(&1.path == mcp_path(opts))) do
             nil ->
               "#{@pad}#{mcp}: the hub's MCP server is there already"
+
+            %{notes: [:limit]} ->
+              "#{@pad}#{mcp}: #{would.("added", "would add")} to mcpServers.hub (from an earlier " <>
+                "setup) the tool timeout, so a wait up to 600 s is not cut at Antigravity's " <>
+                "default 180 s: \"timeoutSeconds\": #{@timeout_seconds}"
 
             change ->
               "#{@pad}#{mcp}: #{would.("added", "would add")} mcpServers.hub:\n" <>
@@ -858,20 +898,39 @@ defmodule Hub.Setup.Antigravity do
 
     m =
       case mcp_state do
-        {:ok, :absent} -> "#{mcp}: no hub MCP server"
-        {:ok, :same} -> "#{mcp}: the hub MCP server is there"
-        {:ok, {:other, _}} -> "#{mcp}: an mcpServers.hub that is not what --antigravity writes"
-        {:error, why} -> "#{mcp}: cannot tell (#{why})"
+        {:ok, :absent} ->
+          "#{mcp}: no hub MCP server"
+
+        {:ok, :same} ->
+          "#{mcp}: the hub MCP server is there"
+
+        {:ok, :no_timeout} ->
+          "#{mcp}: the hub MCP server of an earlier setup, without timeoutSeconds"
+
+        {:ok, {:other, _}} ->
+          "#{mcp}: an mcpServers.hub that is not what --antigravity writes"
+
+        {:error, why} ->
+          "#{mcp}: cannot tell (#{why})"
       end
 
     h =
       case {hook_state, mcp_state} do
         # set up before the hook existed: the next --antigravity adds it
-        {{:ok, :absent}, {:ok, :same}} -> "no hub hook (#{opts.command} --antigravity adds it)"
-        {{:ok, :absent}, _} -> nil
-        {{:ok, :same}, _} -> "the hub hook is there"
-        {{:ok, {:other, _}}, _} -> "a hook \"hub\" that is not what --antigravity writes"
-        {{:error, why}, _} -> "cannot tell (#{why})"
+        {{:ok, :absent}, {:ok, mcp}} when mcp in [:same, :no_timeout] ->
+          "no hub hook (#{opts.command} --antigravity adds it)"
+
+        {{:ok, :absent}, _} ->
+          nil
+
+        {{:ok, :same}, _} ->
+          "the hub hook is there"
+
+        {{:ok, {:other, _}}, _} ->
+          "a hook \"hub\" that is not what --antigravity writes"
+
+        {{:error, why}, _} ->
+          "cannot tell (#{why})"
       end
 
     m <> if(h, do: "; #{Hub.CLI.home(hooks_path(opts))}: #{h}.", else: ".")
@@ -894,6 +953,10 @@ defmodule Hub.Setup.Antigravity do
 
       mcp_state == {:ok, :same} ->
         "#{opts.command} --remove-antigravity takes the hub's part out."
+
+      mcp_state == {:ok, :no_timeout} ->
+        "#{opts.command} --antigravity adds the tool timeout, so a wait up to 600 s is not cut " <>
+          "at Antigravity's default 180 s. Removal flag: --remove-antigravity."
 
       true ->
         "#{opts.command} --antigravity adds the hub's MCP server to mcp_config.json and its " <>

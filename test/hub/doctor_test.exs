@@ -149,7 +149,7 @@ defmodule Hub.DoctorTest do
     assert %{status: :warn, fix: "hubctl hub.setup --opencode", found: found} =
              by_id(checks, "opencode.mcp")
 
-    assert found =~ "without timeout (OpenCode 1.x cuts a wait at 60 s)"
+    assert found =~ "without timeout (OpenCode 1.17 cuts a wait at 60 s)"
     assert by_id(checks, "opencode.plugin").fix =~ "hubctl hub.setup --remove-opencode"
 
     other = ~s({"mcp":{"hub":{"type":"remote","url":"do-not-print"}}})
@@ -906,6 +906,23 @@ defmodule Hub.DoctorTest do
       assert found =~ "with --listen"
       assert %{status: :fail, fix: fix} = by_id(checks, "antigravity.listen")
       assert fix =~ "--antigravity --listen"
+    end
+
+    test "the server of an earlier setup, without a limit for a tool call: the command that adds it",
+         ctx do
+      antigravity!(ctx, false, false)
+      path = Path.join(Hub.Setup.Antigravity.config_dir(ctx.home), "mcp_config.json")
+      doc = Jason.decode!(File.read!(path))
+      assert %{status: :ok} = by_id(Hub.Doctor.checks(opts(ctx)), "antigravity.mcp")
+
+      {_, earlier} = pop_in(doc, ["mcpServers", "hub", "timeoutSeconds"])
+      File.write!(path, Jason.encode!(earlier))
+      checks = Hub.Doctor.checks(opts(ctx))
+
+      assert %{status: :warn, found: found, fix: fix} = by_id(checks, "antigravity.mcp")
+      assert found =~ "without timeoutSeconds (Antigravity cuts a wait at 180 s)"
+      assert fix =~ "--antigravity, then restart open agy sessions"
+      assert %{status: :ok} = by_id(checks, "antigravity.listen")
     end
 
     test "both with --listen, as recorded: ok; not recorded: named", ctx do

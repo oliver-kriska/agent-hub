@@ -1276,7 +1276,7 @@ defmodule Hub.Doctor do
                   check(
                     "opencode.mcp",
                     :warn,
-                    "#{file}: mcp.hub of an earlier setup, without timeout (OpenCode 1.x cuts a wait at 60 s)",
+                    "#{file}: mcp.hub of an earlier setup, without timeout (OpenCode 1.17 cuts a wait at 60 s)",
                     add
                   )
 
@@ -1778,8 +1778,8 @@ defmodule Hub.Doctor do
     end
   end
 
-  # The entry against both of setup's shapes: {:same, listen?}, :absent, {:other, entry} or
-  # {:error, why}
+  # The entry against both of setup's shapes: {:same, listen?}, :no_timeout (the server entry
+  # of an earlier setup, without --listen), :absent, {:other, entry} or {:error, why}
   defp antigravity_state(opts, which) do
     states =
       for listen <- [true, false] do
@@ -1791,7 +1791,10 @@ defmodule Hub.Doctor do
         {listen, if(which == :mcp, do: mcp, else: hook)}
       end
 
-    case Enum.find(states, &match?({_, {:ok, :same}}, &1)) do
+    case Enum.find(states, &match?({_, {:ok, state}} when state in [:same, :no_timeout], &1)) do
+      {_, {:ok, :no_timeout}} ->
+        :no_timeout
+
       {listen, _} ->
         {:same, listen}
 
@@ -1814,6 +1817,14 @@ defmodule Hub.Doctor do
           :ok,
           "#{file}: #{what}, this install's client#{if listen, do: ", with --listen", else: ""}",
           nil
+        )
+
+      :no_timeout ->
+        check(
+          id,
+          :warn,
+          "#{file}: #{what} of an earlier setup, without timeoutSeconds (Antigravity cuts a wait at 180 s)",
+          "#{add}, then restart open agy sessions"
         )
 
       :absent ->
@@ -1924,6 +1935,7 @@ defmodule Hub.Doctor do
   defp on_off(false), do: "off"
 
   defp server_listen({:same, listen}), do: listen
+  defp server_listen(:no_timeout), do: false
   defp server_listen({:other, entry}), do: "--listen" in List.wrap(entry["args"])
 
   defp hook_listen({:same, listen}), do: listen
