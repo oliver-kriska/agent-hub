@@ -112,6 +112,23 @@ defmodule Hub.UnreachableTextTest do
                ": not connected yet; this call was not sent. Ask your user to start it as they did before:"
     end
 
+    test "a hub that gave no welcome is there: try again, nothing to start" do
+      closed = %{@state | down: "no welcome from the hub (:closed)"}
+
+      assert HubMcp.unreachable(closed, 0) ==
+               "the hub is not reachable at /s/hub.sock: no welcome from the hub (:closed); this " <>
+                 "call was not sent. The hub is restarting, or the machine is very busy: try " <>
+                 "again in a few seconds (this server connects again by itself)."
+    end
+
+    test "a busy hub says itself when to try again, also just after a loss: one advice, no start" do
+      busy = %{@state | down: "hub busy: hub error attaching; retry in a minute", lost_at: 0}
+
+      assert HubMcp.unreachable(busy, 5_000) ==
+               "the hub is not reachable at /s/hub.sock: hub busy: hub error attaching; retry in a " <>
+                 "minute. This call was not sent; this server connects again by itself."
+    end
+
     test "within a minute of losing an attached hub: most likely restarting, try again" do
       text = HubMcp.unreachable(%{@state | lost_at: 1_000}, 6_500)
 

@@ -2471,7 +2471,12 @@ Calls, answers and notes are in the database, so nothing open is lost.
   was not sent". Within a minute of losing the hub it says the hub is most likely restarting:
   try again in a few seconds. Otherwise it says why in words (no socket, or a socket nothing
   listens on) and names the commands that start the hub: the plain start, and the one for
-  the hub alone.
+  the hub alone. A hub that closes the connection before welcoming the server, or says that it
+  is busy, is tried again after 2 seconds, then every 30 seconds. After a close each tool call
+  also tries at once; if that fails too, it answers "the hub is not reachable at PATH: no
+  welcome from the hub (:closed); this call was not sent" and says to try again in a few
+  seconds. While the hub is busy a tool call does not try, and answers with what the hub said.
+  In all these cases an `answer` is kept and sent later, and Antigravity's `listen` waits on.
 - Requests and answers that could not be delivered go out when their session attaches again.
 - A turn the hub was running for an Amp thread or a Codex session when it stopped is not run
   again. Its call fails with that reason.

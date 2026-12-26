@@ -550,12 +550,15 @@ defmodule Hub.CliTest do
   end
 
   # A loaded machine: the client is held up between its connect and its attach line, and finds
-  # the connection closed. The `git` it runs there stops it (SIGSTOP), once, for longer than the
-  # hub here waits for a first line and than the 2 s of tries after the first connect.
+  # the connection closed. The `git` it runs there stops it (SIGSTOP), once, until the hub has
+  # closed that connection: the hub here waits 3 s for its first line (longer than the 2 s of tries
+  # that once began at the first connect), and as long as needed for the next connection's (it
+  # reads the limit when a connection starts), so a slow machine does not fail this test.
   @tag :tmp_dir
+  @tag timeout: 180_000
   test "a command held up before its attach line attaches again; its ask is sent once",
        %{tmp_dir: tmp} do
-    put_hub_env(hello_timeout_ms: 1_500)
+    put_hub_env(hello_timeout_ms: 3_000)
     {:ok, _} = Hub.register_session("held-up-b", "held-up-b")
     git = Path.join(tmp, "git")
 
@@ -564,19 +567,24 @@ defmodule Hub.CliTest do
     mkdir "$0.ran" 2>/dev/null || exit 1
     client=$(ps -o ppid= -p $PPID)
     kill -STOP $client
-    sleep 4
+    n=0
+    while [ ! -e "$0.go" ] && [ $n -lt 900 ]; do sleep 0.1; n=$((n + 1)); done
     kill -CONT $client
     exit 1
     """)
 
     File.chmod!(git, 0o755)
 
-    assert {out, 0} =
-             hub(["--as", "held-up-a", "ask", "held-up-b", "only once"], [
-               {"PATH", tmp <> ":" <> System.get_env("PATH")}
-             ])
+    path = tmp <> ":" <> System.get_env("PATH")
+    args = ["--as", "held-up-a", "ask", "held-up-b", "only once"]
+    ask = Task.async(fn -> hub(args, [{"PATH", path}]) end)
 
-    assert File.dir?(git <> ".ran")
+    await_child(fn -> File.dir?(git <> ".ran") end)
+    await_child(fn -> DynamicSupervisor.count_children(Hub.ConnSup).active == 0 end)
+    put_hub_env(hello_timeout_ms: 60_000)
+    File.write!(git <> ".go", "")
+
+    assert {out, 0} = Task.await(ask, child_wait_ms())
     assert out =~ "sent to held-up-b"
 
     assert [%{body: "only once"}] =

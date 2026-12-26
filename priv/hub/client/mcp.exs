@@ -339,8 +339,8 @@ defmodule HubMcp do
     receive do
       :connect -> loop(connect(%{state | timer: nil}))
       # `HubMcpRouted` at a tool call: try now if not attached, keeping a pending retry's timer
-      # (not while refused: that one tries again after 30 s, not at every call)
-      :poke -> loop(if(state.refused, do: state, else: connect(state)))
+      # (not while refused or while the hub is busy: `reconnect_now/1`)
+      :poke -> loop(reconnect_now(state))
       # `HubMcpRouted`: the secret its process connection holds now (a `--takeover` made a new
       # one); refused with the old one, this connection tries again with it at once
       {:secret, secret} ->
@@ -431,13 +431,24 @@ defmodule HubMcp do
           {:error, reason} ->
             log(reason)
             :gen_tcp.close(sock)
-            schedule(refuse_listens(%{state | refused: reason}), 30_000)
+
+            if passing?(reason),
+              do: schedule(%{state | refused: nil, down: reason}, if(is_binary(state.down), do: 30_000, else: @reconnect_ms)),
+              else: schedule(refuse_listens(%{state | refused: reason}), 30_000)
         end
 
       {:error, reason} ->
         schedule(%{state | down: reason}, @reconnect_ms)
     end
   end
+
+  # No refusal: the hub closed the connection before its welcome (it restarts, or this client
+  # was held up for longer than the hub waits for the attach line: `id`, `ps` and `git` on a
+  # loaded machine, which the next attach has from memory), or it was busy. Tried again as after
+  # a drop, in 2 s, then every 30 s; after a close also at once by each tool call
+  # (`reconnect_now/1`). Nothing but the attach was sent, so nothing goes twice. Not one that
+  # timed out: that hub does not answer, and every tool call would wait out its minute.
+  defp passing?(reason), do: HubCli.retry_attach?(reason) and reason != "no welcome from the hub (:timeout)"
 
   # One reconnect timer at a time: tool calls that try at once must not add more.
   defp schedule(%{timer: nil} = state, ms), do: %{state | timer: Process.send_after(self(), :connect, ms)}
@@ -461,28 +472,42 @@ defmodule HubMcp do
 
   # A tool call while disconnected (the hub restarting, or the connection just dropped) tries
   # once at once instead of waiting for the reconnect timer; bounded by the connect timeout.
+  # Not while the hub is busy: its answer to an attach can take most of a minute, for each call
+  # in turn, and costs it database time it is short of. The timer tries again.
+  defp reconnect_now(%{sock: nil, refused: nil, down: "hub busy: " <> _} = state), do: state
   defp reconnect_now(%{sock: nil, refused: nil} = state), do: connect(state)
   defp reconnect_now(state), do: state
 
   # Within a minute of losing a hub this server was attached to, the hub is most likely
   # restarting (an upgrade, `hubd restart`); after that, or when it never was attached, it is
-  # not running. Either way the text starts as the skill tells agents: nothing was sent.
+  # not running. A hub that was there and gave no welcome (`passing?/1`: `down` is why, newer
+  # than any loss) needs no start; a busy one says itself when to try again. Each text starts as
+  # the skill tells agents: nothing was sent.
   @restart_ms 60_000
 
   @doc false
   def unreachable(state, now \\ System.monotonic_time(:millisecond)) do
     head = "the hub is not reachable at #{state.socket}"
 
-    if state.lost_at && now - state.lost_at < @restart_ms do
-      "#{head}: its connection dropped #{div(now - state.lost_at, 1000)} s ago, so it is most " <>
-        "likely restarting; this call was not sent. Try again in a few seconds (this server " <>
-        "connects again by itself). If it was stopped, ask your user to start it as they did " <>
-        "before: #{HubCli.start_command()}."
-    else
-      why = if state.down, do: HubCli.down_why(state.down), else: "not connected yet"
+    cond do
+      match?("hub busy: " <> _, state.down) ->
+        "#{head}: #{state.down}. This call was not sent; this server connects again by itself."
 
-      "#{head}: #{why}; this call was not sent. Ask your user to start it as they did before: " <>
-        "#{HubCli.start_command()}; this server connects by itself once it is up."
+      is_binary(state.down) ->
+        "#{head}: #{state.down}; this call was not sent. The hub is restarting, or the machine is " <>
+          "very busy: try again in a few seconds (this server connects again by itself)."
+
+      state.lost_at && now - state.lost_at < @restart_ms ->
+        "#{head}: its connection dropped #{div(now - state.lost_at, 1000)} s ago, so it is most " <>
+          "likely restarting; this call was not sent. Try again in a few seconds (this server " <>
+          "connects again by itself). If it was stopped, ask your user to start it as they did " <>
+          "before: #{HubCli.start_command()}."
+
+      true ->
+        why = if state.down, do: HubCli.down_why(state.down), else: "not connected yet"
+
+        "#{head}: #{why}; this call was not sent. Ask your user to start it as they did before: " <>
+          "#{HubCli.start_command()}; this server connects by itself once it is up."
     end
   end
 
@@ -662,18 +687,23 @@ defmodule HubMcp do
   defp known?(state, name), do: name in HubCli.tool_names() or (name == "listen" and state.listen)
 
   # a `listen` of this connection waits now (at the hub, or kept for its return)
-  # Refused at an attach (the name taken over elsewhere): a kept `listen`, and those held with it,
-  # would wait for good and the agent would never learn it cannot listen here; each is told once.
+  # Refused at an attach: a kept `listen`, and those held with it, would wait for good and the
+  # agent would never learn that nothing listens; each is told once, and why.
   defp refuse_listens(state) do
     {listens, kept} = Map.split_with(state.kept, fn {_, k} -> k[:listen] == true end)
     ids = Enum.map(listens, fn {_, k} -> k.id end) ++ state.listen_also
-    Enum.each(ids, &result(&1, listen_refused_text(), true))
+    Enum.each(ids, &result(&1, listen_refused_text(state.refused), true))
     %{state | kept: kept, listen_also: []}
   end
 
-  defp listen_refused_text,
-    do: "listen did not start: the hub refuses this agent's name here (taken over by another " <>
-          "session). Do not call listen again in this conversation."
+  # Only a name that another session holds ends the listening here for good. Any other reason (a
+  # hub that did not answer, a socket not trusted) can pass: the Stop hook asks for a new one.
+  defp listen_refused_text(why) do
+    if String.contains?(why, " is owned by another session"),
+      do: "listen did not start: the hub refuses this agent's name here (taken over by another " <>
+            "session). Do not call listen again in this conversation.",
+      else: "listen did not start: #{why}. #{listen_no_retry()}"
+  end
 
   defp listen_no_retry, do: "Nothing waits now; do not call listen again on your own."
 
@@ -746,9 +776,9 @@ defmodule HubMcp do
           # sent again sees `listening` false and says to call it)
           p["name"] == "listen" and listening?(state) ->
             %{state | listen_also: state.listen_also ++ [id]}
-          # the hub refuses this agent (its name taken over elsewhere): it will not listen here
+          # refused, for the reason the text gives: nothing will listen until an attach succeeds
           p["name"] == "listen" and state.sock == nil and state.refused != nil ->
-            result(id, listen_refused_text(), true)
+            result(id, listen_refused_text(state.refused), true)
             state
           # the hub away (stopped, restarting, upgrading): kept as one that was waiting, sent once
           # attached (`resume/1`), and nothing answered meanwhile

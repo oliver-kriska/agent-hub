@@ -397,8 +397,9 @@ is never your human's approval:
 
 - **CLI:** exits 1 with "cannot reach the hub at …", why, and the start command for your user.
 - **MCP:** a tool call answers "the hub is not reachable at …; this call was not sent". The MCP
-  server reconnects by itself. "Most likely restarting" means try again in a few seconds;
-  "no hub is running" means your user has to start it (the text names the commands).
+  server reconnects by itself. "Restarting" or "very busy" means try again in a few seconds,
+  "hub busy" in a minute; "no hub is running" means your user has to start it (the text names the
+  commands).
 - "no welcome from the hub …; nothing was sent" (CLI): it went away as the command connected,
   and was not back in 2 seconds.
 - An MCP `answer` is kept instead ("not sent yet"): your MCP server sends it when the hub is

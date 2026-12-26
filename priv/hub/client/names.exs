@@ -135,8 +135,24 @@ defmodule HubNumber do
 
   def antigravity_id(_), do: nil
 
-  @doc "Whether ps shows no agent above this process (and ps ran, outside a hub turn and Codex's server)."
-  def agentless?(chain \\ HubProcs.chain()) do
+  @doc """
+  Whether ps shows no agent above this process (and ps ran, outside a hub turn and Codex's
+  server). Read once per client process as `agent/1` is (two `ps` runs): an attach made again
+  must follow its connect at once. Not kept when ps failed: that is no answer.
+  """
+  def agentless? do
+    key = {__MODULE__, :agentless}
+
+    with :unread <- :persistent_term.get(key, :unread) do
+      chain = HubProcs.chain()
+      found = agentless?(chain)
+      if match?({:ok, _}, chain), do: :persistent_term.put(key, found)
+      found
+    end
+  end
+
+  @doc "`agentless?/0` for a chain already read (`HubProcs.chain/0`), not kept."
+  def agentless?(chain) do
     with false <- System.get_env("HUB_HEADLESS_TURN") == "1",
          {:ok, list} <- chain,
          nil <- CodexHook.shared_server(chain) do
@@ -742,7 +758,17 @@ defmodule HubName do
   # doctor's look at the name, `held/2`, not)
   # `refused`: what any refusal but the hub's "no name is bound" gives (a command goes on as
   # with none: its own attach then says what is wrong)
+  #
+  # Closed before its welcome: asked once more, at once. This is often a client's first attach,
+  # held up by lookups that the second has from memory (`HubCli.attach!/3`); taken for no answer,
+  # the client would go on with the pane's name though the hub holds another for this agent.
   defp bound(socket, plan, only \\ true, attach_ms \\ 60_000, refused \\ :none) do
+    with :closed <- ask_bound(socket, plan, only, attach_ms, refused),
+         :closed <- ask_bound(socket, plan, only, attach_ms, refused),
+         do: :down
+  end
+
+  defp ask_bound(socket, plan, only, attach_ms, refused) do
     with nil <- HubCli.socket_path_error(socket),
          {:ok, sock} <- :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false], min(5_000, attach_ms)) do
       a = %{harness: "cli", register: false, bound_only: only, quiet: true, attach_ms: attach_ms}
@@ -753,6 +779,7 @@ defmodule HubName do
         {:ok, name, _} -> {:ok, name}
         {:error, why} when is_binary(why) ->
           cond do
+            why == "no welcome from the hub (:closed)" -> :closed
             HubCli.retry_attach?(why) -> :down
             String.contains?(why, "no name is bound") -> :none
             true -> refused
