@@ -161,7 +161,7 @@ defmodule HubMcp do
       %{"name" => "status", "description" => "Show one of your calls, with its last progress line, its deadline, how and when the request reached its callee (`delivery`: pushed, listed in an inbox, or taken by a waiting listener), whether its callee holds it for its user's decision and, while not delivered to a session, whether anything there is listening. Without call_id: your open calls, newest first (an `ask` still waiting for its answer is among them, to `cancel` or `note`); `owe`, the requests to you that are neither answered nor held, oldest first (held ones are counted in `held`; one not yet delivered is not listed); and `overdue`, your calls with no answer, progress or hold for overdue_minutes (default 30), or whose callee's session is not running; `why` says which (`undelivered`: no session of the callee has taken it yet). `answers_waiting` are answers you have not been shown (`inbox` shows them), `answered_lately` those shown to you not long ago: look there after your context was compacted, before you ask again.",
         "inputSchema" => %{"type" => "object", "properties" => %{"call_id" => id,
           "wait_seconds" => %{"type" => "integer", "minimum" => 0, "maximum" => 600,
-            "description" => "With call_id, wait instead of polling. Returns on an outcome, a hold, other mail (other_mail: true), or timeout (timed_out: true). Leaves mail for your listener or inbox."},
+            "description" => "With call_id, wait instead of polling. Returns on an outcome, a change of hold, other mail (other_mail: true), or timeout (timed_out: true). Zero reads status without waiting. The wait takes nothing. On other_mail, read inbox before waiting again: the same mail won't wake this session twice for this call."},
           "overdue_minutes" => %{"type" => "integer", "minimum" => 1, "maximum" => 1440}}}},
       %{"name" => "whoami", "description" => "Your hub name and address.",
         "inputSchema" => %{"type" => "object", "properties" => %{}}},
@@ -493,6 +493,7 @@ defmodule HubMcp do
           result(id, Enum.join(shown_parts(Map.get(state.parts, ref, []), true) ++ [lost_wait_many_text(ids, state)], "\n\n"), false)
 
         %{^ref => call_id} -> result(id, lost_wait_text(call_id, state), false)
+        _ when :erlang.map_get(ref, state.afters) == :status -> result(id, "hub connection lost while reading status; retry when the hub is back", true)
         _ -> result(id, "hub connection lost; this call may or may not have been recorded. Check `status`/`inbox` before retrying.", true)
       end
     end)
@@ -786,6 +787,7 @@ defmodule HubMcp do
             block = p["name"] == "whoami" && HubCli.pane_block(state.plan, state.number)
             state = if block, do: put_in(state.afters[ref], {:whoami, block}), else: state
             state = if p["name"] == "agents", do: put_in(state.afters[ref], :activity), else: state
+            state = if p["name"] == "status", do: put_in(state.afters[ref], :status), else: state
             # the Amp desktop app's server: an `ask` that does not wait says where the answer will
             # be (as the CLI's, without --wait), after any warning of the hub's (which replaces a
             # warning of this client's)
@@ -1063,8 +1065,10 @@ defmodule HubMcp do
         # the hub may still be holding it: let it go there (an older hub skips the line)
         if state.sock, do: HubCli.send_line(state.sock, %{"type" => "unwait", "ref" => ref})
 
-        result(id, "the hub did not answer this call in time (it may be stuck); the call may or may not " <>
-                   "have been recorded. Check `status`/`inbox` before retrying.", true)
+        if state.afters[ref] == :status,
+          do: result(id, "the hub did not return status in time; retry when the hub responds", true),
+          else: result(id, "the hub did not answer this call in time (it may be stuck); the call may or may not " <>
+                           "have been recorded. Check `status`/`inbox` before retrying.", true)
 
         state = Enum.reduce(~w(accepted parts warnings notes untils awaits afters)a, state, &Map.update!(&2, &1, fn m -> Map.delete(m, ref) end))
         %{state | pending: Map.delete(state.pending, ref), acks: MapSet.delete(state.acks, ref)}

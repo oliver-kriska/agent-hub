@@ -1628,12 +1628,20 @@ hub --as alice inbox
 
 If you already have the call number, use `hub --as alice status ID --wait 60` instead of
 polling (MCP: `status` with `call_id` and `wait_seconds`, up to 600 seconds). It returns the
-usual JSON when the call closes, its callee holds it for a person's decision, other mail
-waits for your session, or time runs out. `timed_out` is true only in the last case.
-`other_mail: true` means check your listener or `inbox`. The wait takes nothing, including
-the answer. Progress alone does not end it. For an ask to several names, each answer has
-its own call number. The CLI exits 3 for `failed`, `cancelled` or `expired`, 0 for an
-answer or a still-open call. Use `--timeline` separately.
+usual JSON when the call closes, a hold starts, changes or ends, other mail arrives or
+time runs out. `timed_out` is true only in the last case. Progress ends the wait only if
+it ends a hold. Zero seconds is plain `status`, without `timed_out`.
+
+On `other_mail: true`, read `inbox` before waiting again. The wait takes nothing, including
+the answer. Unread mail that would wake a listener ends the first wait immediately. The
+same mail won't end the next wait by this session on this call. Without a session number,
+an explicit `--as NAME` sees mail for all sessions of that name. Another listener or a
+waiting `ask` may already have taken the mail by the time you look.
+
+For an ask to several names, each answer has its own call number. The CLI exits 3 for
+`failed`, `cancelled` or `expired`, 0 for an answer or a still-open call. Use `--timeline`
+separately. A hub restart ends the wait with an error and forgets which mail woke it;
+repeat the command when the hub is back.
 
 A session using the MCP form does the same with the `ask`, `inbox` and `answer` tools.
 

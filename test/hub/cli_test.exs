@@ -64,18 +64,27 @@ defmodule Hub.CliTest do
     assert out =~ "no endpoint named"
   end
 
-  test "status --wait times out open, then exits 3 on a withdrawal; plain status still exits 0" do
+  @tag timeout: 6 * child_wait_ms()
+  test "status --wait times out open, then exits 3 on failure during a wait; plain status exits 0" do
     bob = attach("status-b", push: true)
     assert {_, 0} = hub(["--as", "status-a", "ask", "status-b", "check this"])
     id = await_event(bob)["meta"]["call_id"]
     delivery_recorded(String.to_integer(id))
     args = ["--as", "status-a", "status", id]
+    assert {text, 0} = hub(args ++ ["--wait", "0"])
+    refute Map.has_key?(Jason.decode!(text), "timed_out")
+    assert {_, 0} = hub(["--as", "status-a", "status", "--wait", "0"])
     assert {text, 0} = hub(args ++ ["--wait", "1"])
     assert %{"status" => "delivered", "timed_out" => true} = Jason.decode!(text)
 
-    assert {_, 0} = hub(["--as", "status-a", "cancel", id])
-    assert {text, 3} = hub(args ++ ["--wait", "30"])
-    assert %{"status" => "cancelled", "timed_out" => false} = Jason.decode!(text)
+    task = Task.async(fn -> hub(args ++ ["--wait", "30"]) end)
+    await_child(fn -> Registry.lookup(Hub.Presence, {:status, "status-a"}) != [] end)
+
+    {_, false} =
+      call_tool(bob, "answer", %{"call_id" => id, "text" => "blocked", "status" => "failed"})
+
+    assert {text, 3} = Task.await(task, child_wait_ms())
+    assert %{"status" => "failed", "timed_out" => false} = Jason.decode!(text)
     assert {text, 0} = hub(args)
     refute Map.has_key?(Jason.decode!(text), "timed_out")
   end
@@ -2316,14 +2325,25 @@ defmodule Hub.CliTest do
     calls = Hub.repo().all(from c in Hub.Call, where: c.from_name == "mcp-asker", order_by: c.id)
     [ping, pong] = calls
     assert ping.body == "ping?" and pong.body == "pong?"
+
+    rpc_send.(5, "tools/call", %{
+      "name" => "status",
+      "arguments" => %{"call_id" => ping.id, "wait_seconds" => 60}
+    })
+
+    await_child(fn -> Registry.lookup(Hub.Presence, {:status, "mcp-asker"}) != [] end)
     drop("mcp-asker")
 
-    # all three pending tool calls end (await_line drops lines it skips, so take them together)
+    # all four pending tool calls end (await_line drops lines it skips, so take them together)
     results =
-      for _ <- 1..3, into: %{} do
-        line = await_line(port, &(&1["id"] in [2, 3, 4]))
+      for _ <- 1..4, into: %{} do
+        line = await_line(port, &(&1["id"] in [2, 3, 4, 5]))
         {line["id"], line["result"]}
       end
+
+    assert results[5]["isError"] == true
+    assert hd(results[5]["content"])["text"] =~ "while reading status"
+    eventually(fn -> Registry.lookup(Hub.Presence, {:status, "mcp-asker"}) == [] end)
 
     # each waiting ask is told its own call
     for {rpc_id, call} <- [{2, ping}, {4, pong}] do
@@ -3190,6 +3210,30 @@ defmodule Hub.CliTest do
       assert {"", err, 1} = hub_apart(["--as", "w", "status", "5", "--wait", "60"], sock)
       assert err =~ "does not support status --wait"
       refute_received {:older_hub_tool, _}
+      assert {_, _, 0} = hub_apart(["--as", "w", "status", "5", "--wait", "0"], sock)
+      assert_received {:older_hub_tool, "status"}
+    end
+
+    test "status --wait can be retried after a disconnect" do
+      sock = secret_dir("status-disconnect", 0o700)
+
+      fake_hub(sock, fn s ->
+        assert %{"type" => "attach"} = recv(s, child_wait_ms())
+
+        send_line(s, %{
+          "type" => "welcome",
+          "name" => "w",
+          "kind" => "session",
+          "host" => "h",
+          "status_wait" => true
+        })
+
+        assert %{"type" => "tool", "name" => "status"} = recv(s, child_wait_ms())
+      end)
+
+      assert {"", err, 1} = hub_apart(["--as", "w", "status", "5", "--wait", "60"], sock)
+      assert err =~ "while reading status"
+      refute err =~ "recorded"
     end
 
     test "an older hub: say --re and answer --also are refused before anything is sent (CLI)" do

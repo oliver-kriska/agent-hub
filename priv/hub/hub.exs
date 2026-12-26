@@ -47,8 +47,10 @@
 #   hub.exs channels [--json]   (for people: every channel with a post, its last post and posts
 #                         in the last day; read-only, takes no name)
 #   hub.exs [--as NAME] cancel CALL_ID | status CALL_ID [--wait SECONDS | --timeline [--json]]
-#                         (--wait: up to 600 seconds for an outcome, a hold or other mail;
-#                         shows timed_out and, for other mail, other_mail; takes nothing)
+#                         (--wait: 1 to 600 seconds for an outcome, a change of hold or
+#                         other mail; 0 is plain status. Takes nothing. On other_mail: true,
+#                         read inbox before waiting again: the same mail won't wake this
+#                         session twice for this call. Time up: timed_out: true.)
 #   hub.exs [--as NAME] status [--overdue MIN]   (your open calls, newest first: the one a
 #                         waiting ask sent; what you owe: requests to you neither answered nor
 #                         held; your calls with no answer, progress or hold for MIN minutes
@@ -277,9 +279,9 @@ defmodule HubCli do
       why = args_error(args, opts) -> bad_usage(why)
       opts[:timeline] == true and not match?(["status", _], args) ->
         bad_usage("--timeline needs status CALL_ID")
-      opts[:wait] != nil and args == ["status"] ->
+      opts[:wait] not in [nil, 0] and args == ["status"] ->
         bad_usage("status --wait needs a CALL_ID")
-      opts[:wait] != nil and opts[:timeline] == true ->
+      opts[:wait] not in [nil, 0] and opts[:timeline] == true ->
         bad_usage("status takes either --wait or --timeline")
       # `--quiet` is `say`'s alone: any other command would drop it and send what wakes
       opts[:quiet] != nil and not match?(["say" | _], args) ->
@@ -661,7 +663,7 @@ defmodule HubCli do
 
     {text, error?, status} =
       case send_line(sock, %{"type" => "tool", "ref" => "1", "name" => tool, "args" => Map.reject(targs, fn {_, v} -> is_nil(v) end), "hears" => ["not_running", "held"], "ack" => is_map(again), "front" => front?}) do
-        :ok -> await_result(sock, "1", name, nil, again)
+        :ok -> await_result(sock, "1", name, if(tool == "status", do: :status), again)
         {:error, :too_large} -> {"message too large (the hub takes lines up to 1 MB)", true, nil}
         {:error, reason} -> die("hub connection lost (#{inspect(reason)})")
       end
@@ -810,7 +812,7 @@ defmodule HubCli do
           "each call by itself; restarting or upgrading the hub is your user's step, not yours"
   end
 
-  def re_refusal("status", %{"wait_seconds" => seconds}) when not is_nil(seconds) do
+  def re_refusal("status", %{"wait_seconds" => seconds}) when seconds not in [nil, 0, "0"] do
     if Process.get({__MODULE__, :hub_status_wait}) != true,
       do: "the running hub does not support status --wait (wait_seconds); ask your user to upgrade the hub"
   end
@@ -1826,6 +1828,7 @@ defmodule HubCli do
             die(lost)
         end
 
+      {:error, reason} when call_id == :status -> die("hub connection lost (#{inspect(reason)}) while reading status; retry when the hub is back")
       {:error, reason} -> die("hub connection lost (#{inspect(reason)}); the call may or may not have been recorded")
     end
   end
