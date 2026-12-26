@@ -205,6 +205,7 @@ defmodule Hub.ReclaimedNameMailTest do
 
     {again, %{"type" => "welcome", "name" => "s-claude"}} = attach_as(a, %{"harness" => "cli"})
     box = inbox(again)
+    caught_up(again)
     assert [%{"call_id" => ^id}] = box["requests"]
     assert [line] = box["lines"]
     assert inspect(line) =~ "a line, still yours"

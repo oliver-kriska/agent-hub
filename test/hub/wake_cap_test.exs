@@ -54,6 +54,14 @@ defmodule Hub.WakeCapTest do
 
   defp wait(sock), do: tool(sock, "inbox", %{"wait_seconds" => 30, "new_only" => true})
 
+  # a wait with nothing to take yet, once the hub has it: an offer sent before that finds nobody
+  # listening, so the cap has nothing to hold until the wait reads the inbox itself
+  defp waiting(sock) do
+    ref = wait(sock)
+    caught_up(sock)
+    ref
+  end
+
   defp got(sock, ref, timeout \\ 5_000) do
     {text, false} = await_result(sock, ref, timeout)
     JSON.decode!(text)
@@ -236,7 +244,7 @@ defmodule Hub.WakeCapTest do
     woken(w, "boss")
     woken(w, "b2")
 
-    ref = wait(w)
+    ref = waiting(w)
     held = send_call("b3", "third")
     offer(held)
     # not taken (held in the offer itself): the wait goes on, the request stays pending and
@@ -347,7 +355,7 @@ defmodule Hub.WakeCapTest do
 
     # over the cap, an answer offered to the open wait goes out alone, uncounted; the request
     # the cap holds stays held, counted when it comes
-    ref = wait(w)
+    ref = waiting(w)
     held = send_call("b2", "held")
     offer(held)
     assert held_ids({:name, "w"}) == MapSet.new([held.id])
@@ -400,8 +408,8 @@ defmodule Hub.WakeCapTest do
     {:ok, q29} =
       Hub.call(%{from: %{name: "v", kind: "session"}, to: "w", body: "q29"}, dispatch: :none)
 
-    ref_w = wait(w)
-    ref_v = wait(v)
+    ref_w = waiting(w)
+    ref_v = waiting(v)
 
     # v's turn: it asks w back, then answers q30; w's wake (the answer, its own) leaves q31 held
     {:ok, q31} =
@@ -1443,7 +1451,7 @@ defmodule Hub.WakeCapTest do
     cap(1)
     w = attach("w")
     woken(w, "boss")
-    ref = wait(w)
+    ref = waiting(w)
     held = send_call("b2")
     offer(held)
     once(held.id)
@@ -1477,7 +1485,7 @@ defmodule Hub.WakeCapTest do
     cap(1)
     w = attach("w")
     woken(w, "boss")
-    ref = wait(w)
+    ref = waiting(w)
     held = send_call("b2")
     offer(held)
 

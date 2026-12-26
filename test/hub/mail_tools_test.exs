@@ -33,8 +33,10 @@ defmodule Hub.MailToolsTest do
 
   defp ago(s), do: DateTime.add(DateTime.utc_now(), -s, :second)
 
+  # with what it handed over marked: the tests read the call right after it
   defp inbox(sock) do
     {text, false} = call_tool(sock, "inbox", %{})
+    caught_up(sock)
     JSON.decode!(text)
   end
 

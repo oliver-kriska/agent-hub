@@ -419,6 +419,7 @@ defmodule Hub.StatusWaitTest do
 
     # the connection marks what an inbox reply handed over before it takes the next request
     {_, false} = call_tool(ctx.alice, "inbox", %{})
+    caught_up(ctx.alice, child_wait_ms())
     assert Hub.inbox("status-watcher").answers == []
     assert status(ctx.alice, %{ctx.args | "wait_seconds" => 1})["timed_out"]
 

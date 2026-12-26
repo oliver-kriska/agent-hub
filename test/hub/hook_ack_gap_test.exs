@@ -30,8 +30,8 @@ defmodule Hub.HookAckGapTest do
   end
 
   # a listener that took a batch and died before printing: its connection closes
-  defp take_and_die(sock, ack \\ true) do
-    {text, _ref} = wait(sock, 5, ack)
+  defp take_and_die(sock) do
+    {text, _ref} = wait(sock, 5)
     :gen_tcp.close(sock)
     text
   end
@@ -213,7 +213,12 @@ defmodule Hub.HookAckGapTest do
   # an old client sends no `ack` key (`hub next` and `hub wait-hook` send `"ack": true`)
   test "a wait without ack is as before: taken at the write" do
     {_, false} = call_tool(attach("ack-boss"), "ask", %{"to" => "ack-w", "request" => "R job"})
-    assert take_and_die(attach("ack-w"), nil) =~ "R job"
+    w = attach("ack-w")
+    {text, _ref} = wait(w, 5, nil)
+    assert text =~ "R job"
+    # marked right after the write, before the hub takes the next line
+    caught_up(w)
+    :gen_tcp.close(w)
     assert next_wait("ack-w") == "nothing new"
   end
 

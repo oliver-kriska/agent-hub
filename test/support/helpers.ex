@@ -194,6 +194,19 @@ defmodule Hub.Test.Helpers do
     end
   end
 
+  @doc """
+  Returns once the hub is done with what it was last sent on `sock`. It writes an `inbox` reply
+  first and marks what it handed over after that, and a wait it starts has no reply at all; it
+  takes the next line only then. So a test that reads the database after a reply, or offers
+  something to a wait it just sent, asks for one more reply first. Not beside a wait on the same
+  `sock` that may end meanwhile (its result would come first); an event pushed meanwhile is
+  skipped, as `call_tool/4` does.
+  """
+  def caught_up(sock, timeout \\ 5_000) do
+    {_, false} = call_tool(sock, "whoami", %{}, timeout)
+    :ok
+  end
+
   def await_event(sock, timeout \\ 5_000) do
     case recv(sock, timeout) do
       %{"type" => "event"} = e -> e
