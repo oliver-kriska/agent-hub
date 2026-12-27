@@ -1210,9 +1210,10 @@ defmodule HubProcs do
       {:ok, dir} -> dir
       _ -> lsof_cwd(pid)
     end
-    # only a folder that is there: not a removed one (/proc's "… (deleted)"), nor lsof's
-    # escaped text for an odd name (`\\xNN`, `^J`)
-    |> then(&if(is_binary(&1) and File.dir?(&1), do: &1))
+    # only a folder that is there: not a removed one (/proc's "… (deleted)"), nor one whose
+    # name lsof gives in a way `unescaped/1` cannot undo (`^A`, a control character); nor one
+    # that is not UTF-8 (Linux), which no JSON can carry
+    |> then(&if(is_binary(&1) and String.valid?(&1) and File.dir?(&1), do: HubCli.composed(&1)))
   end
 
   defp lsof_cwd(pid) do
@@ -1221,7 +1222,10 @@ defmodule HubProcs do
       task =
         Task.async(fn ->
           try do
-            System.cmd(bin, ["-b", "-w", "-a", "-p", to_string(pid), "-d", "cwd", "-Fn"], stderr_to_stdout: true)
+            System.cmd(bin, ["-b", "-w", "-a", "-p", to_string(pid), "-d", "cwd", "-Fn"],
+              env: [{"LC_ALL", "C"}],
+              stderr_to_stdout: true
+            )
           rescue
             _ -> :error
           catch
@@ -1234,7 +1238,7 @@ defmodule HubProcs do
           out
           |> String.split("\n", trim: true)
           |> Enum.find_value(fn
-            "n" <> dir -> if Path.type(dir) == :absolute, do: dir
+            "n" <> dir -> if Path.type(dir) == :absolute, do: unescaped(dir)
             _ -> nil
           end)
 
@@ -1242,6 +1246,18 @@ defmodule HubProcs do
           nil
       end
     end
+  end
+
+  # lsof writes a name for a terminal: `\xNN` for each byte of a character that its locale does
+  # not take for printable, `\t` and the like, and `\\` for a backslash. In a UTF-8 locale that
+  # still hits some names (a joiner, an emoji newer than the system), and which locale the caller
+  # has is chance: so it runs in the C locale, every byte beyond ASCII escaped, and this undoes it.
+  @escaped %{"t" => "\t", "n" => "\n", "r" => "\r", "b" => "\b", "f" => "\f"}
+  defp unescaped(name) do
+    Regex.replace(~r/\\(?:x([0-9a-f]{2})|(.))/s, name, fn
+      _, "", char -> Map.get(@escaped, char, char)
+      _, hex, _ -> Base.decode16!(hex, case: :lower)
+    end)
   end
 
   # Prefer the system ps in either location before consulting PATH.

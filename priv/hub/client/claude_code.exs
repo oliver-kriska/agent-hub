@@ -1231,7 +1231,7 @@ defmodule ListenOff do
   end
 
   defp parse({:ok, text}, _file),
-    do: {:ok, for(l <- String.split(text, "\n", trim: true), Path.type(l) == :absolute, do: Path.expand(l))}
+    do: {:ok, for(l <- String.split(text, "\n", trim: true), Path.type(l) == :absolute, do: HubCli.composed(Path.expand(l)))}
 
   defp parse({:error, reason}, file), do: {:refused, "cannot read #{file} (#{inspect(reason)})"}
 
@@ -1242,9 +1242,13 @@ defmodule ListenOff do
   @doc """
   PATH with every symlink resolved (what `pwd -P` prints there), or nil when a part is missing.
   Each part is spelled as its folder lists it: on a volume that ignores case (macOS's default)
-  `~/projects/foo` is `~/Projects/foo`, as a session's `cwd` gives it.
+  `~/projects/foo` is `~/Projects/foo`, as a session's `cwd` gives it. And in one spelling
+  whoever gave it (`HubCli.composed/1`).
   """
-  def real(path) when is_binary(path), do: real(Path.split(Path.expand(path)), [], 0)
+  def real(path) when is_binary(path) do
+    with real when is_binary(real) <- real(Path.split(Path.expand(path)), [], 0), do: HubCli.composed(real)
+  end
+
   def real(_path), do: nil
 
   defp real(_parts, _done, 40), do: nil

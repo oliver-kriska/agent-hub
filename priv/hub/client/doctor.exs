@@ -153,17 +153,10 @@ defmodule HubControl do
     for {k, _} <- System.get_env(), k == "HUB_INVOKED_AS" or String.starts_with?(k, "RELEASE_"), do: {k, nil}
   end
 
-  # The child on this process's own stdin, stdout and stderr (`:nouse_stdio`: the port talks
-  # over other descriptors), so a question it asks reaches the terminal and its output is
-  # not copied; its exit status, or 1 with a line when it cannot start.
+  # Its exit status, or 1 with a line when it cannot start.
   defp run(command, exe, args, env) do
     if executable?(exe) do
-      env = for {k, v} <- env, do: {String.to_charlist(k), if(v, do: String.to_charlist(v), else: false)}
-      port = Port.open({:spawn_executable, exe}, [:nouse_stdio, :exit_status, args: args, env: env])
-
-      receive do
-        {^port, {:exit_status, status}} -> status
-      end
+      attached(exe, args, env)
     else
       HubCli.warn("#{command}: could not run #{exe} (not there, or not a program)")
       1
@@ -173,6 +166,22 @@ defmodule HubControl do
       why = if is_struct(e, ErlangError) and is_atom(e.original), do: :file.format_error(e.original), else: Exception.message(e)
       HubCli.warn("#{command}: could not run #{exe} (#{why})")
       1
+  end
+
+  @doc """
+  Runs `exe args` with `env` (in `cd`, else here) on this process's own stdin, stdout and
+  stderr (`:nouse_stdio`: the port talks over other descriptors): a question it asks reaches the
+  terminal, and its output is not copied, so nothing here has to put characters together from
+  the bytes it comes in. Its exit status; raises when it cannot start.
+  """
+  def attached(exe, args, env, cd \\ nil) do
+    env = for {k, v} <- env, do: {String.to_charlist(k), if(v, do: String.to_charlist(v), else: false)}
+    opts = [:nouse_stdio, :exit_status, args: args, env: env] ++ if(cd, do: [cd: cd], else: [])
+    port = Port.open({:spawn_executable, exe}, opts)
+
+    receive do
+      {^port, {:exit_status, status}} -> status
+    end
   end
 
   # one word for a sh or zsh line, quoted unless plainly safe (a leading = is zsh's path lookup)
@@ -247,8 +256,8 @@ defmodule HubDoctor do
   defp present(v), do: v
 
   @doc """
-  Runs `exe args` in `cd` (nil: here) with `env`, its stdout passed on as it comes, its stderr
-  this process's own; its exit status. Its stdin is empty: the checks ask nothing, and a
+  Runs `exe args` in `cd` (nil: here) with `env` on this process's own stdout and stderr
+  (`HubControl.attached/4`); its exit status. Its stdin is empty: the checks ask nothing, and a
   question asked anyway (mix offering to install Hex in a checkout) must not wait forever on
   a pipe nobody writes to.
   """
@@ -265,12 +274,10 @@ defmodule HubDoctor do
         1
 
       true ->
-        opts = [into: IO.stream(:stdio, :line), env: env] ++ if(cd, do: [cd: cd], else: [])
-        {_, status} = System.cmd("/bin/sh", ["-c", ~S(exec "$0" "$@" </dev/null), exe | args], opts)
-        status
+        HubControl.attached("/bin/sh", ["-c", ~S(exec "$0" "$@" </dev/null), exe | args], env, cd)
     end
   rescue
-    e in [ErlangError, File.Error, ArgumentError] ->
+    e in [ErlangError, ArgumentError, UnicodeConversionError] ->
       HubCli.warn("doctor: could not run #{exe} (#{Exception.message(e)})")
       1
   end

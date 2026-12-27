@@ -1,7 +1,8 @@
 # Seconds each of the slowest test files took in a run on 2026-12-10, and "*" for every other
 # file (their average then). script/test-partitions.sh deals these out first, heaviest first,
 # each to the partition with the least so far; then the rest. A file missing here only costs
-# balance, never a test. To refresh: run script/test-partitions.sh -n 4 -- --slowest-modules 200
+# balance, never a test (file_name_encoding and folder_beyond_ascii: on 2026-12-26, each alone).
+# To refresh: run script/test-partitions.sh -n 4 -- --slowest-modules 200
 # (that sets --trace, so the run is slower; only for this), then
 #   cat tmp/test-partitions/4-*.log | awk '/ \([0-9.]+ms\)$/ { s = $NF; gsub(/[()ms]/, "", s) } /^ \[test\/.*\.exs\]$/ { f = $1; gsub(/[][]/, "", f); printf "%d %s\n", s / 1000 + 0.5, f }' | sort -rn | head -20
 231 test/hub/codex_push_test.exs
@@ -19,7 +20,9 @@
 15 test/hub/tail_test.exs
 13 test/hub/held_test.exs
 12 test/hub/hub_test.exs
+12 test/hub/file_name_encoding_test.exs
 11 test/hub/codex_shared_name_test.exs
 11 test/hub/answers_ack_test.exs
 11 test/hub/agents_folder_test.exs
+10 test/hub/folder_beyond_ascii_test.exs
 2 *

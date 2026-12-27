@@ -8,6 +8,19 @@ defmodule Hub.Test.Helpers do
   """
   def client, do: Path.join([Application.fetch_env!(:hub, :test_root), "client", "hub.exs"])
 
+  @doc """
+  The checkout's own bin/hub, copied below `tmp` with `client/0` as its script (a launcher starts
+  the one it finds beside itself): for a test of what the launcher gives the client.
+  """
+  def launcher(tmp) do
+    hub = Path.join(tmp, "checkout/bin/hub")
+    script = Path.join(tmp, "checkout/priv/hub/hub.exs")
+    Enum.each([hub, script], &File.mkdir_p!(Path.dirname(&1)))
+    File.cp!(Path.expand("../../bin/hub", __DIR__), hub)
+    File.cp!(client(), script)
+    hub
+  end
+
   # The client refuses to attach in a shared directory such as Linux's /tmp.
   def stand_in_path do
     root = Application.fetch_env!(:hub, :test_root)

@@ -35,17 +35,6 @@ defmodule Hub.FileNameEncodingTest do
     :ok
   end
 
-  # The checkout's own bin/hub, on the client the suite compiled once (the launcher starts the
-  # script it finds beside itself).
-  defp launcher(tmp) do
-    hub = Path.join(tmp, "checkout/bin/hub")
-    script = Path.join(tmp, "checkout/priv/hub/hub.exs")
-    Enum.each([hub, script], &File.mkdir_p!(Path.dirname(&1)))
-    File.cp!(Path.join(@root, "bin/hub"), hub)
-    File.cp!(client(), script)
-    hub
-  end
-
   defp hub(hub, args, locale, opts \\ []) do
     System.cmd(hub, ["--socket", Hub.Socket.socket_path() | args],
       env: @clean ++ locale,
@@ -128,11 +117,10 @@ defmodule Hub.FileNameEncodingTest do
   for {label, locale} <- @locales do
     @locale locale
 
-    test "#{label}: a text given as an argument reaches the ledger unchanged", %{tmp_dir: tmp} do
+    test "#{label}: a request, a note and an answer, as arguments, reach the ledger unchanged",
+         %{tmp_dir: tmp} do
       hub = launcher(tmp)
       for name <- ~w(boss w), do: {:ok, _} = Hub.register(%{name: name, kind: "session"})
-      # a line goes to a live session only
-      attach("w-live")
 
       assert {sent, 0} = hub(hub, ["--as", "boss", "ask", "w", @text], @locale)
       [_, id] = Regex.run(~r/call (\d+)/, sent)
@@ -142,13 +130,20 @@ defmodule Hub.FileNameEncodingTest do
       assert call.body == @text
       # the hub adds that the note above was not shown before the answer
       assert String.starts_with?(call.answer, @text)
+      assert "note" in for(%{kind: kind, body: @text} <- Hub.repo().all(Hub.Event), do: kind)
+    end
+
+    test "#{label}: a line and a channel post, as arguments, reach the ledger unchanged",
+         %{tmp_dir: tmp} do
+      hub = launcher(tmp)
+      {:ok, _} = Hub.register(%{name: "boss", kind: "session"})
+      # a line goes to a live session only
+      attach("w-live")
 
       assert {_, 0} = hub(hub, ["--as", "boss", "say", "w-live", @text], @locale)
-      assert [@text, @text] = for(call <- Hub.repo().all(Hub.Call), do: call.body)
-
+      assert [@text] = for(call <- Hub.repo().all(Hub.Call), do: call.body)
       assert {_, 0} = hub(hub, ["--as", "boss", "post", "#encoding", @text], @locale)
-      told = for %{kind: kind, body: @text} <- Hub.repo().all(Hub.Event), do: kind
-      assert "note" in told and "posted" in told
+      assert "posted" in for(%{kind: kind, body: @text} <- Hub.repo().all(Hub.Event), do: kind)
     end
 
     test "#{label}: a description, as an argument and in the environment", %{tmp_dir: tmp} do
@@ -203,6 +198,38 @@ defmodule Hub.FileNameEncodingTest do
       assert away =~ "hubd: hub not ready at #{there}x: "
       assert {out, 1} = release_vm("Hub.ReleaseCLI.main(System.argv())", [@text], @locale)
       assert out =~ ~s(unknown task "#{@text}"\n)
+    end
+  end
+
+  # Without this every test above would pass on macOS with the flags gone.
+  test "a VM without the flag takes file names for Latin-1 where there is no locale" do
+    code = "IO.puts(:file.native_name_encoding())"
+    assert System.cmd("elixir", ["-e", code], env: @no_locale) == {"latin1\n", 0}
+  end
+
+  # Only Linux has such a folder. Erlang does not start in one, it hangs (its code server gets
+  # an error for the folder's name), so the launchers look before they start it.
+  test "in a folder whose name is not UTF-8 a command says so, and a hook ends with nothing said" do
+    why =
+      "hub: cannot run in this folder: its name is not valid UTF-8. Run hub from another folder\n"
+
+    # the shell's own cd, by which the launcher learns the folder's name
+    inside = ~S[cd() { PWD=$(printf '/tmp/a\377b'); }; . "$0"]
+
+    # in an 8-bit locale the byte is a letter
+    for launcher <- ~w(bin/hub rel/overlays/bin/hub), locale <- [nil, "en_US.ISO8859-1"] do
+      run = fn args ->
+        System.cmd("sh", ["-c", inside, Path.join(@root, launcher) | args],
+          env: [{"LC_ALL", locale}],
+          stderr_to_stdout: true
+        )
+      end
+
+      assert {launcher, run.(~w(--as w inbox))} == {launcher, {why, 1}}
+      assert {launcher, run.(~w(antigravity-hook --listen))} == {launcher, {"{}\n", 0}}
+
+      for args <- ["--as w wait-hook", "codex-hook", "opencode-hook ses_1", "opencode-listen"],
+          do: assert({launcher, args, run.(String.split(args))} == {launcher, args, {"", 0}})
     end
   end
 

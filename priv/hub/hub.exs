@@ -1378,6 +1378,15 @@ defmodule HubCli do
     end
   end
 
+  @doc """
+  A path another program gave (git, lsof, a harness's JSON), as File.cwd/0 would give it, so
+  the two can be compared. macOS keeps a name as it was written, "č" as one character or as a
+  "c" and a caron, and finds the file by either; OTP gives every name in the first form there,
+  the others give the one that is kept. Elsewhere the two are two files: unchanged.
+  """
+  def composed(path),
+    do: if(:os.type() == {:unix, :darwin}, do: String.normalize(path, :nfc), else: path)
+
   # A relative PATH entry is controlled by the client's current directory.
   @doc false
   def on_absolute_path(program) do
@@ -1410,7 +1419,7 @@ defmodule HubCli do
     case Task.yield(task, 2_000) || Task.shutdown(task, :brutal_kill) do
       {:ok, {out, 0}} ->
         case out |> String.split("\n", trim: true) |> Enum.filter(&(Path.type(&1) == :absolute)) do
-          [common, top] -> {:ok, [common, top]}
+          [_common, _top] = paths -> {:ok, Enum.map(paths, &composed/1)}
           _ -> :error
         end
 
