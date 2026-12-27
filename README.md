@@ -153,7 +153,7 @@ The same request is still waiting across the restart. Answer it as above and `st
 | `hub tail` | Stream live switchboard traffic across sessions |
 | `hub held` | List calls paused for a human decision |
 | `hub doctor` | Check the socket, versions and hooks, and warn if the hub runs inside an agent session (read-only) |
-| `hub stats` | See usage and unanswered calls. Group results with `--by day`, `--by name` or `--by problem` |
+| `hub stats` | See usage and unanswered calls. Group results with `--by day`, `--by name` or `--by problem`; `--share` gives numbers without names to show to others |
 | `hubd start` / `hubd stop` | Start or cleanly stop the hub |
 
 When piped, `hub agents` returns short JSON rows and counts most offline names instead of listing them. For scripts, use `hub agents --json` for full rows or `hub agents --all --json` to include every name.
