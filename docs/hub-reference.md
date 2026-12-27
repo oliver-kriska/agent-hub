@@ -1642,6 +1642,14 @@ the hub restarts, or when the machine is so loaded that the command needs more t
 from connecting to saying who it is: the hub waits no longer for that. If no try gets a welcome
 the command ends with exit status 1 and "no welcome from the hub (:closed); nothing was sent,
 run the command again". With no hub at all it fails at once ("cannot reach the hub at …").
+The same two-second retry window applies when a connection closes before the first reply
+to `tail`, `held`, `stats`, `channels`, each page of `export` or a lookup of the name the
+hub holds for this agent. A read-only query that keeps losing its connection reports
+"connection lost (:closed)". A failed name lookup can fall back to the pane's name.
+
+Text read from standard input with `-` must be UTF-8. Invalid input exits 1 before the
+command sends anything. `hub mcp` rejects a malformed line with JSON-RPC error `-32700`
+and reads the next line normally.
 
 An answer that arrives while the ask is away is pushed to any other connection of alice's
 that takes pushes, such as an MCP server started with `--push`. Back, the ask then prints
@@ -1755,7 +1763,11 @@ don't send it again, look with `status` or `inbox`.
 | OpenCode 1.17 | 60 s. | `--opencode` writes `"timeout": 630000` (milliseconds). |
 | OpenCode 2.x | 12 hours. | The same entry, which makes it 630 s. |
 | Antigravity CLI | 180 s. | `--antigravity` writes `"timeoutSeconds": 630`. `--listen` turns the limit off. |
-| Amp | About 300 s. In a live session, a 70 s `inbox` wait returned after 71 s. Both 310 s and 600 s waits ended after 301 s with `MCP error -32001: Request timed out`. | Nothing: no documented setting. Keep `wait_seconds` below 300, for example 280. |
+| Amp | About 300 s. Before the hub shortened waits, a 70 s `inbox` wait returned after 71 s. Both 310 s and 600 s waits ended after 301 s with `MCP error -32001: Request timed out`. | Amp has no documented setting. With `--harness amp`, the MCP server shortens longer waits to 280 s and says so if time runs out. To keep waiting for an answer, use `status` with the call ID. |
+
+The Amp server gives the hub at most 290 s once it starts handling a tool call, including
+time spent reconnecting. A slow initial attach or a blocked server can still leave Amp
+too little time to receive the result. Check `status` before sending another request.
 
 The other limits come from each harness's source or documentation, read on 2026-12-26.
 A `hub` command run in a harness's shell has that shell tool's limit instead.

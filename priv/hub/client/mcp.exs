@@ -1,6 +1,8 @@
 defmodule HubMcp do
   @moduledoc false
   @reconnect_ms 2_000
+  @amp_wait_s 280
+  @amp_grace_ms 10_000
 
   # The description the Amp plugin gives the client it starts for a desktop thread (its title),
   # in the environment rather than the arguments, which every user's `ps` shows.
@@ -67,7 +69,7 @@ defmodule HubMcp do
   # JSON.decode/1 returns its parse errors but raises on some lines (SystemLimitError on an
   # integer of over a million digits); such a line is one this server cannot read either.
   defp decode(line) do
-    JSON.decode(line)
+    if String.valid?(line), do: JSON.decode(line), else: {:error, :utf8}
   rescue
     _ -> {:error, :raised}
   end
@@ -336,8 +338,9 @@ defmodule HubMcp do
     end
   end
 
-  defp stdin_loop(parent) do
-    case IO.read(:stdio, :line) do
+  @doc false
+  def stdin_loop(parent) do
+    case IO.binread(:stdio, :line) do
       line when is_binary(line) -> send(parent, {:stdin, line}); stdin_loop(parent)
       _ -> send(parent, :eof)
     end
@@ -539,7 +542,7 @@ defmodule HubMcp do
       Map.new(keep, fn {ref, id} ->
         stop = min(state.untils[ref], now + HubCli.rewait_ms())
 
-        {ref, %{id: id, call_id: state.accepted[ref], until: state.untils[ref], warning: state.warnings[ref],
+        {ref, %{id: id, call_id: state.accepted[ref], until: state.untils[ref], warning: state.warnings[ref], note: state.notes[ref],
                 timer: Process.send_after(self(), {:rewait_over, ref}, stop - now)}}
       end)
 
@@ -594,8 +597,10 @@ defmodule HubMcp do
 
         if k.until - now >= 1_000 and HubCli.send_line(st.sock, %{"type" => "tool", "ref" => ref, "name" => "await", "args" => args, "ack" => true, "ends_on" => ["held"]}) == :ok do
           st = if k.warning, do: put_in(st.warnings[ref], k.warning), else: st
+          st = if k.note, do: put_in(st.notes[ref], k.note), else: st
 
-          call_deadline(ref, "await", args)
+          # A resumed wait gets only its remaining time, not a fresh Amp budget.
+          call_deadline(ref, "await", args, st.harness == "amp" && k.until + @amp_grace_ms)
 
           %{st | pending: Map.put(st.pending, ref, k.id), accepted: Map.put(st.accepted, ref, k.call_id),
                  awaits: Map.put(st.awaits, ref, k.call_id), acks: MapSet.put(st.acks, ref), next: st.next + 1}
@@ -770,6 +775,8 @@ defmodule HubMcp do
         state
 
       {:ok, %{"method" => "tools/call", "id" => id, "params" => %{} = p}} ->
+        # Count a reconnect against the client's limit too. Leave ten seconds for Amp.
+        limit = state.harness == "amp" && System.monotonic_time(:millisecond) + @amp_wait_s * 1_000 + @amp_grace_ms
         # an unknown tool is answered without touching the hub
         state =
           if known?(state, p["name"]),
@@ -841,6 +848,15 @@ defmodule HubMcp do
                   {args, state}
               end
 
+            # Shorten only an actual wait, before deriving its ack, retry and client timers.
+            {args, state} =
+              if state.harness == "amp" and p["name"] in ~w(ask inbox status) and is_map(args) and
+                   not is_float(args["wait_seconds"]) and wait_ms(args["wait_seconds"]) > @amp_wait_s * 1_000 do
+                {Map.put(args, "wait_seconds", @amp_wait_s), put_in(state.notes[ref], {:amp_wait, p["name"]})}
+              else
+                {args, state}
+              end
+
             # under Codex's shared app server, or inside another agent, `whoami` says why its
             # name is the folder's
             note = p["name"] == "whoami" && plan_note(state)
@@ -857,7 +873,7 @@ defmodule HubMcp do
                    not (is_map(args) and is_integer(args["wait_seconds"]) and args["wait_seconds"] > 0),
                 do: put_in(state.notes[ref], HubName.desktop_ask_note(state.name)),
                 else: state
-            state = if p["name"] == "ask" and is_map(args), do: until(state, ref, args["wait_seconds"]), else: state
+            state = if p["name"] == "ask" and is_map(args), do: until(state, ref, args["wait_seconds"], limit), else: state
 
             # an inbox or ask that waits is confirmed (`ack`) once its result is written, so a cancel that
             # came first takes nothing (an older hub skips the key and marks at its write); one that
@@ -885,7 +901,7 @@ defmodule HubMcp do
               _ ->
                 acks = if ack?, do: MapSet.put(state.acks, ref), else: state.acks
                 listens = if p["name"] == "listen", do: MapSet.put(state.listens, ref), else: state.listens
-                call_deadline(ref, p["name"], args)
+                call_deadline(ref, p["name"], args, limit)
                 %{state | pending: Map.put(state.pending, ref, id), next: state.next + 1, acks: acks, listens: listens}
             end
         end
@@ -1023,10 +1039,10 @@ defmodule HubMcp do
             text = Enum.join(shown_parts(parts, error? and r["kept"] != true) ++ [text], "\n\n")
             text = if is_binary(warning), do: text <> "\n\nNote: " <> warning, else: text
             {note, notes} = Map.pop(state.notes, ref)
-            text = if note && not error?, do: text <> "\n\nNote: " <> note, else: text
+            text = if is_binary(note) and not error?, do: text <> "\n\nNote: " <> note, else: text
             text = Enum.join([text | state.news], "\n\nNote: ")
             state = %{state | warnings: warnings, notes: notes, afters: afters, news: []}
-            result(id, text, error?)
+            result(id, text, error?, r["timed_out"] == true && note)
             if listen?, do: Enum.each(state.listen_also, &result(&1, text, error?))
             state = if listen?, do: %{state | listen_also: []}, else: state
             if ref in state.acks, do: HubCli.send_line(state.sock, %{"type" => "ack", "ref" => ref})
@@ -1087,15 +1103,17 @@ defmodule HubMcp do
   @call_ms 180_000
   @call_grace_ms 60_000
 
-  defp call_deadline(_ref, "listen", _args), do: :ok
+  defp call_deadline(ref, name, args, limit \\ nil)
+  defp call_deadline(_ref, "listen", _args, _limit), do: :ok
 
-  defp call_deadline(ref, _name, args) do
+  defp call_deadline(ref, _name, args, limit) do
     ms =
       case wait_ms(is_map(args) && args["wait_seconds"]) do
         0 -> call_ms(@call_ms)
         wait -> wait + call_ms(@call_grace_ms)
       end
 
+    ms = if limit, do: min(ms, max(0, limit - System.monotonic_time(:millisecond))), else: ms
     Process.send_after(self(), {:call_over, ref}, ms)
     :ok
   end
@@ -1103,7 +1121,7 @@ defmodule HubMcp do
   defp wait_ms(w) when is_number(w) and w > 0, do: min(trunc(w), 600) * 1_000
 
   defp wait_ms(w) when is_binary(w) do
-    case Integer.parse(w) do
+    case Integer.parse(String.trim(w)) do
       {n, ""} -> wait_ms(n)
       _ -> 0
     end
@@ -1140,10 +1158,12 @@ defmodule HubMcp do
   end
 
   # when a waiting `ask`'s own time ends (the hub's cap is 600 s): how long a re-wait may last
-  defp until(state, ref, ws) when is_integer(ws) and ws > 0,
-    do: put_in(state.untils[ref], System.monotonic_time(:millisecond) + min(ws, 600) * 1_000)
+  defp until(state, ref, ws, limit) when is_integer(ws) and ws > 0 do
+    stop = System.monotonic_time(:millisecond) + min(ws, 600) * 1_000
+    put_in(state.untils[ref], if(limit, do: min(stop, limit - @amp_grace_ms), else: stop))
+  end
 
-  defp until(state, _ref, _ws), do: state
+  defp until(state, _ref, _ws, _limit), do: state
 
   # A waited `ask`'s warning comes with `accepted` and goes out with the tool's result. With the
   # callees' sentences in it (`callee`, `callees`: where each stood, `Hub.Tools.callee/2`), it
@@ -1189,13 +1209,26 @@ defmodule HubMcp do
     end
   end
 
-  defp result(id, text, error?), do: respond(id, %{"content" => [%{"type" => "text", "text" => text}], "isError" => error?})
+  defp result(id, text, error?, note \\ nil) do
+    # Leave the first block (often JSON) intact.
+    extra =
+      case note do
+        {:amp_wait, tool} when not error? ->
+          why = "Amp ends tool calls after about 300 seconds, so the hub shortened this wait to #{@amp_wait_s} seconds."
+          next = if tool == "inbox", do: "", else: " For each request still open, wait on with `status` and its `call_id`. Do not send it again."
+          [%{"type" => "text", "text" => why <> next}]
+        _ -> []
+      end
+    respond(id, %{"content" => [%{"type" => "text", "text" => text} | extra], "isError" => error?})
+  end
+
   defp respond(id, result), do: out(%{"jsonrpc" => "2.0", "id" => id, "result" => result})
 
   # A failed stdout ends the transport. Do not send an error down the same pipe
   # (safely/3), or acknowledge a push that could not be written.
   def out(map) do
-    case :io.request(:standard_io, {:put_chars, :unicode, [JSON.encode!(map), "\n"]}) do
+    # Pass a binary: :io.request converts a latin1 list to UTF-8 a second time.
+    case :io.request(:standard_io, {:put_chars, :latin1, JSON.encode!(map) <> "\n"}) do
       :ok -> :ok
       {:error, _} -> fatal("write failed")
     end

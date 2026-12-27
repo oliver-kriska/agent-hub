@@ -310,6 +310,10 @@ defmodule HubCli do
       args == ["doctor"] -> HubDoctor.run(socket, opts)
       args == ["mcp"] ->
         preload()
+        # stdin and stdout share a device. Keep UTF-8 bytes intact in both directions;
+        # changing this device's encoding also changes stderr on OTP 29.
+        :io.setopts(:standard_io, encoding: :latin1)
+        :io.setopts(:standard_error, encoding: :unicode)
         HubMcp.watch_main()
         # One server serves several conversations. Each call must identify its own session.
         if opts[:harness] in ~w(antigravity opencode),
@@ -873,11 +877,21 @@ defmodule HubCli do
     end
   end
 
-  # A pipe whose command printed nothing (it failed, or its file was not there) sends nothing:
-  # `IO.read/2` gives `:eof` for it, which would go out as the word "eof".
+  # Read bytes before the tty driver can reinterpret invalid input or drop a partial
+  # character at EOF. Restore the shared device before printing any result.
   defp text("-") do
-    case IO.read(:stdio, :eof) do
-      t when is_binary(t) -> if String.trim(t) == "", do: die("nothing on stdin; nothing was sent"), else: t
+    :io.setopts(:standard_io, encoding: :latin1)
+    input = IO.binread(:stdio, :eof)
+    :io.setopts(:standard_io, encoding: :unicode)
+
+    case input do
+      t when is_binary(t) ->
+        cond do
+          not String.valid?(t) -> die("stdin is not valid UTF-8; nothing was sent")
+          String.trim(t) == "" -> die("nothing on stdin; nothing was sent")
+          true -> t
+        end
+
       :eof -> die("nothing on stdin; nothing was sent")
       {:error, why} -> die("stdin could not be read (#{inspect(why)}); nothing was sent")
     end
@@ -1009,6 +1023,37 @@ defmodule HubCli do
         {:ok, sock} -> sock
         {:error, _} -> connect_again(socket, until)
       end
+    end
+  end
+
+  # Read-only queries have no attach. As with attach, give the first close its own
+  # two seconds. Only a tail keeps reading after the first reply.
+  def read_query(socket, %{"type" => type} = line) do
+    case connect(socket) do
+      {:ok, sock} ->
+        retry_closed(socket, sock, fn sock ->
+          if why = trust_error(socket), do: die(untrusted(socket, why))
+          reply = with :ok <- send_line(sock, line), do: recv(sock, 60_000)
+
+          case reply do
+            {:ok, %{"type" => "tail_welcome"} = welcome} when type == "tail" -> {:ok, welcome, sock}
+            _ -> :gen_tcp.close(sock); reply
+          end
+        end)
+
+      {:error, reason} when type == "tail" -> {:unreachable, reason}
+      {:error, reason} -> die(unreachable(socket, reason))
+    end
+  end
+
+  # The caller closes each failed socket and checks trust on every new connection.
+  def retry_closed(socket, sock, query, until \\ nil) do
+    case query.(sock) do
+      {:error, reason} = closed when reason in [:closed, @closed_early] ->
+        until = until || attach_until()
+        if next = connect_again(socket, until), do: retry_closed(socket, next, query, until), else: closed
+
+      reply -> reply
     end
   end
 

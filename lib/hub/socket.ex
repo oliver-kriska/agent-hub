@@ -646,7 +646,8 @@ defmodule Hub.Conn do
 
         case db_safely("ask", fn -> {:reply, Hub.Tools.answers_text(wait), false} end) do
           {:reply, {text, worst}, _} ->
-            sent? = result(state.sock, ref, text, false, %{"status" => worst}) == :ok
+            extra = %{"status" => worst, "timed_out" => true}
+            sent? = result(state.sock, ref, text, false, extra) == :ok
             {:noreply, hold_answers(state, ref, wait, sent?)}
 
           {:reply, text, error?} ->
@@ -671,7 +672,9 @@ defmodule Hub.Conn do
               send_inbox(state, ref, text, batch, wait[:ack])
 
             {:reply, text, error?} ->
-              result(state.sock, ref, text, error?)
+              # An empty inbox or a still-open ask. A call that closed at the deadline
+              # has its final status in `extra` below instead.
+              result(state.sock, ref, text, error?, %{"timed_out" => not error?})
               state
 
             {:reply, text, error?, extra} ->

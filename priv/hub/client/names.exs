@@ -759,27 +759,22 @@ defmodule HubName do
   # `refused`: what any refusal but the hub's "no name is bound" gives (a command goes on as
   # with none: its own attach then says what is wrong)
   #
-  # Closed before its welcome: asked once more, at once. This is often a client's first attach,
-  # held up by lookups that the second has from memory (`HubCli.attach!/3`); taken for no answer,
-  # the client would go on with the pane's name though the hub holds another for this agent.
+  # Retry a close before the welcome. A failed first connect, a busy hub or closes
+  # beyond the retry window still give :down: settle/2 may then use the pane's name.
   defp bound(socket, plan, only \\ true, attach_ms \\ 60_000, refused \\ :none) do
-    with :closed <- ask_bound(socket, plan, only, attach_ms, refused),
-         :closed <- ask_bound(socket, plan, only, attach_ms, refused),
-         do: :down
-  end
-
-  defp ask_bound(socket, plan, only, attach_ms, refused) do
     with nil <- HubCli.socket_path_error(socket),
          {:ok, sock} <- :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false], min(5_000, attach_ms)) do
       a = %{harness: "cli", register: false, bound_only: only, quiet: true, attach_ms: attach_ms}
-      result = HubCli.attach_plan(sock, socket, plan, a)
-      :gen_tcp.close(sock)
+      result = HubCli.retry_closed(socket, sock, fn sock ->
+        reply = HubCli.attach_plan(sock, socket, plan, a)
+        :gen_tcp.close(sock)
+        reply
+      end)
 
       case result do
         {:ok, name, _} -> {:ok, name}
         {:error, why} when is_binary(why) ->
           cond do
-            why == "no welcome from the hub (:closed)" -> :closed
             HubCli.retry_attach?(why) -> :down
             String.contains?(why, "no name is bound") -> :none
             true -> refused

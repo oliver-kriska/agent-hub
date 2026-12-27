@@ -23,6 +23,68 @@ defmodule Hub.McpReconnectTest do
     :ok
   end
 
+  test "only Amp shortens waits over 280 seconds and leaves the result intact" do
+    hub = fake_hub("mcp-limit")
+    port = mcp(hub, ["--harness", "amp"])
+    sock = attach_line()
+    send_line(sock, %{"type" => "welcome", "name" => "again", "status_wait" => true})
+
+    # Answer at the wire rather than sleeping through the harness's five-minute limit.
+    for {id, name, args, expected} <- [
+          {8, "ask", %{"to" => "w", "request" => "q", "wait_seconds" => 600}, 280},
+          {9, "inbox", %{"wait_seconds" => 600}, 280},
+          {10, "status", %{"call_id" => 8, "wait_seconds" => 600}, 280},
+          {1, "status", %{"call_id" => 8, "wait_seconds" => 281}, 280},
+          {2, "ask", %{"to" => "w", "request" => "q", "wait_seconds" => 600}, 280},
+          {3, "inbox", %{"wait_seconds" => " 310 "}, 280},
+          {4, "inbox", %{"wait_seconds" => 280}, 280},
+          {5, "status", %{"call_id" => 8, "wait_seconds" => 50}, 50},
+          {6, "status", %{"call_id" => 8, "wait_seconds" => 310.5}, 310.5}
+        ] do
+      call(port, id, name, args)
+      assert {:ok, line} = :gen_tcp.recv(sock, 0, child_wait_ms())
+      assert %{"name" => ^name, "ref" => ref, "args" => sent} = JSON.decode!(line)
+      assert sent == Map.put(args, "wait_seconds", expected)
+      timed_out = id < 7
+      text = JSON.encode!(%{"call_id" => 8, "timed_out" => timed_out})
+
+      send_line(sock, %{
+        "type" => "tool_result",
+        "ref" => ref,
+        "timed_out" => timed_out,
+        "text" => text,
+        "is_error" => false
+      })
+
+      assert {%{"isError" => false, "content" => [%{"text" => ^text} | notes]}, 0} =
+               result(port, id, &close/1)
+
+      if id in 1..3 do
+        assert [%{"type" => "text", "text" => note}] = notes
+        assert note =~ "Amp" and note =~ "300" and note =~ "280"
+
+        if name == "inbox" do
+          refute note =~ "call_id"
+        else
+          assert note =~ "still open" and note =~ "status" and note =~ "call_id"
+        end
+      else
+        assert notes == []
+      end
+
+      if name in ["ask", "inbox"] do
+        assert {:ok, ack} = :gen_tcp.recv(sock, 0, child_wait_ms())
+        assert %{"type" => "ack", "ref" => ^ref} = JSON.decode!(ack)
+      end
+    end
+
+    other = mcp(hub, ["--harness", "claude"])
+    other_sock = welcome(attach_line())
+    call(other, 7, "inbox", %{"wait_seconds" => 600})
+    assert %{"args" => %{"wait_seconds" => 600}} = tool_line(other_sock)
+    assert {%{"content" => [%{"text" => "ok"}]}, 0} = result(other, 7, &close/1)
+  end
+
   test "closed before the welcome: again after 2 s, then not within 5 s, and at once for a tool call" do
     hub = fake_hub("mcp-again")
     port = mcp(hub)
@@ -232,14 +294,14 @@ defmodule Hub.McpReconnectTest do
     msg
   end
 
-  defp mcp(socket) do
+  defp mcp(socket, flags \\ []) do
     port =
       Port.open({:spawn_executable, System.find_executable("elixir")}, [
         :binary,
         :exit_status,
         {:line, 1_000_000},
         env: [{~c"HUB_NAME", false}, {~c"REX_BLOCK", false}, {~c"REX_SESSION", false}],
-        args: [@client, "mcp", "--as", "again", "--socket", socket]
+        args: [@client, "mcp", "--as", "again", "--socket", socket] ++ flags
       ])
 
     {:os_pid, os_pid} = Port.info(port, :os_pid)
@@ -288,8 +350,8 @@ defmodule Hub.McpReconnectTest do
 
   defp lines_to(test, conv) do
     receive do
-      {:io_request, from, ref, {:put_chars, :unicode, chars}} ->
-        line = chars |> IO.chardata_to_string() |> String.trim_trailing("\n")
+      {:io_request, from, ref, {:put_chars, :latin1, bytes}} ->
+        line = String.trim_trailing(bytes, "\n")
         send(test, {conv, {:data, {:eol, line}}})
         send(from, {:io_reply, ref, :ok})
 
