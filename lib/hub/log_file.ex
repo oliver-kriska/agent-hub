@@ -137,6 +137,7 @@ defmodule Hub.LogFile do
   # itself: a module nested in one of these (a `Hub.Proc.Something`) is not on the list.
   @full_text [
     Hub.LogFile,
+    Hub.GarbledHome,
     Hub.PrivateData,
     Hub.Release,
     Hub.Proc,

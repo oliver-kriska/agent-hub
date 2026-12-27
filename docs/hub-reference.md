@@ -2785,7 +2785,9 @@ What it looks at:
   manual upgrade steps ([Upgrading](#upgrading)), how many, how much room they take and their
   names; the hub never removes them, so remove the ones you no longer need. The copies the
   hub makes itself at a migration (`hub.db.<version>.bak`) are not counted: it removes the
-  older ones itself.
+  older ones itself. `data.garbled` (Linux): an older hub's calls and names are in a folder
+  with a garbled name (see [Upgrading](#upgrading)); the fix line has the command that brings
+  them back.
 - **Where you run it.** Whether `hub listen off` covers the current folder, and whether
   `HUB_LISTEN=off` is set. And the name a `hub` command run there would get, and from
   where (`caller.name`): `--as` (`hub --as NAME doctor`); in a terminal of the Antigravity
@@ -2898,6 +2900,12 @@ To upgrade, repeat just the download and install block with `V` set to the new v
 Keep the previous directory. The running hub sees the new `current` on two checks
 30 seconds apart, waits for running turns, then hands over. Check `hub --version`.
 Neither the service nor the clients need new paths.
+
+A Linux hub before 0.1.13 that ran without a UTF-8 locale misread a path beyond ASCII in
+`HUB_HOME` or `XDG_DATA_HOME`: for `/srv/dáta` it kept its data in `/srv/dÃ¡ta`. Later
+versions use the right folder and move nothing. As long as the old one holds a `hub.db`,
+`hubd start` and the log name both folders and the command that brings the calls and names
+back, and so does `hub doctor`.
 
 For the Mac archive, run this from `~/.local/agent-hub` with `V` set to the new version. Download and verify the
 archive before touching `current` or stopping the running hub:

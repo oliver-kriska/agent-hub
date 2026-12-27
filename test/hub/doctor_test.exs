@@ -1696,6 +1696,31 @@ defmodule Hub.DoctorTest do
                "1 database copy made by hand in #{ctx.data} takes under 0.1 MB: hub.db.before-0.1.0-pre.36"
     end
 
+    test "an older hub's ledger in a folder with a garbled name: both names and the command",
+         ctx do
+      data = Path.join(ctx.home, "dáta-č")
+      # each byte of the name as a character of its own ("č" gives a control character)
+      old = Path.join(ctx.home, :unicode.characters_to_binary("dáta-č", :latin1, :utf8))
+      write!(Path.join(data, "hub.db"), "new")
+      write!(Path.join(old, "hub.db"), "old")
+
+      check =
+        by_id(
+          Hub.Doctor.checks(opts(ctx, %{data_dir: data, os: {:unix, :linux}})),
+          "data.garbled"
+        )
+
+      assert check.status == :warn
+      assert check.found =~ "calls and names in ~/dÃ¡ta-Ä?: "
+      assert check.found =~ "read the name of ~/dáta-č wrongly"
+
+      # the home as ~ in the command too, and it runs
+      refute check.fix =~ ctx.home
+      [_, command] = Regex.run(~r/run `(.+?)`/, check.fix)
+      assert {"", 0} = System.cmd("sh", ["-c", command], env: [{"HOME", ctx.home}])
+      assert File.read!(Path.join(data, "hub.db")) == "old"
+    end
+
     test "a data folder that is not there: no line", ctx do
       assert data_lines(Hub.Doctor.checks(opts(ctx, %{data_dir: Path.join(ctx.tmp_dir, "none")}))) ==
                []

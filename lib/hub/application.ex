@@ -54,7 +54,10 @@ defmodule Hub.Application do
 
       # Hub.Socket listens in its init: with the tree up, the hub takes connections.
       started ->
-        if release_hub?, do: Hub.Release.say_up()
+        if release_hub? do
+          Hub.Release.say_up()
+          Hub.GarbledHome.say()
+        end
 
         started
     end

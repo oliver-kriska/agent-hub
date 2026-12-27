@@ -304,6 +304,23 @@ if [ "$target" = runtime ]; then
   answer 'hub without a locale: č … 漢字'
   stop
 
+  # The same ledger where a hub before 0.1.13 kept it: each byte of the "č" as a character of
+  # its own. The new hub starts empty, says so, and the command it prints brings the call back.
+  mv "$data" "$HOME/$(printf 'override-\303\204\302\215')"
+  start "$new"
+  if "$hub" --as t-a status "$call" >out 2>&1; then fail "the new ledger knows call $call"; fi
+  "$hub" doctor --json >report
+  grep -qF data.garbled report || fail "$(cat report)"
+  stop
+  back=$(sed -n 's/.*stop the hub, run `\(.*\)`, then start it again.*/\1/p' start.log)
+  [ -n "$back" ] || fail 'no line about the garbled folder'
+  sh -c "$back"
+  start "$new"
+  kept=$("$hub" --as t-a status "$call")
+  echo "$kept" | grep -qF 'hub without a locale: č … 漢字' || fail "$kept"
+  if grep -qF 'an older hub kept its calls' start.log; then fail 'still says so'; fi
+  stop
+
   export HUB_HOME="$HOME/override"
   data=$HUB_HOME
   start "$new"

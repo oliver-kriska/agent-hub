@@ -822,12 +822,23 @@ defmodule Hub.Doctor do
   # Lines only for what is there to clear away; the folder's size on its own is no warning.
   defp data(%{data_dir: dir} = opts) when is_binary(dir) do
     case File.ls(dir) do
-      {:ok, names} -> crash_dump(dir, opts.home) ++ copies(dir, names)
+      {:ok, names} -> garbled(dir, opts) ++ crash_dump(dir, opts.home) ++ copies(dir, names)
       {:error, _} -> []
     end
   end
 
   defp data(_opts), do: []
+
+  defp garbled(dir, opts) do
+    case Hub.GarbledHome.find(dir, os: opts[:os]) do
+      nil ->
+        []
+
+      garbled ->
+        {found, fix} = Hub.GarbledHome.words(dir, garbled, opts.home)
+        [check("data.garbled", :warn, found, fix)]
+    end
+  end
 
   defp crash_dump(dir, home) do
     path = Path.join(dir, @dump)
