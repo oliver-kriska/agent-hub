@@ -14,7 +14,9 @@ defmodule Hub.ClientLocaleTest do
   # within latin1 (é), beyond it (č, …), and beyond 16 bits
   @text "é č … 🙂"
 
-  @no_locale [{"LANG", nil}, {"LC_ALL", nil}, {"LC_CTYPE", nil}, {"ELIXIR_ERL_OPTIONS", nil}]
+  # We start elixir directly. Keep bin/hub's +fnui so Linux does not warn on stderr
+  # about latin1 file names. The client still has to set the encoding of its streams.
+  @no_locale [{"LANG", nil}, {"LC_ALL", nil}, {"LC_CTYPE", nil}, {"ELIXIR_ERL_OPTIONS", "+fnui"}]
   @locales [{"no locale", @no_locale}, {"LANG=C", [{"LANG", "C"} | tl(@no_locale)]}]
 
   # nothing from the surroundings picks a name or turns listening off
