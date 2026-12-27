@@ -1488,8 +1488,9 @@ restarted. Add `--allow-tools` if you do not want to be asked for the new tool.
   it: take that line out first (a -1 of your own is fine). In an entry that already listens,
   `hub setup --antigravity --listen` sets another `timeoutSeconds`, or a missing one, back to
   -1 (`--dry-run` shows it first). Without a flag setup keeps to the choice it recorded; with
-  none recorded, `--antigravity` turns listening off and says so. Any other change of yours there is refused, and the entry
-  stays as it is. It is one setting per server: it is
+  none recorded, to the entry: one that listens goes on listening, and `--antigravity`
+  records that. Only `--listen` and `--no-listen` change it. Any other change of yours there
+  is refused, and the entry stays as it is. It is one setting per server: it is
   off for every hub tool call of that `agy` and for connecting. The hub's server bounds its other calls itself: a call the hub does not answer ends with an error after
   180 seconds, a waiting one (`inbox`, `ask` or `status` with `wait_seconds`) after its wait plus 60
   (the hub tools of every harness, from this release; not the `hub` command).

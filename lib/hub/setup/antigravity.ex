@@ -212,6 +212,17 @@ defmodule Hub.Setup.Antigravity do
     end
   end
 
+  @doc "Whether this install's own entry in mcp_config.json listens, whatever its timeoutSeconds."
+  def listens?(opts) do
+    entry = fn doc ->
+      with {:ok, servers} <- servers(doc),
+           {:ok, entry} <- fetch(servers, "hub"),
+           do: listening?(entry, opts.client)
+    end
+
+    state(mcp_path(opts), entry) == true
+  end
+
   # the `--listen` entry of this client, whatever its timeoutSeconds
   defp listening?(%OrderedObject{} = entry, client),
     do: same?(delete(entry, "timeoutSeconds"), delete(server(client, true), "timeoutSeconds"))
@@ -370,7 +381,7 @@ defmodule Hub.Setup.Antigravity do
   # this install's entry with or without `--listen`: the other form is replaced by the one
   # chosen (turning listening on or off; off, a limit of the user's own stays), an earlier
   # setup's gets the limit it lacks (`:limit` in the notes), the `--listen` form its -1 back
-  # (`{:listen_limit, was}`) or, with listening not chosen, the plain form (`:listen_off`);
+  # (`{:listen_limit, was}`) or, with `--no-listen`, the plain form (`:listen_off`);
   # anything else that differs is refused; so is `--listen` over a number of the user's own in
   # the plain form, which it would have to turn off (their -1 is what it writes itself)
   defp add_server(doc, client, listen) do
@@ -1056,7 +1067,7 @@ defmodule Hub.Setup.Antigravity do
 
     cond do
       switch? and listen?(opts) ->
-        "#{opts.command} --antigravity turns listening on again, as an earlier setup recorded it. " <>
+        "#{opts.command} --antigravity turns listening on again, as an earlier setup chose it. " <>
           "Removal flag: --remove-antigravity."
 
       switch? ->
