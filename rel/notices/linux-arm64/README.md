@@ -49,8 +49,8 @@ RSA Security Inc. Public-Key Cryptography Standards (PKCS), `PKCS-3.asn1` and
 Reserved. Copyright Ericsson AB 2010-2025 and 2011-2025, respectively. See the two
 `otp/LicenseRef-RSA-*` permission texts.
 
-The [Exqlite arm64 NIF](https://github.com/elixir-sqlite/exqlite/releases/download/v0.43.0/exqlite-nif-2.17-aarch64-linux-gnu-0.43.0.tar.gz)
-has compressed SHA-256 `15985370538ae5dc0079e0bf5ef66d1400b3a196acfc41893fa38339bd5b9664`
-from the locked package's `checksum.exs`. It embeds public-domain SQLite 3.54.1.
+The [Exqlite arm64 NIF](https://github.com/elixir-sqlite/exqlite/releases/download/v0.44.0/exqlite-nif-2.17-aarch64-linux-gnu-0.44.0.tar.gz)
+has compressed SHA-256 `f19a14b1eb43669a141645670d22cff8b0fd7880ffbd9c2ed86aae71173a75d6`
+from the locked package's `checksum.exs`. It embeds public-domain SQLite 3.55.0.
 The FTS tokenizer uses Unicode 6.1 data, PCRE2 uses 16.0, and OTP stdlib and
 Elixir use Unicode 17.0 (© 2025 Unicode®, Inc.).
