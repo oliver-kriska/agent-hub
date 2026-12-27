@@ -71,6 +71,23 @@ defmodule Hub do
   """
   def undelivered_last_min_life_s, do: config()[:undelivered_last_min_life_s] || 14_400
 
+  @doc """
+  How long a Claude Code session may sit idle with a request it took and left open before the
+  hub reminds it, once per request (`still_open/3`); 0: never, whatever its user chose.
+  """
+  def idle_reminder_after_s, do: config()[:idle_reminder_after_s] || 600
+
+  @doc """
+  Whether sessions are reminded where nobody chose (`hub listen reminders on|off`):
+  `idle_reminders` in config/config.exs, off as built. Nil when the hub reminds nobody, whatever
+  was chosen. The welcome tells the listeners.
+  """
+  def idle_reminders,
+    do: if(idle_reminder_after_s() > 0, do: config()[:idle_reminders] == true)
+
+  @doc "At most one reminder in this long, all sessions together (`Hub.WakeCap.reminder?/1`)."
+  def idle_reminder_gap_ms, do: config()[:idle_reminder_gap_ms] || 10_000
+
   @doc "The longest wait between two timed delivery tries of one request (`request_backoff/1`)."
   def request_retry_cap_s, do: config()[:request_retry_cap_s] || 3_600
 
@@ -5791,6 +5808,59 @@ defmodule Hub do
     }
   end
 
+  # a progress line, a hold or its end this recent: the session knows of the request
+  @sign_recent_s 1_800
+  # at most this many requests in one reminder; the others come with a later one
+  @reminded_at_once 5
+
+  @doc """
+  The requests session `number` of `name` is to be reminded of now, longest taken first, at
+  most #{@reminded_at_once}: bound to that session, taken at least `after_s` ago and still open,
+  never reminded of before (`reminded`), not held for its user's decision, with no progress line
+  or hold in the last #{div(@sign_recent_s, 60)} minutes, and not one whose text says no answer is
+  needed. None at all while the session has an open call of its own that wants an answer: it
+  waits. None without a number: a request no number is bound to may be any session's of the name.
+  """
+  def still_open(_name, number, _after_s) when not is_binary(number), do: []
+
+  def still_open(name, number, after_s) do
+    before = DateTime.add(now(), -after_s, :second)
+    recent = DateTime.add(now(), -@sign_recent_s, :second)
+
+    due =
+      repo().all(
+        from c in Call,
+          as: :call,
+          where:
+            c.to_name == ^name and c.to_session == ^number and c.status == "delivered" and
+              is_nil(c.held_at) and
+              c.delivered_at <= ^before and
+              not exists(
+                from e in Event,
+                  where:
+                    e.call_id == parent_as(:call).id and
+                      (e.kind == "reminded" or
+                         (e.kind in ["progress", "held", "resumed"] and e.inserted_at > ^recent)),
+                  select: 1
+              ),
+          order_by: [asc: c.delivered_at, asc: c.id]
+      )
+      |> Enum.reject(&Hub.Usage.no_answer_needed?(&1.body || ""))
+      |> Enum.take(@reminded_at_once)
+
+    if due == [] or waits_for_answer?(name, number), do: [], else: due
+  end
+
+  # the caller's open calls are few (`max_open_calls/0`): all of them are read
+  defp waits_for_answer?(name, number) do
+    from(c in by_number(Call, :from_session, number),
+      where: c.from_name == ^name and c.status in ^Call.open_statuses(),
+      select: c.body
+    )
+    |> repo().all()
+    |> Enum.any?(&(not Hub.Usage.no_answer_needed?(&1 || "")))
+  end
+
   defp latest(a, nil), do: a
   defp latest(a, b), do: if(DateTime.compare(b, a) == :gt, do: b, else: a)
 
@@ -5881,6 +5951,10 @@ defmodule Hub do
 
     Enum.each(Map.get(batch, :previous, []), fn c ->
       log(c.id, "previous_listed", system("inbox"), nil, %{session: c.from_session})
+    end)
+
+    Enum.each(Map.get(batch, :reminded, []), fn c ->
+      log(c.id, "reminded", system("inbox"), nil)
     end)
 
     notes_shown(for(n <- Map.get(batch, :notes, []), not n.shown, do: n), "inbox", "inbox")

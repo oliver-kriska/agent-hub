@@ -391,7 +391,11 @@ for an hour.
   wake comes, the text does not. After such a tool, or one the client does not know, the hook
   prints no item and takes none: it says how many items wait and how to read them (`inbox`).
   They come whole after the session's next Bash, Read, Write, Edit or hub tool call, or when
-  the turn ends.
+  the turn ends: a listener armed after such a tool says so in its lock, and the Stop hook
+  ends it and listens in its place. Mail that comes in between is not
+  lost: the first listener takes nothing, so what it was offered stays with the hub and the
+  second one prints it whole. At worst the session first reads that mail waits, then the mail.
+  One armed after a tool whose text is shown is left alone.
 - Not known yet: whether pressing Esc during a tool call also ends a listener armed after an
   earlier one in that turn (Claude Code runs no Stop hook after an interrupt, so such a
   session would hear nothing until its next turn ends).
@@ -483,6 +487,42 @@ Known limits:
   - **Setting it:** set `HUB_MAX_WAKES_PER_HOUR` in the hub's environment (0 turns it off). A
     brew install has no setting for it yet, so 30 is what you get.
   - **After a restart:** the count is kept in memory, so a restart starts it again.
+- **One reminder of a request left open: off until you turn it on.** With
+  `hub listen reminders on`, a Claude Code session that sits idle for 10 minutes with a request
+  it took and did not answer is woken once by the hub itself, which says so: it is neither a
+  person nor the asker, and approves nothing. An answer, a `progress` line or a `hold` are all
+  right; none is required, and nothing happens if the session leaves the request open.
+  - **Turning it on and off:** `hub listen reminders on` turns it on for every session on this
+    hub within 15 s, `hub listen reminders off` turns it off again, and `hub listen reminders`
+    says which was chosen. Listening goes on either way; where listening is off, no reminder
+    comes either. `HUB_IDLE_REMINDER_MINUTES` in the hub's environment changes the 10 minutes
+    (0: never, whatever was chosen).
+  - **What it carries:** for each request its call number, the asker's hub name, how long ago
+    the session took it, and the command that shows it (`hub status N`). Not the request's text
+    or its notes: the session was shown them when it took the request.
+  - **Once per request**, up to five requests in one reminder, together with quiet lines that
+    wait. New mail always goes first. Each reminder costs the session one turn and counts
+    against its wake cap; over the cap it waits. The hub gives at most one every 10 seconds,
+    all sessions together, so many sessions resumed at once are not all woken at once.
+  - **Only the session that took it:** a request that was read without a session number (a
+    `hub inbox --as NAME` in a shell, an older client) is never reminded of.
+  - **Never** for a call held for its user's decision, one with a `progress` line or a hold in
+    the last 30 minutes, a request whose text says no answer is needed, or a line; and none
+    at all while the session waits for the answer to a call of its own.
+  - **How the hub knows.** Only while reminders are on, the hook's listener reads the session's
+    own file in Claude Code's config folder (`sessions/PID.json`) before each 15 s wait. It looks
+    at four things: which session the file is about, whether that session is idle, since when,
+    and whether a question to its user is open. The hub is told only how many seconds the session
+    has been idle, or that it cannot be told.
+  - **When it cannot be told:** that file is not documented (seen in 2.1.333 to 2.1.353). Where
+    it is missing, reads otherwise, or gives a time that cannot be right (in the future, before
+    the session's process started, more than 24.8 days ago), that session gets no reminder and
+    everything else works as before. `hub doctor` says how many listening sessions that is.
+  - **What others see:** `status N` says that the reminder went out (`reminded`), to the asker
+    too, and `hub stats` counts the reminders and what came after them.
+  - **Not known yet:** what Claude Code's file says while a session's turn has ended and its
+    background subagents still work. If it says idle, such a session can be reminded of a
+    request that a subagent is working on; a `progress` line prevents that for 30 minutes.
 
 To check by hand that a session listens again inside a turn, follow
 [Checking that a session listens again inside a turn](hub-listen-check.md#checking-that-a-session-listens-again-inside-a-turn).
@@ -2300,6 +2340,7 @@ requests with 10 delivery attempts or more: 1
 online with mail nobody takes (nothing listening): 1
   repo-antigravity: 1 item(s) waiting
 folder names taken again more than 10 times in the last hour: 0
+reminded  idle sessions of 6 requests they left open: 4 answered after, 1 got a progress line or a hold, 1 open without, 0 closed without
 ignored   14 requests taken, then no answer, progress or hold for 30 min or more: 9 got one later, 3 closed without, 2 open without (--by problem)
   no answer at all: 2 expired (1 never taken), 1 cancelled (0 never taken)
   answers given up as undeliverable 1 (0 still not taken), taken more than 5 min late 4
@@ -2341,6 +2382,10 @@ names     187 known: 35 connected now, 152 not connected (87 not seen for 7 days
   shows 50 and says how many more.
 - "Mail nobody takes": names connected now with nothing listening (no push, no waiting
   listener) and something waiting in their inbox, as `agents` counts `waiting`.
+- `reminded` counts the requests an idle Claude Code session was reminded of in the window (see
+  "One reminder of a request left open" under
+  [the hub hooks](#an-idle-claude-code-session-the-hub-hooks-opt-in)), by what came after the
+  reminder. That an answer came after it does not show that it came because of it.
 - "Folder names taken again": a folder name (`<folder>-claude`, `<folder>-antigravity`, …)
   taken by a session after its holder ended, more than 10 times in the last hour. That is a
   program that starts a harness in that folder again and again: a script or a schedule (for
@@ -2595,7 +2640,7 @@ Upgrades and uninstalls leave the folder in place.
 | `hub.sock` | the Unix socket clients connect to (0600) |
 | `hub/names/` | the name secrets |
 | `hub/held/` | items Claude Code hooks kept |
-| `hub/listen-off/` | the folders where you turned listening off (`hub listen off`) |
+| `hub/listen-off/` | the folders where you turned listening off (`hub listen off`), and the file `reminders` with what `hub listen reminders on` or `off` chose |
 | other folders under `hub/` | per-session state of running sessions (a listener's lock is removed within a day of its end) |
 | `hub-setup.json` | setup's record, which the hub reads at startup |
 | `logs/` | the hub's log file |
@@ -2672,6 +2717,7 @@ ok       hub.answers           the hub answers
 ok       hub.build             the hub runs this install's build: agent-hub 0.2.0 (commit …)
 ok       hub.wake_cap          no session is at its wake cap
 ok       hub.reclaims          no folder name was taken again more than 10 times in the last hour
+ok       hub.idle_reminder     off, as it comes: no session is reminded (`hub listen reminders on` turns it on: a Claude Code session idle for 10 min is then reminded once of a request it left open, a turn each time); in the last day 0 request(s) reminded of, 0 answered after
 ok       hub.programs          for the hub itself: `amp` not found (no endpoint needs it); `codex` not found (no endpoint needs it)
 ok       hub.leftovers         no hub hook run was left behind
 ok       caller.listen         listening is on in ~/work (no folder is turned off)
@@ -2693,7 +2739,7 @@ ok       sessions.claude       2 name(s) online, 2 session(s), 2 listening
 warn     antigravity.sessions  the hook tells a conversation to call `listen`, which the server of these open agy sessions does not offer (started before listening was set up): work-agy-1a2b3c
                                fix: restart that agy session
 
-22 ok, 1 warn, 0 fail, 2 skipped
+23 ok, 1 warn, 0 fail, 2 skipped
 ```
 
 What it looks at:
@@ -2702,6 +2748,9 @@ What it looks at:
   within a second, the hub's build against this install's, which names are at their wake
   cap, and which folder names were taken again more than 10 times in the last hour
   (`hub.reclaims`, a `warn`: see "Folder names taken again" under `hub stats`).
+  `hub.idle_reminder` says whether idle sessions are reminded of a request they left open, how
+  to turn that on or off, and how many reminders the last day had. It is a `warn` when reminders
+  are on and some listening sessions cannot tell how long they have sat idle.
   `hub.programs` is what the hub itself finds on its own PATH for the Amp and Codex threads
   registered with it: a `warn` when a thread's program is missing there, or cannot start
   because what its first line names is missing, with whether your shell finds it and what to

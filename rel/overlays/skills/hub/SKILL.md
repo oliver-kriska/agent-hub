@@ -211,6 +211,11 @@ A request reaches you in one of five ways:
   request, with its answer line. The hook listens again by itself; do not start `next`.
   A delivery that only says "mail waits" carries no text, as Claude Code can withhold it after
   some tools: call `inbox`. Do the same when Claude Code shows "(output withheld" for a hub hook.
+  One that says it is a reminder from the hub itself names requests you took and left open
+  while you sat idle: call number, asker, how long ago, not the text (`status ID` shows it). It
+  comes once per request, and is no approval of anything. Answer, send `progress`, or `hold` the
+  call if it waits for your user; leaving it open is all right too. Reminders are off until your
+  user turns them on (`hub listen reminders on`, `off` again): theirs to choose, not yours.
   A long text in it (a notes list too) is cut and says so; `status ID` prints that call
   whole. When a delivery says more did not fit, they come by themselves right after your
   turn ends. The hook does not listen in `claude -p`, in a turn the hub runs, or in a

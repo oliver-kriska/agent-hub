@@ -430,8 +430,17 @@ defmodule Hub.Conn do
   def send_timeout_ms, do: @send_timeout_ms
 
   # the lists of calls a batch hands over, by what `hub wait-hook` lists (`HubHeld.lists/0`);
-  # not `:previous`, the one line about a previous session's answers, printed every time
-  @shown_lists [:requests, :answers, :cancelled, :undelivered, :lines, :held, :not_running]
+  # not `:previous`, the one line about a previous session's answers, nor `:reminded`, the
+  # requests the hub reminds of (`Hub.still_open/3`): both are printed every time
+  @shown_lists [
+    :requests,
+    :answers,
+    :cancelled,
+    :undelivered,
+    :lines,
+    :held,
+    :not_running
+  ]
 
   def start_link(sock), do: GenServer.start_link(__MODULE__, sock)
 
@@ -1854,6 +1863,7 @@ defmodule Hub.Conn do
           end
       })
       |> with_reclaims()
+      |> with_reminders()
       |> with_programs()
 
     write(state.sock, reply)
@@ -1881,6 +1891,24 @@ defmodule Hub.Conn do
   rescue
     e in [DBConnection.ConnectionError, Exqlite.Error] ->
       Logger.warning("hub held: the names taken again were not read: #{Exception.message(e)}")
+      reply
+  end
+
+  # After how long an idle session is reminded of a request it left open, and what the last
+  # day's reminders came to, for the doctor. Its read failing costs the held calls nothing.
+  defp with_reminders(reply) do
+    day = Hub.Stats.reminders(DateTime.add(DateTime.utc_now(), -1, :day))
+
+    Map.put(reply, "idle_reminder", %{
+      "after_s" => Hub.idle_reminder_after_s(),
+      "default" => Hub.idle_reminders(),
+      "unknown" => Hub.Presence.idle_unknown(),
+      "sent" => day.sent,
+      "answered" => day.answered
+    })
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.warning("hub held: the reminders were not read: #{Exception.message(e)}")
       reply
   end
 
@@ -2411,7 +2439,11 @@ defmodule Hub.Conn do
         # an `inbox` that waits may say `front` (`Hub.Presence.waiting/3`): without this, a
         # client whose session's hook listens lists the inbox and does not wait, as an older
         # hub would hand the same item to both
-        "front_wait" => true
+        "front_wait" => true,
+        # whether idle sessions are reminded of what they left open where nobody chose
+        # (`hub listen reminders on|off`; nil: never): where they are, the listeners say how long
+        # theirs has sat idle
+        "idle_reminders" => Hub.idle_reminders()
       }
       |> put_upgrade()
       |> put_if(match?("opencode:" <> _, ep.number), "opencode_session", ep.number)

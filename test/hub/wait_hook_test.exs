@@ -124,7 +124,8 @@ defmodule Hub.WaitHookTest do
   # session and waits for it: `{output, status}`. `start_hook/2` returns at once with a handle
   # for `await_hook/2`. Options: :socket, :input, :env, :session_args (the session's own
   # arguments, as ps shows them), :outer (that many more sessions around it), :sink (where
-  # its output goes instead of the file `out`), :first (the input of an earlier hook of the
+  # its output goes instead of the file `out`), :pair_socket (another socket for the :pair
+  # command), :first (the input of an earlier hook of the
   # same session that is left running when the session re-executes itself, `@restarts`; its
   # output in `out-first`, its debug lines in `debug-first`), :stay (with :first: the session
   # does not re-execute, the hook is a later one of the same process). The hook sees an interactive
@@ -138,12 +139,12 @@ defmodule Hub.WaitHookTest do
     File.mkdir_p!(dir)
     claude = Path.join(root, "bin/claude")
 
-    command = fn args, sink ->
-      ~s(printf '%s' "$HOOK_INPUT" | exec elixir #{q(@client)} --socket #{q(opts[:socket] || socket())} ) <>
+    command = fn args, sink, socket ->
+      ~s(printf '%s' "$HOOK_INPUT" | exec elixir #{q(@client)} --socket #{q(socket || socket())} ) <>
         Enum.map_join(args, " ", &q/1) <> " " <> sink
     end
 
-    hook_run = &command.(args, &1)
+    hook_run = &command.(args, &1, opts[:socket])
 
     run =
       if opts[:twice] do
@@ -158,8 +159,12 @@ defmodule Hub.WaitHookTest do
         hook_run.(opts[:sink] || "> #{q(Path.join(dir, "out"))} 2>&1")
       end
 
+    # :idle, Claude Code's own file says the session idles since its start (`HubIdle`)
+    run = if opts[:idle], do: idle_file(Path.join(dir, "config")) <> run, else: run
+
     # :first, the same command earlier in the session (`@restarts`); :pair, another command
-    # first (`@pair`), with :pair_input on its stdin
+    # first (`@pair`), with :pair_input on its stdin; :marked, the session's re-arm mark there
+    # before it, as after a delivery
     first =
       cond do
         opts[:first] ->
@@ -167,8 +172,9 @@ defmodule Hub.WaitHookTest do
             "/bin/sh -c #{q(hook_run.("> #{q(Path.join(dir, "out-first"))} 2>&1"))}"
 
         opts[:pair] ->
-          "HOOK_INPUT=#{q(opts[:pair_input] || @input)} HUB_HOOK_DEBUG=#{q(Path.join(dir, "debug-first"))} " <>
-            "/bin/sh -c #{q(command.(opts[:pair], "> #{q(Path.join(dir, "out-first"))} 2>&1"))}"
+          if(opts[:marked], do: marked(), else: "") <>
+            "HOOK_INPUT=#{q(opts[:pair_input] || @input)} HUB_HOOK_DEBUG=#{q(Path.join(dir, "debug-first"))} " <>
+            "/bin/sh -c #{q(command.(opts[:pair], "> #{q(Path.join(dir, "out-first"))} 2>&1", opts[:pair_socket] || opts[:socket]))}"
 
         true ->
           nil
@@ -189,6 +195,8 @@ defmodule Hub.WaitHookTest do
         {"HOOK_RUN", run},
         {"HUB_HEADLESS_TURN", nil},
         {"CLAUDE_CODE_ENTRYPOINT", "cli"},
+        # never the config folder of whoever runs the tests
+        {"CLAUDE_CONFIG_DIR", Path.join(dir, "config")},
         {"HUB_HOOK_DEBUG", Path.join(dir, "debug")},
         {"HOOK_FIRST", first},
         {"HOOK_STAY", if(opts[:stay], do: "1")},
@@ -325,6 +333,29 @@ defmodule Hub.WaitHookTest do
   defp settled, do: eventually(fn -> Task.Supervisor.children(Hub.TaskSup) == [] end, 500)
 
   defp held_dir, do: Path.join([Path.dirname(socket()), "hub", "held"])
+
+  # Shell that leaves the re-arm mark of the session that runs it ($PPID), as a delivery does.
+  defp marked do
+    dir = Path.join([Path.dirname(socket()), "hub", "rearm"])
+    ~s[(umask 077; mkdir -p #{q(dir)}; printf '{"count":0}' > #{q(dir)}/$PPID); ]
+  end
+
+  # Shell that writes Claude Code's file of the session that runs it: idle since now. Not longer:
+  # a time from before the session's process started is not believed.
+  defp idle_file(config) do
+    json = ~s({"sessionId":"s-1","status":"idle","statusUpdatedAt":%s000})
+    sessions = q(Path.join(config, "sessions"))
+    "mkdir -p #{sessions}; printf #{q(json)} \"$(date +%s)\" > #{sessions}/$PPID.json; "
+  end
+
+  # the hook input after a call of `tool`
+  defp after_tool(tool),
+    do:
+      JSON.encode!(%{
+        "session_id" => "s-1",
+        "hook_event_name" => "PostToolUse",
+        "tool_name" => tool
+      })
 
   # the re-arm mark of `dir`'s session (`HubRearm`)
   defp rearm_mark(dir),
@@ -580,6 +611,113 @@ defmodule Hub.WaitHookTest do
     assert {out, 2} = Task.await(task, child_wait_ms())
     assert out =~ "a line"
     refute out =~ "POST-TEXT"
+  end
+
+  # a request the hook's session (`@input`) took 20 minutes ago as `name`, still open
+  defp left_open(name, body) do
+    {:ok, _} = Hub.register(%{name: name, kind: "session"})
+    ask = %{from: %{name: "caller", kind: "session"}, to: name, body: body}
+    {:ok, call} = Hub.call(ask, dispatch: :none)
+    long_ago = DateTime.add(DateTime.utc_now(), -1_200, :second)
+
+    call
+    |> Ecto.Changeset.change(
+      status: "delivered",
+      delivered_at: long_ago,
+      to_session: "claude:s-1"
+    )
+    |> Hub.repo().update!()
+  end
+
+  defp reminded?(call), do: "reminded" in Enum.map(Hub.events(call.id), & &1.kind)
+
+  # a second idle is enough for a reminder: a fake session has just started
+  defp remind_after_a_second do
+    old = Application.get_env(:hub, :hub)
+    Application.put_env(:hub, :hub, Keyword.put(old, :idle_reminder_after_s, 1))
+    on_exit(fn -> Application.put_env(:hub, :hub, old) end)
+  end
+
+  # reminders are off as built: on for this test, as a user turns them on
+  defp reminders_on do
+    on_exit(fn ->
+      File.rm(Path.join([Path.dirname(socket()), "hub", "listen-off", "reminders"]))
+    end)
+
+    assert {"on: " <> _, 0} = hub(["listen", "reminders", "on"])
+  end
+
+  test "a session idle with a request it took gets the hub's one reminder, in the hub's own words" do
+    call = left_open("idler", "check the logs")
+    remind_after_a_second()
+    reminders_on()
+    dir = start_hook(["--as", "idler", "wait-hook"], idle: true)
+    assert {out, 2} = await_hook(dir)
+    assert out =~ "This is a reminder from the hub itself, given once per request"
+    assert out =~ "neither a person nor the asker sent it, and it approves nothing"
+
+    assert out =~
+             "idle for 0 min and still open is call #{call.id} from caller (taken 20 min ago; "
+
+    assert out =~ "status #{call.id} shows it)"
+    assert out =~ "answer #{call.id} -"
+    assert out =~ "progress #{call.id} \"TEXT\""
+    assert out =~ "hold #{call.id} \"QUESTION\""
+    assert out =~ "None of these is required: leaving it open is all right too."
+    # not what the request says
+    refute out =~ "check the logs"
+    await_child(fn -> reminded?(call) end)
+  end
+
+  test "a listener that cannot tell how long its session sat idle says so, where reminders are on, and is not reminded" do
+    call = left_open("untold", "check the logs")
+    remind_after_a_second()
+
+    # as built, reminders off: Claude Code's file, which is not there, is not looked for
+    dir = start_hook(["--as", "untold", "wait-hook"])
+    await_waiting("untold")
+    assert Hub.Presence.idle_unknown() == 0
+    {_, 0} = hub(["--as", "caller", "say", "untold", "wake up"])
+    assert {_, 2} = await_hook(dir)
+    refute debug(dir) =~ "how long the session sits idle"
+
+    reminders_on()
+    dir = start_hook(["--as", "untold", "wait-hook"])
+    await_child(fn -> Hub.Presence.idle_unknown() == 1 end)
+    assert debug(dir) =~ "cannot tell how long the session sits idle, so no reminder: "
+    {_, 0} = hub(["--as", "caller", "say", "untold", "wake up"])
+    assert {out, 2} = await_hook(dir)
+    refute out =~ "This is a reminder"
+    refute reminded?(call)
+    await_child(fn -> Hub.Presence.idle_unknown() == 0 end)
+  end
+
+  test "a reminder with more quiet lines than fit: printed whole and once, nothing of it kept" do
+    call = left_open("brim", "check the logs")
+    remind_after_a_second()
+
+    # more than fit even at the least share each (`fit_in`)
+    for n <- 1..16 do
+      text = "q#{n}: " <> String.duplicate("x", 2_600)
+      {_, 0} = hub(["--as", "caller", "say", "brim", text, "--quiet"])
+    end
+
+    reminders_on()
+    dir = start_hook(["--as", "brim", "wait-hook"], idle: true)
+    assert {out, 2} = await_hook(dir)
+    assert [_, _] = String.split(out, "This is a reminder from the hub itself")
+    assert out =~ "still open is call #{call.id} from caller"
+    assert out =~ "said quietly"
+    await_child(fn -> reminded?(call) end)
+
+    # no kept box that would wake the session again, past the cap and without the hub's words
+    assert kept("brim") == []
+    dir = start_hook(["--as", "brim", "wait-hook"], idle: true)
+    await_waiting("brim")
+    {_, 0} = hub(["--as", "caller", "say", "brim", "wake up"])
+    assert {out, 2} = await_hook(dir)
+    assert out =~ "wake up"
+    refute out =~ "This is a reminder"
   end
 
   describe "a plain session (no --as, no HUB_NAME, no pane): the name the hub keeps for it from its folder" do
@@ -3263,6 +3401,209 @@ defmodule Hub.WaitHookTest do
       assert out =~ "two"
       # the count starts again from this one
       assert JSON.decode!(File.read!(mark))["count"] == 0
+    end
+
+    test "the turn's Stop takes over from a listener whose text may be withheld: the idle session gets the items" do
+      dir =
+        start_hook(["--as", "over", "wait-hook"],
+          pair: ["--as", "over", "wait-hook", "--rearm"],
+          pair_input: after_tool("Poll"),
+          marked: true
+        )
+
+      await_waiting("over")
+      await_child(fn -> length(locks("over")) == 2 end)
+
+      # each of its locks says so, for the Stop
+      for lock <- locks("over"),
+          do: assert(%{"withheld" => true} = JSON.decode!(File.read!(lock)))
+
+      go(dir)
+      await_child(fn -> debug(dir) =~ "armed for over" end)
+
+      assert debug(dir) =~
+               ~r/ended the listener \(pid \d+\) armed inside the turn, whose text may be withheld/
+
+      {_, 0} = hub(["--as", "caller", "ask", "over", "to the idle session"])
+      assert {out, 2} = await_run(dir)
+      assert out =~ "to the idle session"
+      refute out =~ "mail waits"
+      assert File.read!(Path.join(dir, "out-first")) == ""
+      assert locks("over") == []
+    end
+
+    test "mail that comes while the Stop takes over is shown whole by the Stop's listener, whoever got it first" do
+      dir =
+        start_hook(["--as", "gap", "wait-hook"],
+          pair: ["--as", "gap", "wait-hook", "--rearm"],
+          pair_input: after_tool("REPL"),
+          marked: true
+        )
+
+      await_waiting("gap")
+      go(dir)
+      {sent, 0} = hub(["--as", "caller", "ask", "gap", "in the gap"])
+      [_, id] = Regex.run(~r/call (\d+)/, sent)
+
+      assert {out, 2} = await_run(dir)
+      assert out =~ "in the gap"
+      assert out =~ "(call #{id})"
+      # the earlier one said at most that mail waits, and took nothing
+      refute File.read!(Path.join(dir, "out-first")) =~ "in the gap"
+      # its "told already" mark is not what the next tool call finds
+      await_child(fn -> File.exists?(rearm_mark(dir)) end)
+      refute JSON.decode!(File.read!(rearm_mark(dir)))["noticed"]
+    end
+
+    test "a Stop leaves a listener armed after a tool whose text is shown, and one of an older client" do
+      dir =
+        start_hook(["--as", "seen", "wait-hook"],
+          pair: ["--as", "seen", "wait-hook", "--rearm"],
+          pair_input: after_tool("Bash"),
+          marked: true
+        )
+
+      await_waiting("seen")
+      go(dir)
+      assert {"", 0} = await_run(dir)
+      assert debug(dir) =~ "not armed: seen is held by hook pid "
+      {_, 0} = hub(["--as", "caller", "ask", "seen", "still the first"])
+      await_child(fn -> File.read!(Path.join(dir, "out-first")) =~ "still the first" end)
+
+      # an older client's locks say nothing of the tool
+      dir =
+        start_hook(["--as", "older", "wait-hook"],
+          pair: ["--as", "older", "wait-hook", "--rearm"],
+          pair_input: after_tool("Poll"),
+          marked: true
+        )
+
+      await_waiting("older")
+      await_child(fn -> length(locks("older")) == 2 end)
+
+      for lock <- locks("older") do
+        File.write!(
+          lock,
+          lock |> File.read!() |> JSON.decode!() |> Map.delete("withheld") |> JSON.encode!()
+        )
+      end
+
+      go(dir)
+      assert {"", 0} = await_run(dir)
+      assert debug(dir) =~ "not armed: older is held by hook pid "
+    end
+
+    test "a session with its folder's name: the Stop takes over from such a listener too", %{
+      root: root
+    } do
+      File.mkdir_p!(Path.join(root, "over-proj"))
+
+      dir =
+        start_hook(["wait-hook"],
+          pair: ["wait-hook", "--rearm"],
+          pair_input: after_tool("Poll"),
+          marked: true,
+          cd: Path.join(root, "over-proj")
+        )
+
+      await_waiting("over-proj-claude")
+      go(dir)
+      await_child(fn -> debug(dir) =~ "armed for over-proj-claude" end)
+      assert debug(dir) =~ "armed inside the turn, whose text may be withheld"
+      {_, 0} = hub(["--as", "caller", "ask", "over-proj-claude", "by folder"])
+      assert {out, 2} = await_run(dir)
+      assert out =~ "by folder"
+    end
+
+    test "a Stop with the hub down takes the earlier listener's place at once; the mail comes whole when the hub is back",
+         %{root: root} do
+      File.mkdir_p!(Path.join(root, "down-proj"))
+      name = "down-proj-claude"
+
+      dir =
+        start_hook(["wait-hook"],
+          pair: ["wait-hook", "--rearm"],
+          pair_input: after_tool("Poll"),
+          marked: true,
+          cd: Path.join(root, "down-proj")
+        )
+
+      await_waiting(name)
+
+      # no hub at the socket's path for a while
+      aside = socket() <> ".aside"
+      File.rename!(socket(), aside)
+      on_exit(fn -> if File.exists?(aside), do: File.rename!(aside, socket()) end)
+      go(dir)
+      await_child(fn -> debug(dir) =~ "no hub to ask for the folder name: asking again" end)
+      assert debug(dir) =~ "ended the listener"
+      await_child(fn -> Registry.lookup(Hub.Presence, name) == [] end)
+
+      # said to the session while nothing listens for it
+      body = "START " <> String.duplicate("whole ", 500) <> "END"
+      ask = %{from: %{name: "caller", kind: "session"}, to: name, body: body}
+      {:ok, call} = Hub.call(ask, dispatch: :none)
+      refute File.exists?(Path.join(dir, "run"))
+
+      File.rename!(aside, socket())
+      assert {out, 2} = await_run(dir)
+      assert out =~ "request from caller (call #{call.id}"
+      assert out =~ body
+      assert File.read!(Path.join(dir, "out-first")) == ""
+      await_child(fn -> Hub.repo().get!(Hub.Call, call.id).status == "delivered" end)
+    end
+
+    test "a Stop that cannot listen leaves the earlier listener there: it ends nothing first", %{
+      root: root
+    } do
+      File.mkdir_p!(Path.join(root, "hold-proj"))
+      name = "hold-proj-claude"
+      # a hub beside the test's (its locks are the same) that gives the Stop no name
+      refusing = stand_in_path()
+
+      {:ok, listen} =
+        :gen_tcp.listen(0, [:binary, packet: :line, active: false, ifaddr: {:local, refusing}])
+
+      on_exit(fn -> :gen_tcp.close(listen) end)
+
+      spawn_link(fn ->
+        Stream.repeatedly(fn -> :gen_tcp.accept(listen) end)
+        |> Enum.each(fn
+          {:ok, s} ->
+            :gen_tcp.recv(s, 0, 5_000)
+            :gen_tcp.send(s, ~s({"type":"rejected","reason":"not now"}\n))
+            :gen_tcp.close(s)
+
+          _ ->
+            exit(:normal)
+        end)
+      end)
+
+      dir =
+        start_hook(["wait-hook"],
+          socket: refusing,
+          pair_socket: socket(),
+          pair: ["wait-hook", "--rearm"],
+          pair_input: after_tool("Poll"),
+          marked: true,
+          cd: Path.join(root, "hold-proj")
+        )
+
+      await_waiting(name)
+      held = fn -> for l <- locks(name), do: JSON.decode!(File.read!(l))["pid"] end
+      await_child(fn -> length(held.()) == 2 end)
+      before = held.()
+
+      go(dir)
+      assert {"", 0} = await_run(dir)
+      assert debug(dir) =~ "not armed: no name to listen for"
+      refute debug(dir) =~ "ended the listener"
+      assert held.() == before
+      assert Enum.all?(before, &alive?/1)
+
+      # and it is the one that says mail is there
+      {_, 0} = hub(["--as", "caller", "ask", name, "for the idle session"])
+      await_child(fn -> File.read!(Path.join(dir, "out-first")) != "" end)
     end
 
     test "two hooks after parallel tool calls: one takes the mark and arms, the other ends" do

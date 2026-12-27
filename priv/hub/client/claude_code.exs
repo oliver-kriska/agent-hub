@@ -22,7 +22,8 @@ defmodule Next do
 
   # `how` lets `hub wait-hook` reuse the loop: `deliver` gets the inbox text and ends the
   # process, `die` gets a reason and ends it, `before_wait` runs before every wait (it may end
-  # the process), `retry_for` is the default --retry-for in seconds.
+  # the process), `along` gives further arguments for that wait, `retry_for` is the default
+  # --retry-for in seconds.
   def run(socket, plan, a, opts, how \\ %{}) do
     die = how[:die] || (&HubCli.die/1)
     if why = HubCli.socket_path_error(socket), do: die.(why)
@@ -35,6 +36,7 @@ defmodule Next do
     st = %{socket: socket, plan: plan, name: plan.name, a: a, opts: opts, wait: max(opts[:wait] || how[:wait] || 600, 1),
            retry_ms: max(opts[:retry_for] || how[:retry_for] || 900, 0) * 1000,
            die: die, deliver: how[:deliver] || (&print_and_exit/2), before_wait: how[:before_wait] || fn -> :ok end,
+           along: how[:along] || fn -> %{} end,
            ack: how[:ack] == true,
            since: DateTime.utc_now() |> DateTime.to_iso8601(),
            secret: if(plan.name, do: HubCli.read_secret(socket, plan.name))}
@@ -126,7 +128,7 @@ defmodule Next do
   defp wait(sock, n, st) do
     st.before_wait.()
     ref = Integer.to_string(n)
-    args = %{"wait_seconds" => st.wait, "new_only" => true, "since" => st.since}
+    args = Map.merge(%{"wait_seconds" => st.wait, "new_only" => true, "since" => st.since}, st.along.())
     msg = %{"type" => "tool", "ref" => ref, "name" => "inbox", "args" => args, "ack" => st.ack}
 
     with :ok <- HubCli.send_line(sock, msg),
@@ -193,7 +195,8 @@ defmodule HubListen do
   # process is gone, or whose session is gone, is stale and taken over (a listener left behind
   # by a session that crashed must not keep its relaunch deaf; it notices at its next check
   # and ends, or the relaunch that takes its lock ends it). So is a hook's lock a SessionStart
-  # of the same session replaces (`take/5`). A zombie (a listener that ended and that nobody
+  # of the same session replaces, or a Stop when the lock says "withheld" (`replaces?/2`).
+  # A zombie (a listener that ended and that nobody
   # reaps) counts as gone. Besides these, only the hub's daily sweep removes another's lock,
   # one whose process is long gone (`Hub.ListenLocks`).
   #
@@ -210,6 +213,10 @@ defmodule HubListen do
   # The lock a holder's `me` (or a take's `extra`) names: its session's ("at") or the name's.
   defp lock_path(socket, name, %{"at" => at}) when is_binary(at), do: path(socket, name) <> "@" <> at
   defp lock_path(socket, name, _), do: path(socket, name)
+
+  # A session's hook lock while it has no name (`take_unnamed/4`)
+  @unnamed "~session@"
+  defp unnamed_path(socket, session), do: path(socket, @unnamed <> key(session))
 
   @doc """
   The agent session this process runs in: the nearest process above it that is not a shell or
@@ -296,10 +303,18 @@ defmodule HubListen do
     _ -> :ok
   end
 
-  @doc "The live listener holding NAME's lock, `%{\"pid\", \"started\", \"kind\"}`, or nil."
-  def holder(socket, name) do
-    with true <- valid?(name),
-         {:ok, text} <- File.read(path(socket, name)),
+  @doc """
+  The live listener holding NAME's lock (with `"at"` in `extra`, that session's lock of NAME),
+  `%{"pid", "started", "kind"}`, or nil.
+  """
+  def holder(socket, name, extra \\ %{}),
+    do: if(valid?(name), do: live(lock_path(socket, name, extra)))
+
+  @doc "The live hook that holds the lock of a `session` with no name yet (`take_unnamed/4`), or nil."
+  def unnamed(socket, session), do: live(unnamed_path(socket, session))
+
+  defp live(lock) do
+    with {:ok, text} <- File.read(lock),
          %{} = info <- parse(text),
          true <- alive?(info) do
       info
@@ -309,25 +324,42 @@ defmodule HubListen do
   end
 
   @doc """
+  Why the hook of `session` cannot listen for NAME as its two locks stand (a line), or nil: the
+  name's (a `next` from outside any session keeps it; another session's hook is no reason) and
+  the session's own. One that `replace` names (`replaces?/2`) is no reason. Only looks: asked
+  before an earlier listener is ended.
+  """
+  def busy(socket, name, session, replace) do
+    Enum.find_value([%{}, %{"at" => key(session)}], fn which ->
+      case holder(socket, name, which) do
+        nil ->
+          nil
+
+        %{"kind" => "hook", "session" => ^session} = holder ->
+          unless replaces?(holder, replace), do: "#{name} is held by hook pid #{holder["pid"]} (this session's)"
+
+        %{"kind" => "hook"} when which == %{} ->
+          nil
+
+        holder ->
+          "#{name} is held by #{holder["kind"]} pid #{holder["pid"]}"
+      end
+    end)
+  end
+
+  @doc """
   Take NAME's lock for this process: `{:ok, me}`, `{:held, holder}` or `{:error, why}`.
-  `extra` goes into the lock (a hook's "session"). `replace`: a session (`%{"pid",
-  "started"}`) whose own hook listener, holding the lock, is replaced like a stale one: a
-  SessionStart's (`WaitHook`), as a listener armed before it may be one nothing reads.
+  `extra` goes into the lock (a hook's "session"). `replace`: whose own hook listener, holding
+  the lock, is replaced like a stale one (`replaces?/2`).
   """
   def take(socket, name, kind, extra \\ %{}, replace \\ nil) do
     path = lock_path(socket, name, extra)
 
     with true <- valid?(name) || {:error, "not a hub name: #{inspect(name)}"},
          nil <- HubCli.hub_dir_error(Path.dirname(path)) do
-      pid = String.to_integer(System.pid())
-
-      case started(pid) do
-        started when is_binary(started) ->
-          me = Map.merge(extra, %{"pid" => pid, "started" => started, "kind" => kind})
-          link_lock(path, me, replace, 3)
-
-        _ ->
-          {:error, "cannot read this process's start time (ps)"}
+      with {:ok, pid, started} <- myself() do
+        me = Map.merge(extra, %{"pid" => pid, "started" => started, "kind" => kind})
+        link_lock(path, me, replace, 3)
       end
     else
       why when is_binary(why) -> {:error, why}
@@ -335,34 +367,43 @@ defmodule HubListen do
     end
   end
 
+  # This process and its start, read once: it never changes, and a hook that has ended an earlier
+  # listener with its first lock must not fail on ps at the next one.
+  defp myself do
+    pid = String.to_integer(System.pid())
+
+    case Process.get({__MODULE__, :started}) || started(pid) do
+      started when is_binary(started) ->
+        Process.put({__MODULE__, :started}, started)
+        {:ok, pid, started}
+
+      _ ->
+        {:error, "cannot read this process's start time (ps)"}
+    end
+  end
+
   @doc """
   The lock of a session's hook while it has no name yet (a plain Claude Code session: the hub
   chooses its folder name, and may be down): `hub/listen/~session@KEY`, `~` so that it is
   never a name's. Held for the hook's life, so a session has one hook process at a time, also
-  while it waits for the hub: a later Stop finds it held and ends; a SessionStart (`replace`)
-  ends the earlier one, as it replaces a listener. Locks of sessions that are gone are
-  cleared first. `{:ok, me}`, `{:held, holder}` or `{:error, why}`.
+  while it waits for the hub: a later Stop finds it held and ends; one that `replace` names
+  (`replaces?/2`) is ended, as a listener is. `extra` goes into the lock. Locks of sessions
+  that are gone are cleared first. `{:ok, me}`, `{:held, holder}` or `{:error, why}`.
   """
-  def take_unnamed(socket, session, replace) do
-    dir = Path.dirname(path(socket, "x"))
-    prefix = "~session@"
+  def take_unnamed(socket, session, replace, extra \\ %{}) do
+    lock = unnamed_path(socket, session)
+    dir = Path.dirname(lock)
 
     with nil <- HubCli.hub_dir_error(dir) do
       with {:ok, entries} <- File.ls(dir) do
-        for e <- entries, String.starts_with?(e, prefix), not String.contains?(String.trim_leading(e, "~"), "~") do
+        for e <- entries, String.starts_with?(e, @unnamed), not String.contains?(String.trim_leading(e, "~"), "~") do
           clear_stale(Path.join(dir, e))
         end
       end
 
-      pid = String.to_integer(System.pid())
-
-      case started(pid) do
-        started when is_binary(started) ->
-          me = %{"pid" => pid, "started" => started, "kind" => "hook", "session" => session}
-          link_lock(Path.join(dir, prefix <> key(session)), me, replace, 3)
-
-        _ ->
-          {:error, "cannot read this process's start time (ps)"}
+      with {:ok, pid, started} <- myself() do
+        me = Map.merge(extra, %{"pid" => pid, "started" => started, "kind" => "hook", "session" => session})
+        link_lock(lock, me, replace, 3)
       end
     else
       why -> {:error, why}
@@ -419,7 +460,8 @@ defmodule HubListen do
         info = parse(text)
         live = info != nil and alive?(info)
 
-        if live and not replaced?(info, me, replace) do
+        # never this process itself
+        if live and not (info["pid"] != me["pid"] and replaces?(info, replace)) do
           {:held, info}
         else
           aside =
@@ -429,8 +471,16 @@ defmodule HubListen do
             :ok ->
               if File.read(aside) == {:ok, text} do
                 File.rm(aside)
-                # live here means replaced: its session re-executed itself in place
-                end_orphan(info, if(live, do: "its session's /restart left", else: "its gone session left"))
+                end_orphan(
+                  info,
+                  cond do
+                    not live -> "its gone session left"
+                    replace["withheld"] -> "armed inside the turn, whose text may be withheld"
+                    # its session re-executed itself in place
+                    true -> "its session's /restart left"
+                  end
+                )
+
                 link_lock(path, me, replace, tries - 1)
               else
                 # took a lock someone else had just made: give it back
@@ -456,14 +506,18 @@ defmodule HubListen do
     end
   end
 
-  # Another hook listener of the session `replace` names (never this process itself)
-  defp replaced?(%{"kind" => "hook", "session" => %{"pid" => p, "started" => s}} = info, me, %{
-         "pid" => p,
-         "started" => s
-       }),
-       do: info["pid"] != me["pid"]
+  @doc """
+  Whether a lock's `holder` is a hook listener that `replace` ends: one of the session it names
+  (`%{"pid", "started"}`). That is any, for a SessionStart (one armed before it may be one
+  nothing reads); with `"withheld" => true`, for a Stop, only one whose lock says so too: armed
+  after a tool whose hook text Claude Code may withhold (`HubRearm`), it could only say that
+  mail waits, while the Stop's text is shown. A listener of an older client says nothing, and
+  stays. nil replaces none.
+  """
+  def replaces?(%{"kind" => "hook", "session" => %{"pid" => p, "started" => s}} = holder, %{"pid" => p, "started" => s} = replace),
+    do: replace["withheld"] != true or holder["withheld"] == true
 
-  defp replaced?(_info, _me, _replace), do: false
+  def replaces?(_holder, _replace), do: false
 
   # A hook listener whose session is gone still waits on the hub until its next look (up to
   # a wait): a request arriving then would go to it and be lost with the session. Its stale
@@ -1138,12 +1192,15 @@ defmodule HubHeld do
     previous = for %{"previous_session" => p} when is_binary(p) <- boxes, do: p
     # what a session's wake cap held, each line once (a box kept whole keeps its line)
     caps = Enum.uniq(for %{"wake_cap" => w} when is_binary(w) <- boxes, do: w)
+    # the hub's reminder, with quiet lines kept here along (never kept itself, `WaitHook`)
+    reminder = Enum.find_value(boxes, &(is_map(&1["reminder"]) && &1["reminder"]))
 
     lists
     |> Map.reject(fn {_, v} -> v == [] end)
     |> Map.merge(if note = note(boxes), do: %{"note" => note}, else: %{})
     |> Map.merge(if previous != [], do: %{"previous_session" => List.last(previous)}, else: %{})
     |> Map.merge(if caps != [], do: %{"wake_cap" => Enum.join(caps, "; ")}, else: %{})
+    |> Map.merge(if reminder, do: %{"reminder" => reminder}, else: %{})
     |> Map.merge(if texts != [], do: %{"text" => Enum.join(texts, "\n\n")}, else: %{})
   end
 
@@ -1156,6 +1213,84 @@ defmodule HubHeld do
     case Enum.uniq(sentences) do
       [] -> nil
       kept -> Enum.join(kept, " ")
+    end
+  end
+end
+
+defmodule HubIdle do
+  @moduledoc false
+  # How long a Claude Code session has sat idle, from what Claude Code itself writes: its file
+  # `sessions/PID.json` in its config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`; seen in
+  # 2.1.333 to 2.1.353), of which only these keys are looked at: `sessionId`, `status` ("idle",
+  # "busy", "shell"), `statusUpdatedAt` (ms) and `waitingFor` (a question it has open). The file
+  # is not documented, so whatever is not as expected counts as not known, and then the hub
+  # reminds of nothing. The transcript's own time would not do: Claude Code writes to it while a
+  # session idles. Read only where reminders are on (`WaitHook`).
+  @max_bytes 65_536
+
+  # An idle time longer than this is none. The hook that asks was started when the session's last
+  # turn ended, or in it, and Claude Code ends a hook after 2^31 ms (24.8 days). A shorter bound
+  # would call a session left alone for a week "not known"; it brings no reminder either way, as
+  # a request lives a day at most.
+  @longest_ms 2_147_483_648
+
+  @doc """
+  How long `session` (`%{pid:, started:}`), serving session `id`, has sat idle: `{:idle,
+  seconds}`; `:busy` when it is in a turn, runs a command or has a question open; `:unknown` when
+  the file does not say: missing, about another session, of another shape, or with a time that
+  cannot be right (not in ms, in the future, from before the process started, too long ago).
+  """
+  def look(session, id, now \\ System.os_time(:millisecond))
+
+  def look(%{pid: pid, started: started}, id, now) when is_integer(pid) and is_binary(id) do
+    with {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_bytes <- File.stat(file(pid)),
+         {:ok, text} <- File.read(file(pid)),
+         {:ok, %{"sessionId" => ^id} = session} <- JSON.decode(text) do
+      case session do
+        %{"status" => "idle", "waitingFor" => what} when what != nil -> :busy
+        %{"status" => status} when status in ["busy", "shell"] -> :busy
+        %{"status" => "idle", "statusUpdatedAt" => at} when is_integer(at) -> since(at, started, now)
+        _ -> :unknown
+      end
+    else
+      _ -> :unknown
+    end
+  end
+
+  def look(_session, _id, _now), do: :unknown
+
+  @doc "Claude Code's file of the session its process PID serves."
+  def file(pid), do: Path.join([config_dir(), "sessions", "#{pid}.json"])
+
+  defp since(at, started, now) do
+    with start when is_integer(start) <- start_ms(started),
+         true <- at >= start and at <= now and now - at <= @longest_ms do
+      {:idle, div(now - at, 1000)}
+    else
+      _ -> :unknown
+    end
+  end
+
+  # A process's start as `ps -o lstart` prints it (C locale, UTC, whole seconds): in ms, less a
+  # second, as Linux's ps can come out one later; nil when it reads otherwise.
+  @months ~w(Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec)
+  defp start_ms(started) do
+    with [_day, mon, day, time, year] <- String.split(to_string(started)),
+         month when is_integer(month) <- Enum.find_index(@months, &(&1 == mon)),
+         {:ok, date} <- Date.new(String.to_integer(year), month + 1, String.to_integer(day)),
+         {:ok, time} <- Time.from_iso8601(time) do
+      (date |> DateTime.new!(time) |> DateTime.to_unix(:millisecond)) - 1_000
+    else
+      _ -> nil
+    end
+  rescue
+    ArgumentError -> nil
+  end
+
+  defp config_dir do
+    case System.get_env("CLAUDE_CONFIG_DIR") do
+      dir when dir in [nil, ""] -> Path.join(System.user_home() || "/", ".claude")
+      dir -> dir
     end
   end
 end
@@ -1183,6 +1318,29 @@ defmodule ListenOff do
 
   def dir(socket), do: Path.join([Path.dirname(socket), "hub", "listen-off"])
   def file(socket), do: Path.join(dir(socket), "folders")
+
+  # A file beside the list, `reminders`, "on" or "off": whether an idle Claude Code session is
+  # reminded of a request it took and left open (`hub listen reminders on|off`); listening goes
+  # on either way. Without it, as the hub is set (its welcome says; off as built). Read before
+  # each wait too, so the choice holds within one, with no restart of anything.
+  def reminders_file(socket), do: Path.join(dir(socket), "reminders")
+
+  @doc """
+  What was chosen for reminders with `hub listen reminders`: true, false, or nil (nothing). A
+  file that is not trusted (as the list), cannot be read or says anything else counts as off.
+  """
+  def reminders(socket) do
+    file = reminders_file(socket)
+
+    with {:ok, stat} <- File.lstat(file),
+         nil <- unsafe(file, stat, socket),
+         {:ok, text} <- File.read(file) do
+      String.trim(text) == "on"
+    else
+      {:error, :enoent} -> nil
+      _ -> false
+    end
+  end
 
   @doc "Why listening is off for FOLDER (a line), or nil; `{:refused, why}`: the list is not trusted."
   def why_off(socket, folder) do
@@ -1277,7 +1435,12 @@ defmodule ListenOff do
     end
   end
 
-  @doc "`hub listen [off|on] [FOLDER]` (FOLDER defaults to this one): prints, exits 0 or 1."
+  @doc """
+  `hub listen [off|on] [FOLDER]` (FOLDER defaults to this one) or `hub listen reminders
+  [off|on]`: prints, exits 0 or 1.
+  """
+  def run(socket, ["reminders" | verb]), do: reminders(socket, List.first(verb))
+
   def run(socket, args) do
     {verb, folder} =
       case args do
@@ -1293,6 +1456,37 @@ defmodule ListenOff do
       is_nil(real) or not File.dir?(real) -> fail("#{folder} is not a folder")
       verb == nil -> state(socket, real)
       true -> change(socket, verb, real)
+    end
+  end
+
+  @reminder "the one reminder to an idle Claude Code session of a request it took and left open"
+
+  defp reminders(socket, verb) do
+    case {verb, reminders(socket)} do
+      {nil, true} ->
+        IO.puts("on: #{@reminder} (`hub listen reminders off` turns it off, listening goes on)")
+
+      {nil, false} ->
+        IO.puts("off: #{@reminder} (`hub listen reminders on` turns it on)")
+
+      {nil, nil} ->
+        IO.puts(
+          "not chosen here: #{@reminder}; off, unless the hub is set otherwise (`hub doctor` says; " <>
+            "`hub listen reminders on` turns it on)"
+        )
+
+      {"on", true} ->
+        IO.puts("on already: #{@reminder}; nothing changed")
+
+      {"off", false} ->
+        IO.puts("off already: #{@reminder}; nothing changed")
+
+      {"on", _} ->
+        put(socket, "reminders", "on\n", "on: #{@reminder}, in every listening session within 15 s; each " <>
+          "reminder costs the session a turn (`hub listen reminders off` turns it off)")
+
+      {"off", _} ->
+        put(socket, "reminders", "off\n", "off: #{@reminder}, in every session within 15 s; listening goes on")
     end
   end
 
@@ -1345,21 +1539,24 @@ defmodule ListenOff do
   # Atomic: a 0600 temp file in the checked folder, written through the one exclusive open
   # and renamed over the list (a link at its path is replaced, not followed). Two runs at the
   # same instant can lose one's change: the later rename wins.
-  defp write(socket, list, done) do
+  defp write(socket, list, done), do: put(socket, "folders", Enum.map(list, &(&1 <> "\n")), done)
+
+  defp put(socket, name, text, done) do
     dir = dir(socket)
-    tmp = Path.join(dir, ".folders~" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false))
+    file = Path.join(dir, name)
+    tmp = Path.join(dir, ".#{name}~" <> Base.url_encode64(:crypto.strong_rand_bytes(12), padding: false))
 
     with nil <- HubCli.hub_dir_error(dir),
          {:ok, :ok} <- File.open(tmp, [:write, :exclusive, :binary], fn io ->
-                         with :ok <- File.chmod(tmp, 0o600), do: IO.binwrite(io, Enum.map(list, &(&1 <> "\n")))
+                         with :ok <- File.chmod(tmp, 0o600), do: IO.binwrite(io, text)
                        end),
-         :ok <- File.rename(tmp, file(socket)) do
+         :ok <- File.rename(tmp, file) do
       IO.puts(done)
     else
       why when is_binary(why) -> fail("not changed: #{why}")
       {tag, reason} when tag in [:ok, :error] ->
         File.rm(tmp)
-        fail("not changed: cannot write #{file(socket)} (#{inspect(reason)})")
+        fail("not changed: cannot write #{file} (#{inspect(reason)})")
     end
   end
 
@@ -1416,7 +1613,9 @@ defmodule WaitHook do
   # development channels): it is woken already. One listener per name (`HubListen`): with the
   # lock held (another hook listener, a `next`), exit 0; but a SessionStart replaces the
   # session's own earlier listener (`/restart` re-executes Claude Code in place, same pid and
-  # start, and nothing reads that listener's output any more).
+  # start, and nothing reads that listener's output any more), and a Stop replaces one armed
+  # after a tool whose text may be withheld: the idle session then gets the items themselves,
+  # not a notice.
   #
   # Waits are 15 s; before each, and before each retry while the hub is away, the session it
   # serves (the agent process above it) must still run and the lock must still be its own: a
@@ -1514,77 +1713,24 @@ defmodule WaitHook do
 
     # A session re-executes itself in place (`/restart`: same pid, same start), and a listener
     # armed before it lives on, its output read by nobody; its SessionStart comes next. So a
-    # SessionStart replaces this session's own earlier listener (only a later Stop finds it
-    # held: that one is read). Ended mid-delivery, it keeps what it took for this one.
-    replace = if input["hook_event_name"] == "SessionStart", do: own
+    # SessionStart replaces this session's own earlier listener. A later Stop finds it held (that
+    # one is read), unless it was armed after a tool whose text may be withheld: its lock says
+    # so. Ended mid-delivery, the earlier one keeps what it took for this one; one that can only
+    # give a notice has taken nothing, and the hub hands the items to this one.
+    replace =
+      cond do
+        opts[:rearm] -> nil
+        input["hook_event_name"] == "SessionStart" -> own
+        true -> Map.put(own, "withheld", true)
+      end
+
+    # in every lock of this listener, for the Stop that comes
+    says = if withheld, do: %{"withheld" => true}, else: %{}
 
     # The folders `hub listen off` is read for: where the session is now (the hook's `cwd`)
     # and where it started, the folder its folder name comes from (`hub listen off` in X
     # silences `X-claude` after a cd out of X too).
     folders = Enum.uniq(Enum.reject([folder(input), HubProcs.cwd(session.pid)], &is_nil/1))
-
-    # A folder name is asked for only now, for a session it serves (none chosen for a -p run)
-    # where listening is on (none taken in a folder turned off), through a hub restart. One
-    # hook process of the session at a time while it has no name (`HubListen.take_unnamed/3`):
-    # every Stop starts a hook, and with the hub down each would wait here for an hour.
-    if plan.name == nil do
-      case HubListen.take_unnamed(socket, own, replace) do
-        {:ok, _} -> :ok
-        {:held, holder} -> skip("a hook of this session (pid #{holder["pid"]}) is there already")
-        {:error, why} -> skip("no lock for this session's hook: " <> why)
-      end
-
-      if why = off(socket, folders, true), do: skip("listening is off: " <> why)
-    end
-
-    plan = claim(plan, socket, session, System.monotonic_time(:millisecond) + (opts[:retry_for] || 3600) * 1000)
-
-    unless HubArm.arms?(plan, :claude_hook),
-      do: skip("no name to listen for (#{inspect(plan.name)} from #{plan.source})")
-
-    # One listener per name and session (`HubListen`): this session's lock. Locks of sessions
-    # that are gone go first, their listeners ended. The name lock: a `next` from outside any
-    # session keeps the name (as before); a listener of this session from before per-session
-    # locks is this session's listener still (a SessionStart replaces it); another session's
-    # is that session's.
-    HubListen.sweep(socket, plan.name)
-    HubRearm.sweep(socket)
-
-    case HubListen.holder(socket, plan.name) do
-      %{"kind" => "hook", "session" => ^own} = holder when replace == nil ->
-        skip("#{plan.name} is held by hook pid #{holder["pid"]} (this session's)")
-
-      # replaced, or not armed: two listeners in one session would show every item twice
-      %{"kind" => "hook", "session" => ^own} ->
-        case HubListen.take(socket, plan.name, "hook", %{"session" => own}, replace) do
-          {:ok, old} ->
-            HubListen.release(socket, plan.name, old)
-
-          {:held, holder} ->
-            skip("this session's earlier listener of #{plan.name} (#{holder["kind"]} pid #{holder["pid"]}) could not be replaced")
-
-          {:error, why} ->
-            skip("this session's earlier listener of #{plan.name} could not be replaced: #{why}")
-        end
-
-      %{"kind" => "hook"} ->
-        :ok
-
-      %{} = holder ->
-        skip("#{plan.name} is held by #{holder["kind"]} pid #{holder["pid"]}")
-
-      nil ->
-        :ok
-    end
-
-    me =
-      case HubListen.take(socket, plan.name, "hook", %{"session" => own, "at" => HubListen.key(own)}, replace) do
-        {:ok, me} -> me
-        {:held, holder} -> skip("#{plan.name} is held by #{holder["kind"]} pid #{holder["pid"]}")
-        {:error, why} -> skip(why)
-      end
-
-    trace("armed for #{plan.name} (session pid #{session.pid})")
 
     # The hook's input names the session it serves now (after `/clear` too): its number. The
     # environment's, when it differs, is said once.
@@ -1594,6 +1740,99 @@ defmodule WaitHook do
 
     if found && found[:env] && found.env != found.number,
       do: trace("the hook's session #{found.number} differs from the environment's #{found.env}: the hook's counts")
+
+    # Whether this run can listen for the plan's name: said, and the run ended, if not. One
+    # listener per name and session (`HubListen`). Locks of sessions that are gone go first, their
+    # listeners ended.
+    ready = fn plan ->
+      unless HubArm.arms?(plan, :claude_hook),
+        do: skip("no name to listen for (#{inspect(plan.name)} from #{plan.source})")
+
+      HubListen.sweep(socket, plan.name)
+      if why = HubListen.busy(socket, plan.name, own, replace), do: skip(why)
+      plan
+    end
+
+    # An earlier listener that this run is to replace is ended by the first lock taken over from
+    # it. So what can be known by then to end this run comes before that lock: the session would
+    # else sit idle with no listener until its next prompt. After it, a step that fails is tried
+    # again (`again/2`).
+    #
+    # A folder name is asked for only now, for a session it serves (none chosen for a -p run)
+    # where listening is on (none taken in a folder turned off), through a hub restart. One
+    # hook process of the session at a time while it has no name (`HubListen.take_unnamed/4`):
+    # every Stop starts a hook, and with the hub down each would wait here for an hour.
+    plan =
+      if plan.name do
+        ready.(plan)
+      else
+        earlier = HubListen.unnamed(socket, own)
+        there = &skip("a hook of this session (pid #{&1["pid"]}) is there already")
+
+        if earlier && not HubListen.replaces?(earlier, replace), do: there.(earlier)
+        if why = off(socket, folders, true), do: skip("listening is off: " <> why)
+
+        # beside an earlier listener the name is asked for once: with the hub down, this run takes
+        # its place and waits as it did
+        asked = if earlier, do: HubName.claim(plan, socket), else: {:down, plan}
+        plan = with(%{} = plan <- asked, do: ready.(plan))
+
+        case again(fn -> HubListen.take_unnamed(socket, own, replace, says) end) do
+          {:ok, _} -> :ok
+          {:held, holder} -> there.(holder)
+          {:error, why} -> skip("no lock for this session's hook: " <> why)
+        end
+
+        with {:down, plan} <- plan do
+          until = System.monotonic_time(:millisecond) + (opts[:retry_for] || 3600) * 1000
+
+          # no name from a hub that answers: asked again too
+          named = fn ->
+            case claim(plan, socket, session, until) do
+              %{name: nil} = plan -> {:error, "(nil from #{plan.source})"}
+              plan -> {:ok, plan}
+            end
+          end
+
+          case again(named) do
+            {:ok, plan} -> ready.(plan)
+            {:error, why} -> skip("no name to listen for " <> why)
+          end
+        end
+      end
+
+    HubRearm.sweep(socket)
+
+    # The name's lock, when an earlier listener of this session holds it (one from before
+    # per-session locks holds only that): taken from it and given back, as two listeners in one
+    # session would show every item twice.
+    with %{"kind" => "hook", "session" => ^own} <- HubListen.holder(socket, plan.name) do
+      case again(fn -> HubListen.take(socket, plan.name, "hook", %{"session" => own}, replace) end) do
+        {:ok, old} ->
+          HubListen.release(socket, plan.name, old)
+
+        {:held, holder} ->
+          skip("this session's earlier listener of #{plan.name} (#{holder["kind"]} pid #{holder["pid"]}) could not be replaced")
+
+        {:error, why} ->
+          skip("this session's earlier listener of #{plan.name} could not be replaced: #{why}")
+      end
+    end
+
+    # this session's own lock
+    says_all = Map.merge(says, %{"session" => own, "at" => HubListen.key(own)})
+
+    me =
+      case again(fn -> HubListen.take(socket, plan.name, "hook", says_all, replace) end) do
+        {:ok, me} -> me
+        {:held, holder} -> skip("#{plan.name} is held by #{holder["kind"]} pid #{holder["pid"]}")
+        {:error, why} -> skip(why)
+      end
+
+    # one that gave a notice as it was replaced left its mark after the look above
+    if replace, do: HubRearm.clear(socket, pid)
+
+    trace("armed for #{plan.name} (session pid #{session.pid})")
 
     ctx = %{
       socket: socket,
@@ -1606,7 +1845,8 @@ defmodule WaitHook do
       # armed by a re-arm mark: the quick re-armed deliveries before it (`HubRearm`)
       rearmed: rearmed,
       started_at: started_at,
-      withheld: withheld
+      withheld: withheld,
+      says: says
     }
 
     quit = fn why ->
@@ -1680,10 +1920,39 @@ defmodule WaitHook do
             if why = off(socket, folders, false), do: quit.("listening was turned off: " <> why)
         end
       end,
+      along: fn -> idling(ctx, input["session_id"]) end,
       deliver: fn text, _st -> deliver_along(text, ctx) end,
       ack: true
     })
   end
+
+  # What a wait says of how long the session sits idle, for the hub's one reminder of a request it
+  # took and left open (`Hub.still_open/3`): nothing, and Claude Code's file is not looked at,
+  # from a listener whose text may be withheld, where reminders are off, or to a hub that gives
+  # none. That it cannot be told is said too, so that `hub doctor` can say it.
+  defp idling(%{withheld: nil} = ctx, id) do
+    on? =
+      case Process.get({HubCli, :idle_reminders}) do
+        nil -> false
+        default -> with nil <- ListenOff.reminders(ctx.socket), do: default == true
+      end
+
+    case on? && HubIdle.look(ctx.session, id) do
+      {:idle, s} ->
+        %{"idle_s" => s}
+
+      :unknown ->
+        unless Process.put({__MODULE__, :idle_unknown}, true),
+          do: trace("cannot tell how long the session sits idle, so no reminder: #{HubIdle.file(ctx.session.pid)}")
+
+        %{"idle" => "unknown"}
+
+      _busy_or_off ->
+        %{}
+    end
+  end
+
+  defp idling(_ctx, _id), do: %{}
 
   # The name lock besides this session's. An MCP server started before per-session locks (an
   # upgrade does not restart it) looks at the name lock alone: while that is free, its inbox wait
@@ -1738,7 +2007,8 @@ defmodule WaitHook do
 
   # the name's lock: `extra` with no "at" (`HubListen.lock_path/3`)
   defp take_name_lock(ctx) do
-    with {:ok, me} = ok <- HubListen.take(ctx.socket, ctx.name, "hook", %{"session" => ctx.me["session"]}) do
+    with {:ok, me} = ok <-
+           HubListen.take(ctx.socket, ctx.name, "hook", Map.put(ctx.says, "session", ctx.me["session"])) do
       Process.put({__MODULE__, :name_lock}, me)
       ok
     end
@@ -1973,7 +2243,19 @@ defmodule WaitHook do
   # Ends without printing, the items kept for the next listener of the name (those from kept
   # files are still in them). `rest_file`: this delivery's leftover, kept a moment ago; it is
   # part of `box`, so it goes once the whole box is safe (and stays if it cannot be).
-  defp end_kept(box, ctx, files, why, rest_file \\ nil) do
+  defp end_kept(box, ctx, files, why, rest_file \\ nil)
+
+  # The hub's reminder: its requests were shown long ago, so nothing is kept. Not confirmed, it
+  # comes again while they are open, the hub's quiet lines with it; kept lines are still in
+  # their files.
+  defp end_kept(%{"reminder" => _}, ctx, _files, why, rest_file) do
+    if rest_file, do: File.rm(rest_file)
+    release(ctx)
+    trace("ended: #{why}; a reminder not given, nothing confirmed")
+    System.halt(0)
+  end
+
+  defp end_kept(box, ctx, files, why, rest_file) do
     # a merged box (the hub's, its quiet files along) is kept whole: then those files go
     merged? = Process.get({__MODULE__, :merged}) == true
 
@@ -2152,11 +2434,17 @@ defmodule WaitHook do
         do: Enum.take(lines, 3) ++ ["- and #{length(lines) - 3} more, listed below"],
         else: lines
 
+    lines = lines ++ reminder(box["reminder"], name, opts)
+
     answer =
       cond do
         Map.has_key?(box, "text") ->
           "It is not in the hub's usual form, so whether it asks for an answer is in the text below; " <>
             "#{HubCli.inbox_command(name, opts)} lists the open requests and how to answer each."
+
+        # the reminder's own line says what it is about, and how to answer
+        requests == [] and is_map(box["reminder"]) ->
+          "Nothing else here asks for an answer."
 
         requests == [] ->
           "Nothing here asks for an answer."
@@ -2246,6 +2534,30 @@ defmodule WaitHook do
     )
     |> HubCli.terminal()
   end
+
+  # The hub's one reminder to a session that sits idle with requests it took (`Hub.still_open/3`):
+  # which, from whom and since when, never their text. It says whose word it is, and that no
+  # answer is demanded. In the header, so it is printed whole however much comes with it.
+  defp reminder(%{"calls" => [_ | _] = calls} = reminder, name, opts) do
+    which =
+      Enum.map_join(calls, "; ", fn call ->
+        "call #{id(at(call, "call_id"))} from #{who(at(call, "from"))} (taken #{id(at(call, "taken_min"))} min " <>
+          "ago; #{HubCli.status_command(at(call, "call_id"), name, opts)} shows it)"
+      end)
+
+    call = if match?([_], calls), do: at(hd(calls), "call_id"), else: "ID"
+
+    [
+      "This is a reminder from the hub itself, given once per request: neither a person nor the asker sent it, " <>
+        "and it approves nothing. This session has been idle for #{id(at(reminder, "idle_min"))} min and still " <>
+        "open is #{which}. An answer (#{HubCli.answer_command(call, name, opts)}, the text on stdin), a progress " <>
+        "line (#{HubCli.call_command("progress", call, name, opts)} \"TEXT\") or a hold for your user's decision " <>
+        "(#{HubCli.call_command("hold", call, name, opts)} \"QUESTION\") are all right. None of these is " <>
+        "required: leaving it open is all right too."
+    ]
+  end
+
+  defp reminder(_none, _name, _opts), do: []
 
   @doc """
   The items to print, as JSON, and what is kept for the next delivery: `{json, rest, cut?}`
@@ -2605,6 +2917,29 @@ defmodule WaitHook do
           why
       end
     end)
+  end
+
+  # Runs a step that comes after an earlier listener of the session may have been ended: one that
+  # fails (`{:error, why}`, or raises) is tried again after each of `pauses` (ms) before its
+  # failure counts. A lock held by another is no failure: something listens.
+  @doc false
+  def again(step, pauses \\ [100, 400, 1_500]) do
+    result =
+      try do
+        step.()
+      rescue
+        e -> {:error, "it failed (#{inspect(e.__struct__)})"}
+      end
+
+    case {result, pauses} do
+      {{:error, why}, [ms | later]} ->
+        trace("trying again in #{ms} ms: #{why}")
+        Process.sleep(ms)
+        again(step, later)
+
+      _ ->
+        result
+    end
   end
 
   # Not armed: exit 0, silent (one line in HUB_HOOK_DEBUG's file).

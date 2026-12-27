@@ -1066,6 +1066,7 @@ defmodule HubStats do
       calls("requests with #{s["attempts"] || opts[:attempts] || 10} delivery attempts or more", s["retried"]) ++
       unheard(s["unheard"]) ++
       reclaimed(s["reclaimed_often"]) ++
+      reminders(s["reminders"]) ++
       ignored(s["ignored"]) ++
       trouble(s["trouble"]) ++
       [
@@ -1317,6 +1318,16 @@ defmodule HubStats do
   end
 
   defp reclaimed(_), do: []
+
+  # requests an idle session was reminded of, by what came after (an older hub: none)
+  defp reminders(%{"sent" => sent} = r) do
+    [
+      "reminded  idle sessions of #{sent} requests they left open: #{r["answered"]} answered after, " <>
+        "#{r["sign"]} got a progress line or a hold, #{r["open"]} open without, #{r["closed"]} closed without"
+    ]
+  end
+
+  defp reminders(_), do: []
 
   defp ago(s) when s < 3600, do: "#{div(s, 60)} min"
   defp ago(s) when s < 86_400, do: "#{div(s, 3600)} h #{div(rem(s, 3600), 60)} min"

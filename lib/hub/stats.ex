@@ -217,6 +217,7 @@ defmodule Hub.Stats do
       retried: retried(since, o.attempts),
       unheard: unheard(),
       directory: directory(now),
+      reminders: reminders(since),
       reclaimed_often: %{over_per_hour: @reclaims_per_hour, names: reclaimed_often(now)}
     }
     |> Map.merge(usage)
@@ -369,6 +370,49 @@ defmodule Hub.Stats do
       how: how,
       usage: usage
     }
+  end
+
+  @doc """
+  The requests an idle session was reminded of since `since` (`Hub.still_open/3`), by what came
+  after the reminder: `answered`; else `sign`, a progress line or a hold; else `open`, still
+  open without one; else `closed`, with no answer (cancelled, expired, failed).
+  """
+  def reminders(since) do
+    rows =
+      repo().all(
+        from e in Event,
+          join: c in Call,
+          on: c.id == e.call_id,
+          where: e.kind == "reminded" and e.inserted_at >= ^since,
+          order_by: [desc: e.id],
+          select: {c.id, %{at: e.inserted_at, status: c.status, answered_at: c.answered_at}}
+      )
+      # the first one, should a request have two
+      |> Map.new()
+
+    signs =
+      repo().all(
+        from e in Event,
+          join: s in Event,
+          on: s.call_id == e.call_id and s.id > e.id,
+          where:
+            e.kind == "reminded" and e.inserted_at >= ^since and s.kind in ["progress", "held"],
+          distinct: true,
+          select: s.call_id
+      )
+      |> MapSet.new()
+
+    ends =
+      Enum.frequencies_by(rows, fn {id, r} ->
+        cond do
+          r.status == "answered" and DateTime.compare(r.answered_at, r.at) != :lt -> :answered
+          id in signs -> :sign
+          r.status in Call.open_statuses() -> :open
+          true -> :closed
+        end
+      end)
+
+    Map.merge(%{sent: map_size(rows), answered: 0, sign: 0, open: 0, closed: 0}, ends)
   end
 
   @doc "How many times in an hour a name may be taken again before `reclaimed_often/1` names it."

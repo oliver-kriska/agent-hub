@@ -1149,7 +1149,12 @@ defmodule Hub.Tools do
   # A wait that finds something new at once is a wake (`Hub.WakeCap`) when other names started
   # any of it; over the cap it waits instead, and the connection's timer hands the batch over
   # once a wake is free (`wait_freed/2`). A plain `inbox` is never counted and never held.
+  #
+  # `idle_s` (Claude Code's hook listener sends it where reminders are on: how long its session
+  # has sat idle): with nothing new, the session is reminded of a request it left open
+  # (`reminder/4`). `idle` "unknown" instead: it cannot tell, which the doctor counts.
   def handle("inbox", args, ep) do
+    Hub.Presence.idle_unknown(args["idle"] == "unknown")
     inbox = Hub.inbox(ep.name, Hub.Numbers.of(ep))
     ms = wait_ms(args)
     since = since(args["since"])
@@ -1157,7 +1162,7 @@ defmodule Hub.Tools do
 
     if ms > 0 do
       case hand_over(inbox, since, ep) do
-        :nothing -> {:wait, wait, ms, []}
+        :nothing -> reminder(inbox, since, int(args["idle_s"]), ep) || {:wait, wait, ms, []}
         {:capped, free_in} -> {:wait, Map.put(wait, :capped, free_in), ms, []}
         handed -> handed
       end
@@ -1771,6 +1776,7 @@ defmodule Hub.Tools do
           |> Map.merge(waiting_status(c))
           |> Map.merge(delivery_status(c))
           |> Map.merge(wake_cap_status(c))
+          |> Map.merge(reminded_status(c))
 
         # read here by the session that has the call: its answer need not say it was not.
         # Another session of the name, or one with no number, may be somebody else reading.
@@ -2201,6 +2207,70 @@ defmodule Hub.Tools do
   def wait_freed(wait, ep),
     do: hand_over(Hub.inbox(ep.name, Hub.Numbers.of(ep)), wait[:since], ep)
 
+  # The hub's one reminder per request to a session that sits idle with it (`Hub.still_open/3`),
+  # as a wait's batch: which requests (`reminder_view/1`; not their texts or notes, which the
+  # session was shown when it took them), and the quiet lines that wait. It costs the session a
+  # turn, so it counts against its wake cap; over the cap, just after another session's
+  # (`Hub.WakeCap.reminder?/1`), or with nothing to remind of, nil: the next wait asks again.
+  # Marked once the listener confirms. None where reminders are off, whatever a listener sends.
+  defp reminder(inbox, since, idle_s, ep) when is_integer(idle_s) do
+    after_s = Hub.idle_reminder_after_s()
+    key = Hub.WakeCap.key(ep)
+
+    with true <- after_s > 0 and idle_s >= after_s and Hub.ListenOff.reminders_on?(),
+         [_ | _] = due <- Hub.still_open(ep.name, Hub.Numbers.of(ep), after_s),
+         woke when woke != nil <- counted_wake(Hub.WakeCap.take(key, ep.name)),
+         true <- Hub.WakeCap.reminder?(Hub.idle_reminder_gap_ms()) || give_back(key, woke) do
+      batch =
+        Map.merge(inbox, %{
+          requests: [],
+          notes: [],
+          more: false,
+          wait_since: since,
+          reminded: due,
+          idle_s: idle_s
+        })
+
+      batch =
+        case woke do
+          {:token, token} -> Map.put(batch, :wake_counted, {key, token})
+          :free -> batch
+        end
+
+      {:inbox, inbox_text(batch), batch}
+    else
+      _ -> nil
+    end
+  end
+
+  defp reminder(_inbox, _since, _idle_s, _ep), do: nil
+
+  # false: no reminder now
+  defp give_back(key, woke) do
+    with {:token, token} <- woke, do: Hub.WakeCap.give_back_wake(key, token)
+    false
+  end
+
+  defp reminder_view(%{reminded: [_ | _] = calls, idle_s: idle_s}) do
+    now = DateTime.utc_now()
+
+    %{
+      reminder: %{
+        idle_min: div(idle_s, 60),
+        calls:
+          Enum.map(calls, fn c ->
+            %{
+              call_id: c.id,
+              from: c.from_name,
+              taken_min: div(DateTime.diff(now, c.delivered_at), 60)
+            }
+          end)
+      }
+    }
+  end
+
+  defp reminder_view(_batch), do: %{}
+
   # What other names started: requests, notes, cancels, lines and holds new to the session.
   defp counted_new?(inbox, since),
     do:
@@ -2429,6 +2499,7 @@ defmodule Hub.Tools do
     |> Map.merge(if lines != [], do: %{lines: Enum.map(lines, &line_view/1)}, else: %{})
     |> Map.merge(if held != [], do: %{held: Enum.map(held, &held_item/1)}, else: %{})
     |> Map.merge(wake_cap_notice(Map.get(b, :wake_cap)))
+    |> Map.merge(reminder_view(b))
     |> Jason.encode!()
   end
 
@@ -3246,6 +3317,27 @@ defmodule Hub.Tools do
          ) do
       nil -> %{}
       e -> %{wake_cap: "#{e.body} (#{ago(e.inserted_at)})"}
+    end
+  end
+
+  # The hub reminded the callee of this request (`reminder/4`): both sides see it.
+  defp reminded_status(%Call{id: id, to_name: to}) do
+    case Hub.repo().one(
+           from e in Hub.Event,
+             where: e.call_id == ^id and e.kind == "reminded",
+             order_by: [asc: e.id],
+             limit: 1,
+             select: e.inserted_at
+         ) do
+      nil ->
+        %{}
+
+      at ->
+        %{
+          reminded:
+            "the hub reminded #{to} of this request once, after #{to} sat idle with it open " <>
+              "(#{ago(at)}); it does not remind again"
+        }
     end
   end
 

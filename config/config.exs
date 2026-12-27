@@ -50,6 +50,9 @@ config :hub, :hub,
   repo: Hub.Repo,
   max_hops: 3,
   call_ttl_s: 86_400,
+  # Whether idle Claude Code sessions are reminded, once per request, of what they took and left
+  # open, where nobody chose with `hub listen reminders on|off` (`Hub.idle_reminders/0`).
+  idle_reminders: false,
   # A call to a session still not delivered after this long: its caller gets one
   # `undelivered` event (the call stays open).
   undelivered_after_s: 300,

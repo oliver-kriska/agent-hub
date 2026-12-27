@@ -93,6 +93,9 @@
 #                         on: again; kept next to the socket; a session started with
 #                         HUB_LISTEN=off does not listen anywhere: for Codex only when its
 #                         MCP entry forwards it, so the list is the switch there)
+#   hub.exs listen reminders [off|on]   (whether an idle Claude Code session is reminded, once
+#                         per request, of one it took and left open for 10 minutes; off until
+#                         turned on, for the whole hub; listening goes on either way)
 #   hub.exs [--as NAME] wait-hook   (a Claude Code hook, set up by `hub.setup --hooks`: reads the
 #                         hook's JSON on stdin, waits like next, exit 2 with the items on stderr;
 #                         for the session's name: --as, HUB_NAME, a Rex pane's, else the name the
@@ -541,7 +544,10 @@ defmodule HubCli do
   def args_error(["status"], _opts), do: nil
   def args_error(["listen" | rest], _opts) when length(rest) <= 1, do: nil
   def args_error(["listen", verb, _folder], _opts) when verb in ["off", "on"], do: nil
-  def args_error(["listen" | _], _opts), do: "listen takes off or on, then a folder, both optional"
+  def args_error(["listen", "reminders", verb], _opts) when verb in ["off", "on"], do: nil
+
+  def args_error(["listen" | _], _opts),
+    do: "listen takes off or on, then a folder, both optional, or `reminders` and then off or on"
 
   # `ask --re N "text"`: TO may be left out (N's callee)
   def args_error(["ask", _text], opts) when is_list(opts) and opts != [] do
@@ -1535,6 +1541,9 @@ defmodule HubCli do
         Process.put({__MODULE__, :hub_status_wait}, w["status_wait"] == true)
         # whether a wait beside the session's hook listener gets its items first (`front`)
         Process.put({__MODULE__, :hub_front_wait}, w["front_wait"] == true)
+        # whether idle sessions are reminded where nobody chose (`WaitHook`, `ListenOff`); nil:
+        # never, or a hub that does not know of it
+        Process.put({__MODULE__, :idle_reminders}, w["idle_reminders"])
         Process.put({__MODULE__, :hub_upgrade}, w["upgrade"])
         # an Amp desktop thread's name: whether its inbox listens (`unheard/1`)
         Process.put({__MODULE__, :listening}, w["listening"])
@@ -1853,6 +1862,9 @@ defmodule HubCli do
 
   @doc "The command line that lists NAME's inbox, as this client would run it."
   def inbox_command(name, opts), do: "#{own_command(name, opts)} inbox"
+
+  @doc "The command line that runs VERB on one call, as this client would run it."
+  def call_command(verb, call_id, name, opts), do: "#{own_command(name, opts)} #{verb} #{call_word(call_id)}"
 
   @doc "The command line that prints one call whole, as this client would run it."
   def status_command(call_id, name, opts), do: "#{own_command(name, opts)} status #{call_word(call_id)}"

@@ -184,7 +184,7 @@ defmodule Hub.Timeline do
             answer_undeliverable answer_not_taken not_delivered held held_shown resumed progress
             wake_capped not_running not_running_shown undelivered undelivered_again undelivered_last
             undelivered_shown undelivered_again_shown undelivered_last_shown
-            cancel_shown line_shown line_dropped amp_thread_busy codex_thread_busy amp_turn_failed
+            cancel_shown line_shown line_dropped reminded amp_thread_busy codex_thread_busy amp_turn_failed
             codex_turn_failed amp_turn_orphaned codex_turn_orphaned answer_turn_failed)
 
   def read(call) do

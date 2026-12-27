@@ -254,6 +254,15 @@ window rolls. The sender is told once per call, the owner once per session and w
 the receiving session once per hold. The count lives in memory: a hub restart forgets it. (`lib/hub/wake_cap.ex`;
 `test/hub/wake_cap_test.exs`)
 
+**The idle reminder.** Off as built (`idle_reminders` in config/config.exs); `hub listen reminders
+on|off` writes the user's choice beside the listen-off list. Where it is on, the hook's listener
+sends how long its session has sat idle (`idle_s`) with each wait, or `idle: "unknown"`, read from
+Claude Code's undocumented `sessions/PID.json` (`HubIdle`); where it is off, that file is not
+opened. With nothing new for that session, the hub names the requests bound to it that it left
+open, once each and without their text (`Hub.still_open/3`, event `reminded`, written when the
+listener confirms), as one wake, at most one in 10 s over all sessions. A client that sends no
+`idle_s` gets none, and an older hub ignores it. (`test/hub/idle_reminder_test.exs`)
+
 **The hook's fast path.** In a Claude Code session, `hub wait-hook --rearm` runs after every
 tool call, and has work only after the session's listener delivered something; the listener
 leaves a mark for that. The release's `bin/hub` looks for that mark first, with shell builtins

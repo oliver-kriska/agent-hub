@@ -707,7 +707,13 @@ defmodule Hub.HubClientBuildTest do
         hub | args
       ],
       env:
-        [{"ELIXIR_ERL_OPTIONS", nil}, {"RELEASE_ROOT", nil}, {"RELEASE_SYS_CONFIG", nil}] ++ env,
+        [
+          {"ELIXIR_ERL_OPTIONS", nil},
+          {"RELEASE_ROOT", nil},
+          {"RELEASE_SYS_CONFIG", nil},
+          # never the real one (`HubIdle`)
+          {"CLAUDE_CONFIG_DIR", Path.join(Path.dirname(hub), "claude-config")}
+        ] ++ env,
       cd: cd || File.cwd!(),
       stderr_to_stdout: true
     )
@@ -773,7 +779,10 @@ defmodule Hub.HubClientBuildTest do
           k != "HUB_SOCKET",
           do: k
 
-    env = for k <- Enum.uniq(named ++ prefixed), do: {k, nil}
+    # Claude Code's config folder is one of the test's own, never the real one (`HubIdle`)
+    env =
+      for k <- Enum.uniq(["CLAUDE_CONFIG_DIR" | named ++ prefixed]),
+          do: {k, if(k == "CLAUDE_CONFIG_DIR", do: Path.join(tmp, "claude-config"))}
 
     {_, code} =
       System.cmd("sh", ["-c", ~S(elixir "$@" < "$IN" > "$OUT" 2> "$ERR"), "sh", hub_exs | args],

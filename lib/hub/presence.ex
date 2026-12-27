@@ -246,6 +246,19 @@ defmodule Hub.Presence do
     Registry.unregister_match(__MODULE__, {:waiting, name}, ref)
   end
 
+  @doc """
+  Whether this connection's listener cannot tell how long its session has sat idle, as its last
+  wait said (`idle_unknown?`): such a session is not reminded of what it left open.
+  """
+  def idle_unknown(unknown?) do
+    Registry.unregister(__MODULE__, :idle_unknown)
+    if unknown?, do: Registry.register(__MODULE__, :idle_unknown, nil)
+    :ok
+  end
+
+  @doc "How many connections said so (`idle_unknown/1`)."
+  def idle_unknown, do: length(lookup(:idle_unknown))
+
   # Separate from listeners: the task watching a call never takes an offer, even when the
   # session's listener reads and marks it before the task gets to run. No event text crosses.
   def watch_status(name, number, id) do

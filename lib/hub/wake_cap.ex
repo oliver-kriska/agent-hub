@@ -402,6 +402,17 @@ defmodule Hub.WakeCap do
     :exit, _ -> default
   end
 
+  @doc """
+  Whether a reminder to an idle session may go out now (`Hub.still_open/3`): one in `gap` ms,
+  all sessions together, so that many resumed at once are not all woken at once. The others ask
+  again with their next wait.
+  """
+  def reminder?(gap) do
+    GenServer.call(__MODULE__, {:reminder, gap}, 500)
+  catch
+    :exit, _ -> false
+  end
+
   defp clock(at), do: Calendar.strftime(at, "%H:%M")
 
   defp number({:session, n}), do: n
@@ -410,7 +421,16 @@ defmodule Hub.WakeCap do
   @impl true
   def init(state), do: {:ok, state}
 
+  # kept beside the state, whose keys are the sessions
   @impl true
+  def handle_call({:reminder, gap}, _from, state) do
+    now = System.monotonic_time(:millisecond)
+    last = Process.get(:last_reminder)
+    free? = last == nil or now - last >= gap
+    if free?, do: Process.put(:last_reminder, now)
+    {:reply, free?, state}
+  end
+
   def handle_call({msg, max, window, deadline}, _from, state) do
     # read here, not by the callers, so the wakes stay in order
     now = System.monotonic_time(:millisecond)

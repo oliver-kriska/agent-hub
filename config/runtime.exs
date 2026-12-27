@@ -20,6 +20,20 @@ with wakes when wakes not in [nil, ""] <- System.get_env("HUB_MAX_WAKES_PER_HOUR
   end
 end
 
+# After how many idle minutes a Claude Code session is reminded, once, of a request it took and
+# left open (`Hub.still_open/3`; 0: never), where reminders are on (`Hub.idle_reminders/0`).
+# Unset: the default in lib/hub.ex. Not in tests.
+with minutes when minutes not in [nil, ""] <- System.get_env("HUB_IDLE_REMINDER_MINUTES"),
+     false <- config_env() == :test do
+  case Integer.parse(minutes) do
+    {n, ""} when n >= 0 ->
+      config :hub, :hub, idle_reminder_after_s: n * 60
+
+    _ ->
+      IO.warn("HUB_IDLE_REMINDER_MINUTES must be a whole number, 0 or more; the default stays")
+  end
+end
+
 if config_env() != :test do
   # One data directory chosen at start (a release, or a second hub on this machine). Unset,
   # a checkout keeps the paths from config.exs (its var/), and a release uses

@@ -5,7 +5,10 @@ System.delete_env("REX_SERVER")
 # Nor take a name from the folder for the agent that runs the suite (HubName): to the client,
 # a turn the hub runs headless has no agent of its own. Tests that want an agent unset it.
 System.put_env("HUB_HEADLESS_TURN", "1")
-for var <- ~w(HUB_NAME CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID), do: System.delete_env(var)
+# CLAUDE_CONFIG_DIR may name the real folder: a client then takes one of the run's own
+# (test/support/client_build.exs).
+for var <- ~w(HUB_NAME CLAUDE_CODE_SESSION_ID CODEX_THREAD_ID CLAUDE_CONFIG_DIR),
+    do: System.delete_env(var)
 
 # A BEAM the suite starts (`elixir hub.exs …` without bin/hub's ERL_CRASH_DUMP_SECONDS=0, a
 # `mix run`) that dies writes erl_crash.dump into its working directory, for most the

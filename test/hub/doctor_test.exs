@@ -646,6 +646,63 @@ defmodule Hub.DoctorTest do
              by_id(Hub.Doctor.checks(opts(ctx)), "hub.reclaims")
   end
 
+  test "the reminder of idle sessions: off as it comes, on, off by hand, off for the hub, not known",
+       ctx do
+    day = %{
+      "after_s" => 600,
+      "default" => false,
+      "unknown" => 0,
+      "sent" => 4,
+      "answered" => 3
+    }
+
+    reply = %{"type" => "held_list", "build" => "agent-hub 9", "idle_reminder" => day}
+
+    seen = fn reply ->
+      # a hub of its own at the same path each time
+      File.rm(Path.join(ctx.data, "hub.sock"))
+      fake_hub(ctx, reply)
+      by_id(Hub.Doctor.checks(opts(ctx)), "hub.idle_reminder")
+    end
+
+    assert %{status: :ok, found: "off, as it comes: no session is reminded" <> how, fix: nil} =
+             seen.(reply)
+
+    assert how =~ "`hub listen reminders on` turns it on"
+    assert how =~ "idle for 10 min is then reminded once"
+
+    # a hub set to it
+    set = put_in(reply["idle_reminder"]["default"], true)
+    assert %{status: :ok, found: found, fix: nil} = seen.(set)
+    assert found =~ "idle for 10 min is reminded once of a request it left open"
+    assert found =~ "in the last day 4 request(s) reminded of, 3 answered after"
+
+    folder = Path.join([Path.dirname(opts(ctx).socket), "hub", "listen-off"])
+    file = Path.join(folder, "reminders")
+    File.mkdir_p!(folder)
+    File.write!(file, "off\n")
+    assert %{status: :ok, found: "off: no session is reminded" <> _} = seen.(set)
+
+    File.write!(file, "on\n")
+    assert %{status: :ok, found: "a Claude Code session idle" <> _} = seen.(reply)
+
+    # listeners that cannot tell: on, and not what it seems
+    untold = put_in(reply["idle_reminder"]["unknown"], 2)
+    assert %{status: :warn, found: found, fix: fix} = seen.(untold)
+    assert found =~ "on, but 2 listening Claude Code session(s) cannot tell"
+    assert fix =~ "`hub listen reminders off`"
+
+    # a file others can write is not read, by the client either
+    File.chmod!(file, 0o666)
+    assert %{status: :warn, found: found} = seen.(set)
+    assert found =~ "is writable by group or others: what was chosen is not read"
+    File.chmod!(file, 0o600)
+
+    never = put_in(reply["idle_reminder"]["after_s"], 0)
+    assert %{status: :ok, found: "off in the hub's settings" <> _} = seen.(never)
+    assert %{status: :skipped} = seen.(Map.delete(reply, "idle_reminder"))
+  end
+
   describe "hub hook runs that never ended" do
     # `n` of them, as `ps` lists them, of three versions in turn
     defp leftovers!(ctx, n, init \\ "1 0 0 10-00:00:00 /sbin/launchd\n") do
@@ -1785,6 +1842,7 @@ defmodule Hub.DoctorTest do
       if s == :warn, do: assert(fix =~ ~r/\Aafter an upgrade the hub restarts itself/)
       assert %{status: :ok} = by_id(checks, "hub.wake_cap")
       assert %{status: :ok} = by_id(checks, "hub.reclaims")
+      assert %{status: :ok} = by_id(checks, "hub.idle_reminder")
       # the question `online` was answered too
       assert Enum.any?(checks, &(&1.id =~ ~r/\Asessions/ and &1.status == :ok))
       assert {tables.(), presence.()} == before

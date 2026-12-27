@@ -19,7 +19,7 @@ defmodule Hub.Doctor do
   The checks, first cut:
   - the hub: the socket (there, a socket, this user's, mode 600), its folders private, an
     answer, a hub running inside an agent session, the hub's build against this install's,
-    sessions at their wake cap, and whether the hub itself finds the programs its thread
+    sessions at their wake cap, whether idle sessions are reminded of what they left open, and whether the hub itself finds the programs its thread
     endpoints need (`Hub.Programs`; its PATH is not this process's);
   - hook runs of a release that should have ended long ago (`Hub.Leftovers`): only named;
   - the data folder, a line only when there is something in it to clear away: a crash dump an
@@ -443,6 +443,7 @@ defmodule Hub.Doctor do
           build_check,
           wake_cap(reply),
           reclaims(reply),
+          idle_reminder(reply, opts),
           programs(reply, opts)
         ] ++ session_check(reply, pid, opts)
 
@@ -452,6 +453,7 @@ defmodule Hub.Doctor do
           check("hub.build", :skipped, "not known without an answer", nil),
           check("hub.wake_cap", :skipped, "not known without an answer", nil),
           check("hub.reclaims", :skipped, "not known without an answer", nil),
+          check("hub.idle_reminder", :skipped, "not known without an answer", nil),
           check("hub.programs", :skipped, "not known without an answer", nil)
         ]
     end
@@ -594,6 +596,64 @@ defmodule Hub.Doctor do
 
   defp reclaims(_reply),
     do: check("hub.reclaims", :skipped, "not known: the hub's answer does not say", nil)
+
+  # Whether an idle Claude Code session is reminded of a request it left open
+  # (`Hub.still_open/3`), and what the last day's reminders came to. Off is a choice, said and
+  # not warned about: as built, in the hub's settings, or by the file `hub listen reminders`
+  # writes beside the listen-off list. A warning: that file is not trusted, or reminders are on
+  # and listeners cannot tell how long their session has sat idle.
+  defp idle_reminder(%{"idle_reminder" => %{"after_s" => after_s} = r}, opts)
+       when is_integer(after_s) do
+    day = "in the last day #{r["sent"]} request(s) reminded of, #{r["answered"]} answered after"
+    ok = &check("hub.idle_reminder", :ok, "#{&1}; #{day}", nil)
+
+    turn_on =
+      "`hub listen reminders on` turns it on: a Claude Code session idle for " <>
+        "#{div(after_s, 60)} min is then reminded once of a request it left open, a turn each time"
+
+    case if(after_s > 0, do: Hub.ListenOff.reminders(opts.socket, opts.uid), else: :never) do
+      :never ->
+        ok.("off in the hub's settings (HUB_IDLE_REMINDER_MINUTES=0): no session is reminded")
+
+      {:refused, why} ->
+        check(
+          "hub.idle_reminder",
+          :warn,
+          "#{why}: what was chosen is not read, and no session is reminded",
+          "make that folder and the file in it yours, only you able to write them (chmod go-w)"
+        )
+
+      false ->
+        ok.("off: no session is reminded (#{turn_on})")
+
+      chosen ->
+        if chosen || r["default"] == true,
+          do: idle_reminder_on(r, div(after_s, 60), ok),
+          else: ok.("off, as it comes: no session is reminded (#{turn_on})")
+    end
+  end
+
+  defp idle_reminder(_reply, _opts),
+    do: check("hub.idle_reminder", :skipped, "not known: the hub's answer does not say", nil)
+
+  defp idle_reminder_on(%{"unknown" => n}, _min, _ok) when is_integer(n) and n > 0 do
+    check(
+      "hub.idle_reminder",
+      :warn,
+      "on, but #{n} listening Claude Code session(s) cannot tell how long they have sat idle and " <>
+        "are not reminded: Claude Code's own file of the session (sessions/PID.json in its config " <>
+        "folder, not documented) is not there or not as the hub knows it",
+      "nothing else depends on it. After an update of Claude Code, a newer hub may know the file " <>
+        "again; `hub listen reminders off` turns the reminders off, and this warning with them"
+    )
+  end
+
+  defp idle_reminder_on(_r, min, ok) do
+    ok.(
+      "a Claude Code session idle for #{min} min is reminded once of a request it left open " <>
+        "(`hub listen reminders off` turns it off)"
+    )
+  end
 
   # What the hub finds on its own PATH (`Hub.Programs.seen/0`), and for a program it misses
   # also what this process finds: a hub that a service runs has a shorter PATH than the shell
@@ -923,43 +983,20 @@ defmodule Hub.Doctor do
   # file is an empty list; the file and its folder must be this user's and not writable by
   # group or others, the file a regular one; only absolute lines count
   defp listen_off_list(folder, file, uid) do
-    with :ok <- private_dir(folder, uid),
-         {:ok, %File.Stat{type: :regular, uid: ^uid, mode: mode}} <- File.lstat(file),
-         0 <- Bitwise.band(mode, 0o022),
-         {:ok, text} <- File.read(file) do
-      {:ok,
-       for(
-         l <- String.split(text, "\n", trim: true),
-         Path.type(l) == :absolute,
-         do: l |> Path.expand() |> Hub.Endpoint.composed()
-       )}
-    else
-      {:error, :enoent} -> {:ok, []}
-      {:refused, why} -> {:refused, why}
-      {:error, reason} -> {:refused, "#{file}: cannot be read (#{:file.format_error(reason)})"}
-      {:ok, %File.Stat{type: :regular}} -> {:refused, "#{file} is owned by another user"}
-      {:ok, %File.Stat{}} -> {:refused, "#{file} is not a regular file"}
-      _mode -> {:refused, "#{file} is writable by group or others"}
-    end
-  end
+    case Hub.ListenOff.text(folder, file, uid) do
+      {:ok, text} ->
+        {:ok,
+         for(
+           l <- String.split(text, "\n", trim: true),
+           Path.type(l) == :absolute,
+           do: l |> Path.expand() |> Hub.Endpoint.composed()
+         )}
 
-  defp private_dir(folder, uid) do
-    case File.stat(folder) do
       {:error, :enoent} ->
-        {:error, :enoent}
+        {:ok, []}
 
-      {:ok, %File.Stat{type: :directory, uid: owner, mode: mode}} ->
-        cond do
-          owner not in [uid, 0] -> {:refused, "#{folder} is owned by another user"}
-          Bitwise.band(mode, 0o022) != 0 -> {:refused, "#{folder} is writable by group or others"}
-          true -> :ok
-        end
-
-      {:ok, _} ->
-        {:refused, "#{folder} is not a folder"}
-
-      {:error, reason} ->
-        {:refused, "#{folder}: cannot be checked (#{:file.format_error(reason)})"}
+      refused ->
+        refused
     end
   end
 
