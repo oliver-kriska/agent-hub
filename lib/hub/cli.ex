@@ -17,9 +17,10 @@ defmodule Hub.CLI do
   def info(text), do: if(mix?(), do: Mix.shell().info(text), else: puts(:stdio, text))
 
   @doc """
-  A line to `device` as UTF-8 bytes. A release started without a UTF-8 locale (`env -i`, a
-  service manager) has a latin1 standard_io, where `IO.puts/2` would print `\\x{2192}` for
-  a character beyond latin1; the bytes are right in either terminal.
+  A line to `device` as UTF-8 bytes. The release's own flag file makes standard_io UTF-8 in any
+  locale (rel/vm.args.eex). One started with another file (RELEASE_VM_ARGS) and no UTF-8 locale
+  has a latin1 one, where `IO.puts/2` would print `\\x{2192}` for a character beyond latin1; the
+  bytes are right in either terminal.
   """
   def puts(device, text) do
     # `:stdio` and `:stderr` are Elixir's names; `:io` knows `:standard_io`/`:standard_error`

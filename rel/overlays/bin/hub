@@ -42,6 +42,25 @@ if [ "${1:-}" = wait-hook ] && [ "${2:-}" = --rearm ]; then
     [ -e "$rearm_dir/hub/rearm/$PPID" ] || exit 0
   fi
 fi
+# Linux allows a folder whose name is not UTF-8. Erlang cannot start in one: its code server
+# crashes and the process then hangs. So a command says why and ends; a hook says nothing. This
+# runs at every hook: a subshell with builtins only, and iconv only for a name beyond ASCII.
+unnamed_folder() (
+  LC_ALL=C
+  cd -P . 2>/dev/null || exit 1
+  case $PWD in *[!\ -~]*) ;; *) exit 1 ;; esac
+  command -v iconv >/dev/null && ! printf %s "$PWD" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1
+)
+if unnamed_folder; then
+  for arg; do
+    case $arg in
+      antigravity-hook) echo '{}'; exit 0 ;;
+      *-hook | opencode-listen) exit 0 ;;
+    esac
+  done
+  echo "hub: cannot run in this folder: its name is not valid UTF-8. Run hub from another folder" >&2
+  exit 1
+fi
 set -e
 case "$0" in
   /*) HUB_INVOKED_AS="$0" ;;

@@ -491,20 +491,26 @@ defmodule Hub.AgentsFolderTest do
     end
 
     test "another process's folder, as lsof or /proc gives it" do
-      dir = tmp_dir("other-cwd")
+      # lsof writes in escapes what its locale has no printable character for: in a UTF-8 one a
+      # joiner, an emoji newer than the system, a tab; and a backslash everywhere
+      for name <- ["other-cwd", "č 漢字", "👨\u{200D}👩 \u{1FAE9}", "a\\b \\x41\\\\ \t^J"] do
+        dir = Path.join(tmp_dir("odd"), name)
+        File.mkdir_p!(dir)
 
-      port =
-        Port.open({:spawn_executable, "/bin/sh"}, [
-          :binary,
-          cd: dir,
-          args: ["-c", "echo ready; read -r line"]
-        ])
+        port =
+          Port.open({:spawn_executable, "/bin/sh"}, [
+            :binary,
+            cd: dir,
+            args: ["-c", "echo ready; read -r line"]
+          ])
 
-      on_exit(fn -> if Port.info(port), do: Port.close(port) end)
-      {:os_pid, pid} = Port.info(port, :os_pid)
+        on_exit(fn -> if Port.info(port), do: Port.close(port) end)
+        {:os_pid, pid} = Port.info(port, :os_pid)
 
-      assert_receive {^port, {:data, "ready\n"}}
-      assert HubProcs.cwd(pid) == dir
+        assert_receive {^port, {:data, "ready\n"}}
+        assert HubProcs.cwd(pid) == dir
+      end
+
       assert HubProcs.cwd(999_999_999) == nil
     end
 

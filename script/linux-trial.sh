@@ -239,13 +239,18 @@ if [ "$target" = runtime ]; then
   # flag (+fnui, rel/vm.args.eex): the inbox then holds other characters than were sent. And
   # hubctl prints \x{2026} for the "…" without the other flag there (standard_io_encoding).
   locale=$LANG
-  unset LANG
+  unset LANG LC_ALL LC_CTYPE
   ask 'no locale: č … 漢字'
   shown=$("${hubd%hubd}hubctl" hub.thread "$call")
   echo "$shown" | grep -qF 'question no locale: č … 漢字' || fail "hubctl hub.thread: $shown"
   LANG=$locale
   export LANG
   answer 'no locale: č … 漢字'
+  # A folder whose name is not UTF-8: Erlang would hang in it, the launcher says so instead.
+  odd=$(printf 'odd-\377')
+  mkdir "$odd"
+  if (cd "$odd" && "$hub" --as t-a inbox) >out 2>err; then fail 'client ran in a folder with no UTF-8 name'; fi
+  grep -qF 'its name is not valid UTF-8' err || fail "$(cat err)"
   stop
   umask 022
 
@@ -282,6 +287,18 @@ if [ "$target" = runtime ]; then
   [ ! -s out ] || fail 'codex-hook stdout'
   if "$hub" setup --systemd >out 2>err; then fail 'no user manager'; fi
   grep -q 'no systemd user manager.*hubd start' err || fail "$(cat err)"
+  stop
+
+  # The hub itself without a locale, as a service may start it, its data in a folder beyond
+  # ASCII: start, status, stop and the client must all mean the same folder.
+  unset LANG LC_ALL LC_CTYPE
+  export HUB_HOME="$HOME/override-č"
+  data=$HUB_HOME
+  start "$new"
+  ask 'hub without a locale: č … 漢字'
+  LANG=$locale
+  export LANG
+  answer 'hub without a locale: č … 漢字'
   stop
 
   export HUB_HOME="$HOME/override"

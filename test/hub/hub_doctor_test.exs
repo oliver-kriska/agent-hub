@@ -184,6 +184,26 @@ defmodule Hub.HubDoctorTest do
       assert out =~ "stdin: empty 1\n"
     end
 
+    # passed on through this VM a read at a time, it broke off at the first such read
+    test "output that comes with a character cut in two is passed on whole", %{tmp_dir: dir} do
+      stand_in =
+        script!(Path.join(dir, "hubctl"), ~S"""
+        printf 'aa\304'
+        sleep 0.5
+        printf '\215\n'
+        # and more than a pipe holds, each character from an odd byte on
+        perl -e 'print "\xc4\x8d" x 200_000, "\n"'
+        """)
+
+      ebin = Path.join([Application.fetch_env!(:hub, :test_root), "client", "ebin"])
+      code = "System.halt(HubDoctor.hand_over(#{inspect(stand_in)}, [], nil, []))"
+      {out, status} = System.cmd("elixir", ["-pa", ebin, "-e", code], stderr_to_stdout: true)
+
+      assert String.slice(out, 0, 400) == "aač\n" <> String.duplicate("č", 396)
+      assert byte_size(out) == 5 + 400_001 and String.valid?(out)
+      assert status == 0
+    end
+
     test "a hubctl that is gone or not a program, a folder that is gone: one line, exit 1",
          %{tmp_dir: dir} do
       missing = Path.join(dir, "nothing")
