@@ -476,7 +476,7 @@ defmodule Hub do
     mine = if e.kind == "session", do: e.project || e.cwd, else: e.cwd
 
     is_binary(project) and project not in no_project() and e.name != opts[:caller] and
-      mine == project
+      is_binary(mine) and Hub.Endpoint.composed(mine) == Hub.Endpoint.composed(project)
   end
 
   @doc """

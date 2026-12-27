@@ -293,6 +293,18 @@ defmodule Hub.AgentsFolderTest do
       refute Enum.any?(Hub.directory(), &Map.has_key?(&1, :here))
     end
 
+    # an older client's project came from git as the system keeps the name, "č" as "c" and a
+    # caron; this one's is as OTP gives it. On macOS the two are one folder, elsewhere two.
+    test "`here` in a folder beyond ASCII: macOS's two spellings of it are one project" do
+      kept = String.normalize("/r/projekt-č", :nfd)
+      attach("h-older", folder: "/r/projekt-č", project: kept) |> :gen_tcp.close()
+      me = attach("h-newer", folder: "/r/projekt-č", project: "/r/projekt-č")
+
+      {text, false} = call_tool(me, "agents", %{"full" => true})
+      here = for e <- JSON.decode!(text)["endpoints"], e["here"] == true, do: e["name"]
+      assert here == if(:os.type() == {:unix, :darwin}, do: ["h-older"], else: [])
+    end
+
     test "a peer asking for this machine's directory gets no folder" do
       attach("f-peer", folder: "/w/private")
       {uid, 0} = System.cmd("id", ["-u"])
@@ -508,7 +520,9 @@ defmodule Hub.AgentsFolderTest do
         {:os_pid, pid} = Port.info(port, :os_pid)
 
         assert_receive {^port, {:data, "ready\n"}}
-        assert HubProcs.cwd(pid) == dir
+
+        # the client gives lsof 2 s, which a loaded machine can take: nil then, asked again
+        eventually(fn -> if got = HubProcs.cwd(pid), do: assert(got == dir) end)
       end
 
       assert HubProcs.cwd(999_999_999) == nil

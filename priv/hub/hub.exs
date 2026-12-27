@@ -1433,13 +1433,30 @@ defmodule HubCli do
   end
 
   @doc """
-  A path another program gave (git, lsof, a harness's JSON), as File.cwd/0 would give it, so
-  the two can be compared. macOS keeps a name as it was written, "č" as one character or as a
-  "c" and a caron, and finds the file by either; OTP gives every name in the first form there,
-  the others give the one that is kept. Elsewhere the two are two files: unchanged.
+  PATH in the one form in which two paths can be compared, whoever gave them. macOS keeps a
+  name as it was written, "č" as one character or as a "c" and a caron, and finds the file by
+  either; OTP (File.cwd/0) gives the first form there, other programs (git, lsof, a harness's
+  JSON) the one that is kept. For comparing only: OTP's table is older than this form and
+  differs from it (`otp_path/1`). Elsewhere the two forms are two files: unchanged.
   """
   def composed(path),
     do: if(:os.type() == {:unix, :darwin}, do: String.normalize(path, :nfc), else: path)
+
+  @doc """
+  A folder another program gave (git, lsof), spelled as File.cwd/0 spells it for a client that
+  runs there: a hub name is made of it, and one folder must give one name. On macOS OTP joins
+  letters and accents by its own table, which leaves some apart that `composed/1` joins (the
+  Romanian "ș" and "ț", Korean): the same function File.cwd/0 goes through does it here.
+  """
+  def otp_path("/" <> _ = path) do
+    with {:unix, :darwin} <- :os.type(),
+         true <- function_exported?(:prim_file, :internal_native2name, 1),
+         name when is_list(name) <- :prim_file.internal_native2name(path) do
+      List.to_string(name)
+    else
+      _ -> path
+    end
+  end
 
   # A relative PATH entry is controlled by the client's current directory.
   @doc false
@@ -1473,7 +1490,7 @@ defmodule HubCli do
     case Task.yield(task, 2_000) || Task.shutdown(task, :brutal_kill) do
       {:ok, {out, 0}} ->
         case out |> String.split("\n", trim: true) |> Enum.filter(&(Path.type(&1) == :absolute)) do
-          [_common, _top] = paths -> {:ok, Enum.map(paths, &composed/1)}
+          [_common, _top] = paths -> {:ok, Enum.map(paths, &otp_path/1)}
           _ -> :error
         end
 

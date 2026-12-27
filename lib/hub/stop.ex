@@ -70,15 +70,12 @@ defmodule Hub.Stop do
   exit($n ? 0 : 2);
   """
 
-  defp terminate({:unix, :linux}, pid, socket, inode, wait_ms) do
-    args = ["-T", "-e", @linux_stop, "--", "#{pid}", socket, "#{inode}", "#{wait_ms}"]
+  # Where the caller's locale is not installed perl warns of it on stderr, and a hub that is
+  # still running would read as a signal that failed.
+  @perl_env [{"LC_ALL", "C"}, {"PERL_BADLANG", "0"}]
 
-    case cmd(Hub.AgentProc.system_tool("perl"), args) do
-      {_, 0} -> :ok
-      {"", 2} -> {:error, {:still_running, pid, wait_ms}}
-      {out, _} -> {:error, {:kill_failed, pid, "perl (Linux pidfd): #{out}"}}
-    end
-  end
+  defp terminate({:unix, :linux}, pid, socket, inode, wait_ms),
+    do: linux_stop(Hub.AgentProc.system_tool("perl"), pid, socket, inode, wait_ms)
 
   defp terminate(_, pid, socket, inode, wait_ms) do
     case hub_pid(socket) do
@@ -87,6 +84,18 @@ defmodule Hub.Stop do
 
       _ ->
         {:error, :not_running}
+    end
+  end
+
+  @doc false
+  # `perl`: the system's, or a test's stand-in
+  def linux_stop(perl, pid, socket, inode, wait_ms) do
+    args = ["-T", "-e", @linux_stop, "--", "#{pid}", socket, "#{inode}", "#{wait_ms}"]
+
+    case cmd(perl, args, @perl_env) do
+      {_, 0} -> :ok
+      {"", 2} -> {:error, {:still_running, pid, wait_ms}}
+      {out, _} -> {:error, {:kill_failed, pid, "perl (Linux pidfd): #{out}"}}
     end
   end
 
@@ -191,8 +200,8 @@ defmodule Hub.Stop do
   end
 
   # A tool that cannot be run reads as a failed command, not a crash.
-  defp cmd(tool, args) do
-    System.cmd(tool, args, stderr_to_stdout: true)
+  defp cmd(tool, args, env \\ []) do
+    System.cmd(tool, args, env: env, stderr_to_stdout: true)
   rescue
     e in ErlangError -> {"cannot run #{tool}: #{:file.format_error(e.original)}", 127}
   end

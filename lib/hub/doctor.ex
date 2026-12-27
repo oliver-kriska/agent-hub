@@ -889,8 +889,9 @@ defmodule Hub.Doctor do
 
     case listen_off_list(folder, file, opts.uid) do
       {:ok, list} ->
-        # as the client compares: the folder's real path (its links followed), else as given
-        case Enum.find(list, &covers?(&1, real_path(dir))) do
+        # as the client compares: the folder's real path (its links followed), else as given;
+        # on macOS in one spelling of a name beyond ASCII
+        case Enum.find(list, &covers?(&1, Hub.Endpoint.composed(real_path(dir)))) do
           nil ->
             off =
               if list == [],
@@ -930,7 +931,7 @@ defmodule Hub.Doctor do
        for(
          l <- String.split(text, "\n", trim: true),
          Path.type(l) == :absolute,
-         do: Path.expand(l)
+         do: l |> Path.expand() |> Hub.Endpoint.composed()
        )}
     else
       {:error, :enoent} -> {:ok, []}

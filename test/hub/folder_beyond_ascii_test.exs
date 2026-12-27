@@ -13,7 +13,7 @@ defmodule Hub.FolderBeyondAsciiTest do
 
   import Hub.Test.Helpers
 
-  @compile {:no_warn_undefined, [HubCli]}
+  @compile {:no_warn_undefined, [HubCli, HubName, HubProcs]}
   @moduletag :tmp_dir
   @moduletag timeout: 6 * Hub.Test.Helpers.child_wait_ms()
 
@@ -193,7 +193,11 @@ defmodule Hub.FolderBeyondAsciiTest do
       rpc(port, 1, "initialize", %{"protocolVersion" => "2025-06-18"})
       rpc(port, 2, "tools/call", %{"name" => "whoami", "arguments" => %{}})
 
-      assert %{name: "projekt-amp"} = Hub.repo().get_by(Hub.Endpoint, cwd: named(dir))
+      # Linux composes nothing: the "c" kept apart from its caron stays in the name
+      name =
+        if named(dir) == String.normalize(dir, :nfc), do: "projekt-amp", else: "projekt-c-amp"
+
+      assert %{name: ^name} = Hub.repo().get_by(Hub.Endpoint, cwd: named(dir))
     end
   end
 
@@ -211,6 +215,31 @@ defmodule Hub.FolderBeyondAsciiTest do
     assert out =~ "listening is off in #{named(dir)}: it is in the list"
     assert {_, 0} = hub(hub, ["listen", "on"], @no_locale, dir)
     assert File.read(list) in [{:ok, ""}, {:error, :enoent}]
+  end
+
+  # The hub name is made of the folder's: a client that reads another process's must read it as
+  # a client that runs there does. OTP's table on macOS is its own: it leaves "ț" and Korean
+  # apart, which the usual composed form joins.
+  test "another process's folder is spelled as File.cwd/0 spells it there", %{tmp_dir: tmp} do
+    for name <- ["projekt-č", "Țara", "한글", "क़"], form <- [:nfc, :nfd] do
+      dir = Path.join([tmp, "#{form}", String.normalize(name, form)])
+      {_, 0} = System.cmd("mkdir", ["-p", dir])
+      own = File.cd!(dir, &File.cwd!/0)
+
+      port =
+        Port.open({:spawn_executable, "/bin/sh"}, [
+          :binary,
+          args: ["-c", ~S(cd "$0" && echo ready; read -r line), dir]
+        ])
+
+      on_exit(fn -> if Port.info(port), do: Port.close(port) end)
+      {:os_pid, pid} = Port.info(port, :os_pid)
+      assert_receive {^port, {:data, "ready\n"}}, child_wait_ms()
+
+      # lsof has 2 s in the client: nil when a loaded machine takes longer, asked again
+      eventually(fn -> if got = HubProcs.cwd(pid), do: assert({form, got} == {form, own}) end)
+      assert HubName.folder(HubProcs.cwd(pid) || own) == HubName.folder(own)
+    end
   end
 
   test "the project git gives for it is the folder as the client names it", %{tmp_dir: tmp} do

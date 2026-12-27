@@ -1680,6 +1680,24 @@ defmodule Hub.DoctorTest do
       assert %{status: :warn} = by_id(Hub.Doctor.checks(opts(ctx, %{dir: link})), "caller.listen")
     end
 
+    # macOS keeps a name as its maker wrote it: "č" as one character, or as "c" and a caron. An
+    # older client wrote the list from a name typed or dropped in a shell, in the second form.
+    if :os.type() == {:unix, :darwin} do
+      test "a folder beyond ASCII is matched in either of its spellings", ctx do
+        file = Path.join([ctx.data, "hub", "listen-off", "folders"])
+        {real, 0} = System.cmd("pwd", ["-P"], cd: ctx.work)
+        dir = Path.join(String.trim(real), "projekt-č")
+        File.mkdir_p!(dir)
+
+        for listed <- [:nfc, :nfd], asked <- [:nfc, :nfd] do
+          write!(file, String.normalize(dir, listed) <> "\n")
+          File.chmod!(file, 0o600)
+          checks = Hub.Doctor.checks(opts(ctx, %{dir: String.normalize(dir, asked)}))
+          assert {listed, asked, :warn} == {listed, asked, by_id(checks, "caller.listen").status}
+        end
+      end
+    end
+
     test "HUB_LISTEN=off here is named, without printing the environment", ctx do
       checks = Hub.Doctor.checks(opts(ctx, %{hub_listen: "off"}))
       assert %{status: :warn} = by_id(checks, "caller.listen_env")
