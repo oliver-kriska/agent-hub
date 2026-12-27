@@ -1213,7 +1213,7 @@ defmodule HubProcs do
     # only a folder that is there: not a removed one (/proc's "… (deleted)"), nor one whose
     # name lsof gives in a way `unescaped/1` cannot undo (`^A`, a control character); nor one
     # that is not UTF-8 (Linux), which no JSON can carry
-    |> then(&if(is_binary(&1) and String.valid?(&1) and File.dir?(&1), do: HubCli.composed(&1)))
+    |> then(&if(is_binary(&1) and String.valid?(&1) and File.dir?(&1), do: HubCli.otp_path(&1)))
   end
 
   defp lsof_cwd(pid) do

@@ -7,6 +7,9 @@ defmodule Hub.GateScriptTest do
   use ExUnit.Case, async: true
 
   @moduletag :tmp_dir
+  # a test runs one of the scripts two or three times, each some hundred short processes: on a
+  # machine with a load over 200 that took more than ExUnit's 60 s
+  @moduletag timeout: 3 * Hub.Test.Helpers.child_wait_ms()
   @scripts ~w(gate.sh gate-lock.sh test-lock.sh test-partitions.sh names-check.sh)
   @root Path.expand("../..", __DIR__)
 
@@ -145,11 +148,12 @@ defmodule Hub.GateScriptTest do
     }
   end
 
-  defp sh(ctx, script, args, env \\ [], shell \\ "sh") do
+  defp sh(ctx, script, args, env \\ [], shell \\ "sh", into \\ "") do
     {out, code} =
       System.cmd(shell, [Path.join("script", script) | args],
         cd: ctx.repo,
         env: ctx.env ++ env,
+        into: into,
         stderr_to_stdout: true
       )
 
@@ -169,6 +173,23 @@ defmodule Hub.GateScriptTest do
   end
 
   defp in_background(fun), do: Task.async(fun)
+
+  # A run in the background, and the file with its output so far: a test that goes on once the
+  # run has said something waits for the line, not for a time in which it should have come.
+  defp watched(ctx, script, args) do
+    said = Path.join(ctx.tmp_dir, "said")
+    File.write!(said, "")
+
+    run =
+      in_background(fn ->
+        {code, _} = sh(ctx, script, args, [], "sh", File.stream!(said))
+        {code, File.read!(said)}
+      end)
+
+    {run, said}
+  end
+
+  defp says(said, text), do: until(fn -> File.read!(said) =~ text end)
 
   defp until(fun, tries \\ 300) do
     cond do
@@ -310,23 +331,22 @@ defmodule Hub.GateScriptTest do
       hold(ctx.lock, "TESTS running")
       held = File.read!(ctx.lock)
 
-      run =
-        in_background(fn ->
-          sh(ctx, "test-lock.sh", [
-            "--gap",
-            "0",
-            "--wait-max",
-            "60s",
-            "--who",
-            "w4",
-            "--",
-            "sh",
-            "-c",
-            ~S(cat "$CHIEF_GATE_LOCK")
-          ])
-        end)
+      {run, said} =
+        watched(ctx, "test-lock.sh", [
+          "--gap",
+          "0",
+          "--wait-max",
+          "60s",
+          "--who",
+          "w4",
+          "--",
+          "sh",
+          "-c",
+          ~S(cat "$CHIEF_GATE_LOCK")
+        ])
 
-      # several polls (CHIEF_GATE_POLL is 1 here): the holder's line stays as it was
+      # and for a few polls more (CHIEF_GATE_POLL is 1 here): the holder's line stays as it was
+      says(said, "waiting for the lock")
       Process.sleep(2_500)
       assert File.read!(ctx.lock) == held
       File.rm!(ctx.lock)
@@ -526,8 +546,8 @@ defmodule Hub.GateScriptTest do
       File.rm!(Path.join(ctx.repo, "stray"))
 
       hold(ctx.lock, "TESTS running")
+      # (what it says while it waits: the next test. A first look that itself takes 2 s ends it)
       {2, out} = gate(ctx, ["--wait-max", "2s"])
-      assert out =~ "waiting for a focused run to end (at most 2s): TESTS running by mgr"
       assert out =~ "held: TESTS running by mgr"
       assert out =~ "not started: the focused run's lock is still held after 2s"
       assert File.read!(ctx.lock) =~ "TESTS running by mgr"
@@ -538,8 +558,9 @@ defmodule Hub.GateScriptTest do
       hold(ctx.lock, "TESTS running")
       held = File.read!(ctx.lock)
       File.rm(ctx.log)
-      run = in_background(fn -> gate(ctx) end)
+      {run, said} = watched(ctx, "gate.sh", ["-n", "2", "--who", "tester", "HEAD"])
 
+      says(said, "waiting for a focused run to end")
       Process.sleep(2_500)
       assert File.read!(ctx.lock) == held
       refute File.exists?(ctx.log)
@@ -561,15 +582,16 @@ defmodule Hub.GateScriptTest do
     test "waits for a calm machine under a 'GATE waiting' lock; then gives up, or runs anyway",
          ctx do
       busy = [{"CHIEF_GATE_LOADAVG", "30 30"}]
-      run = in_background(fn -> gate(ctx, ["--wait-max", "3s", "--give-up"], busy) end)
+      # long enough that the lock is there to be read, on a loaded machine too
+      run = in_background(fn -> gate(ctx, ["--wait-max", "10s", "--give-up"], busy) end)
       until(fn -> lock_says?(ctx.lock, "GATE waiting by tester") end)
 
       assert File.read!(ctx.lock) =~
-               ~r/^GATE waiting by tester \(pid \d+\) since \d\d:\d\d, commit [0-9a-f]+, for a calm machine at most 3s/
+               ~r/^GATE waiting by tester \(pid \d+\) since \d\d:\d\d, commit [0-9a-f]+, for a calm machine at most 10s/
 
-      {code, out} = Task.await(run, 15_000)
+      {code, out} = Task.await(run, 60_000)
       assert code == 2
-      assert out =~ "not started: the load was 30 30 after 3s (limit 12)"
+      assert out =~ "not started: the load was 30 30 after 10s (limit 12)"
       refute File.exists?(ctx.lock)
 
       {code, out} = gate(ctx, ["--wait-max", "1s"], busy)
@@ -583,16 +605,18 @@ defmodule Hub.GateScriptTest do
     test "over --load-hard it does not run anyway: it waits on, then exits 2", ctx do
       File.rm(ctx.log)
 
+      # 9 s between the two limits: a look that takes that long would pass both at once and
+      # not say that it waits on
       {code, out} =
-        gate(ctx, ["--wait-max", "1s", "--load-hard", "20", "--hard-wait-max", "3s"], [
+        gate(ctx, ["--wait-max", "1s", "--load-hard", "20", "--hard-wait-max", "10s"], [
           {"CHIEF_GATE_LOADAVG", "30 30"}
         ])
 
       assert code == 2, out
-      assert out =~ "load 30 30 is over the hard limit 20 after 1s: waiting on, at most 3s"
+      assert out =~ "load 30 30 is over the hard limit 20 after 1s: waiting on, at most 10s"
 
       assert out =~
-               "not started: the load was 30 30 after 3s, over the hard limit 20 (and the limit 12)"
+               "not started: the load was 30 30 after 10s, over the hard limit 20 (and the limit 12)"
 
       refute out =~ "running anyway"
       refute File.exists?(ctx.lock)
@@ -601,16 +625,17 @@ defmodule Hub.GateScriptTest do
 
     test "starts only after a focused run beside it is done", ctx do
       hold(ctx.lock <> ".side", "TESTS beside a waiting gate")
-      run = in_background(fn -> gate(ctx, ["--wait-max", "1s"]) end)
-      until(fn -> lock_says?(ctx.lock, "GATE waiting by tester") end)
+
+      {run, said} =
+        watched(ctx, "gate.sh", ["-n", "2", "--who", "tester", "--wait-max", "1s", "HEAD"])
+
       # past its wait limit it waits on for the run beside it, and has started nothing
-      Process.sleep(2_000)
+      says(said, "waiting on past 1s for the run beside it")
       assert File.read!(ctx.lock) =~ "GATE waiting by tester"
       refute File.exists?(ctx.log)
       File.rm!(ctx.lock <> ".side")
       {code, out} = Task.await(run, 30_000)
       assert code == 0, out
-      assert out =~ "waiting on past 1s for the run beside it"
     end
 
     for {signal, code} <- [{"TERM", 143}, {"INT", 130}] do

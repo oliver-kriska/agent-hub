@@ -14,6 +14,7 @@ defmodule Hub.FileNameEncodingTest do
 
   import Hub.Test.Helpers
 
+  @compile {:no_warn_undefined, [HubCli]}
   @root Path.expand("../..", __DIR__)
   @moduletag :tmp_dir
   @moduletag timeout: 6 * Hub.Test.Helpers.child_wait_ms()
@@ -226,10 +227,60 @@ defmodule Hub.FileNameEncodingTest do
       end
 
       assert {launcher, run.(~w(--as w inbox))} == {launcher, {why, 1}}
+      asks = ["ask", "reviewer", "please look at the pre-commit-hook"]
+      assert {launcher, run.(asks)} == {launcher, {why, 1}}
       assert {launcher, run.(~w(antigravity-hook --listen))} == {launcher, {"{}\n", 0}}
 
       for args <- ["--as w wait-hook", "codex-hook", "opencode-hook ses_1", "opencode-listen"],
           do: assert({launcher, args, run.(String.split(args))} == {launcher, args, {"", 0}})
+    end
+  end
+
+  # What ends without a word is a hook the harness runs, never a request with such a word in it.
+  # Which options take a value is the client's to say: a new one there fails here until both
+  # launchers know it.
+  test "there the command decides, wherever a hook's name stands in the arguments" do
+    compile_client!(Path.join(@root, "priv/hub/hub.exs"))
+    dashed = fn name -> "--" <> String.replace("#{name}", "_", "-") end
+    {flags, valued} = Enum.split_with(HubCli.switches(), fn {_, type} -> type == :boolean end)
+
+    short =
+      for {letter, name} <- HubCli.aliases(), Keyword.has_key?(valued, name), do: "-#{letter}"
+
+    valued = for({name, _} <- valued, do: dashed.(name)) ++ short
+
+    inside = ~S[cd() { PWD=$(printf '/tmp/a\377b'); }; . "$0"]
+
+    for launcher <- ~w(bin/hub rel/overlays/bin/hub) do
+      code = fn args ->
+        {_, code} =
+          System.cmd("sh", ["-c", inside, Path.join(@root, launcher) | args],
+            stderr_to_stdout: true
+          )
+
+        {launcher, args, code}
+      end
+
+      for args <- [
+            ~w(ask NAME my-hook),
+            ~w(say NAME wait-hook),
+            ~w(--as w ask NAME antigravity-hook),
+            ~w(ask --as codex-hook NAME text),
+            ~w(listen opencode-listen),
+            []
+          ],
+          do: assert(code.(args) == {launcher, args, 1})
+
+      for option <- valued do
+        assert code.([option, "inbox", "wait-hook"]) ==
+                 {launcher, [option, "inbox", "wait-hook"], 0}
+
+        assert code.([option, "wait-hook", "inbox"]) ==
+                 {launcher, [option, "wait-hook", "inbox"], 1}
+      end
+
+      for args <- [["--as=w", "wait-hook"] | for({f, _} <- flags, do: [dashed.(f), "wait-hook"])],
+          do: assert(code.(args) == {launcher, args, 0})
     end
   end
 

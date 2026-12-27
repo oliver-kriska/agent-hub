@@ -26,10 +26,21 @@ unnamed_folder() (
   command -v iconv >/dev/null && ! printf %s "$PWD" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1
 )
 if unnamed_folder; then
+  # The command is the first argument that is neither an option nor an option's value, as the
+  # client reads them: `ask NAME my-hook` is no hook. The options that take a value are its
+  # @switches (test/hub/file_name_encoding_test.exs compares them).
+  value=''
   for arg; do
+    if [ -n "$value" ]; then value=''; continue; fi
     case $arg in
+      --as | --wait | --parent | --harness | --re | --replaces | --also | --session | --overdue | \
+        --days | --older | --attempts | --by | --retry-for | --deadline | --description | \
+        --socket | --lines | -n | --after | --name | --call | --channel | --block | --since | \
+        --until) value=1 ;;
+      -*) ;;
       antigravity-hook) echo '{}'; exit 0 ;;
       *-hook | opencode-listen) exit 0 ;;
+      *) break ;;
     esac
   done
   echo "hub: cannot run in this folder: its name is not valid UTF-8. Run hub from another folder" >&2

@@ -12,6 +12,9 @@ defmodule Hub.ReleaseTrialTest do
   use ExUnit.Case, async: false
 
   @moduletag :tmp_dir
+  # a trial is several hundred short processes: on a machine with a load over 200 one took more
+  # than ExUnit's 60 s
+  @moduletag timeout: 3 * Hub.Test.Helpers.child_wait_ms()
 
   @hub ~S"""
   #!/bin/sh

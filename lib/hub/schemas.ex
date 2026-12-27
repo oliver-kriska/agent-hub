@@ -199,6 +199,15 @@ defmodule Hub.Endpoint do
   end
 
   @doc false
+  # A folder's path in the one form in which two of them can be compared (the client's
+  # `HubCli.composed/1`). macOS keeps a name as its maker wrote it, "č" as one character or as
+  # "c" and a caron, and finds the folder by either: OTP gives mostly the first, a path typed
+  # in a shell or sent by an older client may be the second. Elsewhere the two are two folders:
+  # unchanged.
+  def composed(path),
+    do: if(:os.type() == {:unix, :darwin}, do: String.normalize(path, :nfc), else: path)
+
+  @doc false
   # Compared as written and with every link resolved: a folder that is a link to the home, or
   # reaches it through one, holds the home as much as the home itself.
   def covers_home?(cwd) do

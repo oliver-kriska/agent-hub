@@ -76,6 +76,32 @@ defmodule Hub.StopTest do
     assert alive?(listener)
   end
 
+  # A perl that cannot set the caller's locale warns on stderr, and the stop tells "still
+  # running" by exit 2 with nothing said. The stand-in is the system's perl under a locale this
+  # machine does not have, unless the stop gives it one; Linux also runs the stop's own script.
+  test "Linux: a caller's locale that is not installed adds nothing to what the stop reads", %{
+    sock: sock
+  } do
+    listener = start_listener(sock, "IGNORE")
+    {:ok, %File.Stat{inode: inode}} = File.lstat(sock)
+    script = if :os.type() == {:unix, :linux}, do: ~S("$@"), else: "-e 'exit 2'"
+    perl = Path.join(Path.dirname(sock), "perl")
+
+    File.write!(perl, """
+    #!/bin/sh
+    [ "${LC_ALL:-}" = C ] || LC_ALL=xx_XX.UTF-8
+    export LC_ALL
+    exec /usr/bin/perl #{script}
+    """)
+
+    File.chmod!(perl, 0o755)
+
+    assert Hub.Stop.linux_stop(perl, listener, sock, inode, 400) ==
+             {:error, {:still_running, listener, 400}}
+
+    assert alive?(listener)
+  end
+
   test "no socket file, or a file that is not a socket: nothing to stop", %{sock: sock} do
     assert {:error, :no_socket} = Hub.Stop.stop(sock, 1_000)
     File.write!(sock, "")
