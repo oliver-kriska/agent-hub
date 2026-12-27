@@ -1190,26 +1190,64 @@ defmodule Hub.Setup.AntigravityTest do
       end
     end
 
-    test "a listening entry with no recorded choice: a plain run says it goes off, the add too",
+    test "a listening entry with no recorded choice goes on listening: the add records it, a plain run does not",
          ctx do
       for limit <- [-1, 900] do
         run(opts(ctx, %{antigravity: :add, antigravity_listen: true}))
+        listening = entry(ctx)
         listening!(ctx, limit)
         File.rm!(Path.join(ctx.tmp_dir, "data/hub-setup.json"))
+        before = tree(ctx)
 
         out = run(opts(ctx, %{}))
-        assert out =~ "--antigravity turns listening off, as no setup recorded it here"
+        refute out =~ "turns listening"
         refute out =~ "would refuse"
+        refute Map.has_key?(listen_record(ctx), "antigravity_listen")
 
+        File.rm!(Path.join(ctx.tmp_dir, "data/hub-setup.json"))
         out = run(opts(ctx, %{antigravity: :add, dry_run: true}))
-        assert out =~ "would set mcpServers.hub without --listen: listening is off"
+        refute out =~ "without --listen"
+        assert tree(ctx) == before
 
         out = run(opts(ctx, %{antigravity: :add}))
+        assert out =~ "antigravity: listen: an agy conversation whose turn ended waits on the hub"
+        assert entry(ctx) == listening
+        assert hook_command(ctx) =~ "--listen"
+        assert listen_record(ctx)["antigravity_listen"] == true
+
+        # only --no-listen turns it off, and says so
+        out = run(opts(ctx, %{antigravity: :add, antigravity_listen: false}))
         assert out =~ "mcp_config.json: set mcpServers.hub without --listen: listening is off"
         assert out =~ "--antigravity --listen` turns it on again"
         refute "--listen" in entry(ctx)["args"]
+        refute Map.has_key?(listen_record(ctx), "antigravity_listen")
+
+        # and off it stays, with no flag
+        run(opts(ctx, %{antigravity: :add}))
+        refute "--listen" in entry(ctx)["args"]
         run(opts(ctx, %{antigravity: :remove}))
       end
+    end
+
+    test "a listening server whose hook is the plain one: an add with no flag gives the hook --listen",
+         ctx do
+      run(opts(ctx, %{antigravity: :add}))
+      listening!(ctx, -1)
+
+      assert run(opts(ctx, %{})) =~ "--antigravity turns listening on again"
+      run(opts(ctx, %{antigravity: :add}))
+      assert hook_command(ctx) =~ "--listen"
+      assert "--listen" in entry(ctx)["args"]
+    end
+
+    test "a listening entry of another client is no choice of this install: refused as before",
+         ctx do
+      run(opts(ctx, %{antigravity: :add}))
+      other = "/elsewhere/bin/hub" |> Hub.Setup.Antigravity.server(true) |> Jason.encode!()
+      put(mcp(ctx), ~s({"mcpServers":{"hub":#{other}}}))
+
+      assert refused(opts(ctx, %{antigravity: :add})) =~ "mcpServers.hub"
+      refute Map.has_key?(listen_record(ctx), "antigravity_listen")
     end
 
     test "any other change of a listening entry is refused as before; its limit is shown, no secret",

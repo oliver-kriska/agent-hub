@@ -179,7 +179,8 @@ defmodule Hub.Setup do
 
   @doc """
   `opts` with what a run fills in when it is missing: the files of each harness, Amp found or
-  not, and the listening choice (this run's, else the recorded one). Reads, writes nothing;
+  not, and the listening choice (this run's, else the recorded one, else the entry's). Reads,
+  writes nothing;
   `hub.doctor` (`Hub.Doctor`) starts from it too.
   """
   def defaults(opts) do
@@ -1366,10 +1367,12 @@ defmodule Hub.Setup do
     record = %{mode: opts.mode, home: opts.home}
     record = if is_list(tools), do: Map.put(record, :allow_tools, tools), else: record
 
+    # a run without --antigravity records no choice it only read from the entry (`listen_choice/1`)
     record =
-      if opts[:antigravity_listen] == true,
-        do: Map.put(record, :antigravity_listen, true),
-        else: record
+      if opts[:antigravity_listen] == true and
+           (opts[:antigravity] == :add or recorded(path)["antigravity_listen"] == true),
+         do: Map.put(record, :antigravity_listen, true),
+         else: record
 
     record = if opts[:rearm_wanted] == false, do: Map.put(record, :rearm, false), else: record
     old = recorded(path)
@@ -1516,7 +1519,9 @@ defmodule Hub.Setup do
         "inside a turn; nothing to do but upgrade Claude Code, then #{opts.command} --hooks"
 
   # `--listen` (true), `--no-listen` (false), or neither (nil): then as an earlier run recorded
-  # it. A removal of Antigravity's part has no listening left.
+  # it or, with nothing recorded, as this install's entry has it: only the two flags change it
+  # (`--no-listen` rewrites the entry, so one that listens came after it). A removal of
+  # Antigravity's part has no listening left.
   defp listen_choice(opts) do
     listen =
       case opts[:antigravity_listen] do
@@ -1525,8 +1530,8 @@ defmodule Hub.Setup do
 
         nil ->
           opts[:antigravity] != :remove and
-            recorded(Path.join(opts[:data_dir] || data_dir(), @record))["antigravity_listen"] ==
-              true
+            (recorded(Path.join(opts[:data_dir] || data_dir(), @record))["antigravity_listen"] ==
+               true or Hub.Setup.Antigravity.listens?(opts))
       end
 
     Map.put(opts, :antigravity_listen, listen and opts[:antigravity] != :remove)
