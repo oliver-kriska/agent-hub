@@ -649,6 +649,23 @@ defmodule Hub.AntigravityClientTest do
     assert await_child(fn -> not Hub.Presence.online?("work-a-antigravity") end)
   end
 
+  test "MCP suppresses only the tty writer's duplicate broken-pipe report" do
+    # A real broken pipe races the VM's halt. Emit both reports before exiting instead.
+    script = ~S"""
+    HubMcp.watch_main()
+    for reason <- [:epipe, :eio] do
+      :logger.error(~c"Writer crashed (~p)", [reason], %{mfa: {:user_drv, :handle_info, 2}})
+    end
+    Logger.flush()
+    System.halt(0)
+    """
+
+    ebin = Path.join(Path.dirname(@client), "ebin")
+    assert {out, 0} = System.cmd("elixir", ["-pa", ebin, "-e", script], stderr_to_stdout: true)
+    assert out =~ "eio"
+    refute out =~ "epipe"
+  end
+
   test "a broken MCP stdout ends the runtime even with stdin still open", ctx do
     # No reader from the first reply on. Keep stderr on the test's port.
     broken = ~S"""
@@ -663,6 +680,8 @@ defmodule Hub.AntigravityClientTest do
     send_rpc(port, 1, "initialize", %{"protocolVersion" => "2025-11-25"})
     assert {out, 1} = collect(port)
     assert out =~ "[hub-mcp] write failed"
+    refute out =~ "Writer crashed"
+    refute out =~ "Failed to write log message"
   end
 
   test "MCP EOF bounds a pending port flush even with the stdout reader still open", ctx do

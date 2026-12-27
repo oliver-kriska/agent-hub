@@ -705,6 +705,8 @@ defmodule Hub.Tools do
   defp announce(name, %{took_over: true} = info) do
     holders = Hub.Presence.holders(name)
     Enum.each(holders, &send(&1, :taken_over))
+    # Read-only connections aren't holders. Wake their waits to recheck the secret now.
+    Enum.each(Hub.Presence.holders({:status, name}), &send(&1, :changed))
 
     Hub.log(nil, "endpoint_taken_over", registry(), nil, %{
       name: name,
@@ -1556,12 +1558,12 @@ defmodule Hub.Tools do
     number = Hub.Numbers.of(ep)
     Hub.Presence.watch_status(ep.name, number, id)
 
-    key = {ep.name, number, id}
+    key = {id, ep.name, number}
 
     reason =
       case Hub.call_id?(id) && status_open(id, ep.name) do
         {held_at} ->
-          if is_nil(held_at) or Hub.Presence.status_seen({:held, key}) == held_at,
+          if is_nil(held_at) or Hub.Presence.status_seen({key, :held}) in [held_at, :full],
             do: wait_status_mail(key, until, held_at),
             else: :changed
 
@@ -1572,18 +1574,23 @@ defmodule Hub.Tools do
     unless reason == :stop, do: call_status(%{"call_id" => raw_id}, ep, {key, reason})
   end
 
-  defp wait_status_mail({name, number, id} = key, until, held_at) do
-    seen = Hub.Presence.status_seen({:mail, key}) || MapSet.new()
+  defp wait_status_mail({id, name, number} = key, until, held_at, previous \\ nil) do
+    # Without room for a reminder the initial inbox is just this wait's baseline.
+    # Keep it across cap retries so a live offer can still wake us when a slot frees.
+    saved = Hub.Presence.status_seen({key, :mail})
+    seen = if saved in [nil, :full], do: previous || MapSet.new(), else: saved
     mail = status_mail(Hub.inbox(name, number), id, seen)
+    seen = if saved == :full and is_nil(previous), do: mail, else: seen
 
     # Forget only what an inbox read took. Capped mail is still new when a wake frees.
     known = MapSet.intersection(mail, seen)
-    if known != seen, do: Hub.Presence.remember_status({:mail, key}, known)
+    if known != seen, do: Hub.Presence.remember_status({key, :mail}, known)
     new = MapSet.difference(mail, seen)
+    row_at = retry_at(until, 1_000)
 
     case MapSet.size(new) > 0 && Hub.WakeCap.signal(name, number, new) do
-      false -> status_change(key, until, held_at, mail, until)
-      {:capped, ms} -> status_change(key, until, held_at, known, retry_at(until, ms))
+      false -> status_change(key, until, held_at, mail, {row_at, until})
+      {:capped, ms} -> status_change(key, until, held_at, known, {row_at, retry_at(until, ms)})
       _ -> {:mail, mail, new}
     end
   end
@@ -1654,59 +1661,65 @@ defmodule Hub.Tools do
     end
   end
 
-  # Check just the watched row each second. Only a freed wake needs another inbox read.
-  defp status_change({name, number, id} = key, until, held_at, mail, check_at) do
-    left = max(0, check_at - System.monotonic_time(:millisecond))
-    held = held_at && DateTime.to_iso8601(held_at)
+  # Check the clock before receiving: even a zero-time receive takes queued offers first.
+  # Only a freed wake needs another inbox read. Capped offers never move the row check.
+  defp status_change({id, name, number} = key, until, held_at, mail, {row_at, wake_at} = checks) do
+    now = System.monotonic_time(:millisecond)
+    left = min(row_at, wake_at) - now
 
-    receive do
-      {:DOWN, _, :process, _, _} ->
-        :stop
+    if left <= 0 do
+      cond do
+        not status_unchanged?(key, held_at) -> :changed
+        now >= until -> {:timeout, held_at}
+        now >= wake_at -> wait_status_mail(key, until, held_at, mail)
+        true -> status_change(key, until, held_at, mail, {now + 1_000, wake_at})
+      end
+    else
+      held = held_at && DateTime.to_iso8601(held_at)
 
-      :stop ->
-        :stop
+      receive do
+        {:DOWN, _, :process, _, _} ->
+          :stop
 
-      :changed ->
-        :changed
+        :stop ->
+          :stop
 
-      {:held, at} when at != held ->
-        :changed
+        :changed ->
+          :changed
 
-      {:other_mail, {kind, _, _} = item, to} ->
-        # Presence already matched numbered readers. For bound mail to a reader without
-        # a number, resolve the same folder scope as inbox here, off the delivery path.
-        # Notices use by_number/3, so they keep reaching all unnumbered readers.
-        cond do
-          MapSet.member?(mail, item) ->
-            status_change(key, until, held_at, mail, check_at)
+        {:held, at} when at != held ->
+          :changed
 
-          is_nil(number) and is_binary(to) and kind in ~w(request answer line note) and
-              Hub.inbox_number(name) not in [nil, to] ->
-            status_change(key, until, held_at, mail, check_at)
+        {:other_mail, {kind, _, _} = item, to} ->
+          # Presence already matched numbered readers. For bound mail to a reader without
+          # a number, resolve the same folder scope as inbox here, off the delivery path.
+          # Notices use by_number/3, so they keep reaching all unnumbered readers.
+          cond do
+            MapSet.member?(mail, item) ->
+              status_change(key, until, held_at, mail, checks)
 
-          true ->
-            case Hub.WakeCap.signal(name, number, [item]) do
-              {:capped, ms} ->
-                status_change(key, until, held_at, mail, retry_at(check_at, ms))
+            is_nil(number) and is_binary(to) and kind in ~w(request answer line note) and
+                Hub.inbox_number(name) not in [nil, to] ->
+              status_change(key, until, held_at, mail, checks)
 
-              _ ->
-                # A listener may already have taken this offer. Include it either way.
-                current = Hub.inbox(name, number) |> status_mail(id, mail) |> MapSet.put(item)
-                {:mail, current, MapSet.difference(current, mail)}
-            end
-        end
-    after
-      min(left, 1_000) ->
-        cond do
-          not status_unchanged?(key, held_at) -> :changed
-          left <= 1_000 and check_at == until -> :timeout
-          left <= 1_000 -> wait_status_mail(key, until, held_at)
-          true -> status_change(key, until, held_at, mail, check_at)
-        end
+            true ->
+              case Hub.WakeCap.signal(name, number, [item]) do
+                {:capped, ms} ->
+                  status_change(key, until, held_at, mail, {row_at, retry_at(wake_at, ms)})
+
+                _ ->
+                  # A listener may already have taken this offer. Include it either way.
+                  current = Hub.inbox(name, number) |> status_mail(id, mail) |> MapSet.put(item)
+                  {:mail, current, MapSet.difference(current, mail)}
+              end
+          end
+      after
+        left -> status_change(key, until, held_at, mail, checks)
+      end
     end
   end
 
-  defp status_unchanged?({name, _, id}, held_at) do
+  defp status_unchanged?({id, name, _}, held_at) do
     status_open(id, name) == {held_at}
   rescue
     _ in [DBConnection.ConnectionError, Exqlite.Error] -> true
@@ -1718,6 +1731,7 @@ defmodule Hub.Tools do
 
     case Hub.call_id?(id) && Hub.repo().get(Call, id) do
       %Call{from_name: from, to_name: to} = c when ep.name in [from, to] and timeline? ->
+        if c.status in Call.closed_statuses(), do: Hub.Presence.forget_status(id)
         {:reply, Jason.encode!(%{call_id: id, timeline: Hub.Timeline.read(c)}), false}
 
       %Call{status: "said", from_name: from, to_name: to} = c when ep.name in [from, to] ->
@@ -1766,14 +1780,16 @@ defmodule Hub.Tools do
 
         reply = status_reply(view, c, ep, reason)
 
+        if c.status in Call.closed_statuses(), do: Hub.Presence.forget_status(id)
+
         if c.held_at && c.status in Call.open_statuses() do
           key =
             case reason do
-              :plain -> {ep.name, Hub.Numbers.of(ep), id}
+              :plain -> {id, ep.name, Hub.Numbers.of(ep)}
               {key, _} -> key
             end
 
-          Hub.Presence.remember_status({:held, key}, c.held_at)
+          Hub.Presence.remember_status({key, :held}, c.held_at)
         end
 
         reply
@@ -1800,17 +1816,15 @@ defmodule Hub.Tools do
 
   defp status_reply(view, c, _ep, {key, reason}) do
     open = c.status in Call.open_statuses()
-    # A new hold can land between the last timeout check and this read of the call.
-    timed_out =
-      open and reason == :timeout and
-        (is_nil(c.held_at) or Hub.Presence.status_seen({:held, key}) == c.held_at)
+    # A hold may start or end between the last check and this read of the call.
+    timed_out = open and reason == {:timeout, c.held_at}
 
     view = Map.put(view, :timed_out, timed_out)
 
     view =
       case reason do
         {:mail, items, new} when open ->
-          Hub.Presence.remember_status({:mail, key}, items)
+          Hub.Presence.remember_status({key, :mail}, items)
           id = to_string(c.id)
 
           Enum.reduce(new, view, fn
@@ -2678,6 +2692,7 @@ defmodule Hub.Tools do
       Antigravity `listen`): at `ask`, the request goes to it now; in `status`, it has not
       taken it yet.
     * "push": a connection that takes pushed requests: the same.
+    * "status_wait": a wait on another call can signal mail, but takes none.
     * "antigravity": an Antigravity conversation not in `listen` whose `agy` still runs.
     * "listener_ended": nothing listens now, and what the session's last wait did is known
       (`listener_ended`: "delivered", "closed", "timeout", "cancelled"), while it is still
@@ -2708,14 +2723,15 @@ defmodule Hub.Tools do
     %{name: to, state: "thread", sentence: sentence}
   end
 
-  def callee(%Call{to_kind: "session", to_name: to, to_session: number}, at) do
+  def callee(%Call{to_kind: "session", to_name: to, to_session: number} = call, at) do
     reach = Hub.Presence.reach(to, number)
     online? = if number, do: number in reach.numbers, else: Hub.Presence.online?(to)
-    who = callee_who(to, number, reach)
     turn = turn(to, number, reach)
     held_until = held_until(to, reach)
+    watchers = if reach.listening == "none", do: Hub.Presence.status_watchers(call), else: []
+    who = callee_who(to, number, if(watchers == [], do: reach, else: %{by: watchers}))
     # the cap of every session that could take it, when nothing listens now (`capped/3`)
-    capped = capped(to, number, reach)
+    capped = capped(to, number, %{reach | numbers: reach.numbers ++ watchers})
 
     {state, sentence, active} =
       cond do
@@ -2734,6 +2750,19 @@ defmodule Hub.Tools do
 
         reach.listening in ["waiting", "push"] ->
           {reach.listening, listening_sentence(who, reach.listening, at), nil}
+
+        watchers != [] ->
+          sentence = "#{who} is in `status --wait` for another call"
+
+          if capped do
+            {"status_wait",
+             sentence <>
+               ". It is over its wake cap: the wait can signal new mail only once a wake " <>
+               "frees, about #{clock(capped)} UTC. An `inbox` read takes this at once.", nil}
+          else
+            {"status_wait",
+             sentence <> ": the wait signals new mail; it reads this at its next `inbox`.", nil}
+          end
 
         antigravity_session?(to, number, online?) ->
           {"antigravity",

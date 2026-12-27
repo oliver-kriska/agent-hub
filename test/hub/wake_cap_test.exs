@@ -542,6 +542,41 @@ defmodule Hub.WakeCapTest do
     assert event["content"] =~ ~r/^Hub: 2 calls were held by this session's wake cap/
   end
 
+  test "a passive wake leaves the held notice for the push, even if the push retries" do
+    cap(1)
+    key = {:name, "w"}
+    p = attach("w", push: true, push_kinds: @kinds, harness: "codex")
+    job = send_call("boss")
+    other = send_call("b2")
+    item = {"request", job.id, nil}
+    assert {:ok, _, _} = Hub.WakeCap.take(key, "w")
+
+    # The status wait takes nothing. Only an actual delivery attempt records a hold.
+    assert {:capped, _} = Hub.WakeCap.signal("w", nil, [item])
+    assert Hub.WakeCap.capped("w") == []
+    refute "wake_capped" in kinds(job.id)
+    offer(job)
+    offer(other)
+    age()
+    assert {:ok, _, nil} = Hub.WakeCap.signal("w", nil, [item])
+    assert %{held: 2} = Hub.WakeCap.held_now(key)
+
+    # An unsuccessful write restores the notice, never the slot used by status.
+    assert {:ok, token, %{held: 2}} = Hub.WakeCap.take(key, "w", item)
+    Hub.WakeCap.give_back(key, token)
+    assert %{held: 2} = Hub.WakeCap.held_now(key)
+    assert {:capped, _} = Hub.WakeCap.take(key, "w", {"request", other.id, nil})
+
+    offer(job)
+    assert {id, event} = pushed_id(p)
+    assert id == job.id
+    assert event["content"] =~ "2 calls were held"
+    assert event["meta"]["wake_cap_held"] == 2
+    assert wakes(key) == 1
+    assert held_ids(key) == MapSet.new([other.id])
+    assert :already = Hub.WakeCap.take(key, "w", item)
+  end
+
   test "push: a new item that comes as a wake frees takes it; the held one waits for the next" do
     cap(1)
     key = {:name, "w"}

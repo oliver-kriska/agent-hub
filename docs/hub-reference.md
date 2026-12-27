@@ -472,10 +472,14 @@ Known limits:
     says how many were held. A new request that another session of the name could be handed
     instead (its wait is open, or it takes pushed requests) comes on its own, and its
     `wake_cap` field says how many stay held for the next batch.
-  - **What others see:** the sender's `status N` says when the cap held the call, and its
-    `undelivered` notice says so while the cap still holds. The owner sees one
+  - **What others see:** when the cap blocks delivery to a listener, the sender's `status N`
+    says so, as does its `undelivered` notice while the cap still holds. The owner sees one
     `wake_cap_reached` event per session per window in `hub tail`; `hub agents --json` (`wake_cap`)
-    and `hub held` show the queue, apart from holds.
+    and `hub held` show the queue, apart from holds. A `status ID --wait` alone takes no
+    delivery: the cap can delay its `other_mail` signal without recording a held call.
+    The sender's `status` shows a `status_wait` and says when every known session that
+    could take the request is over its cap. That signal alone adds nothing to `hub held`,
+    `agents` or `doctor`. The mail stays in `inbox` unless another listener takes it.
   - **Setting it:** set `HUB_MAX_WAKES_PER_HOUR` in the hub's environment (0 turns it off). A
     brew install has no setting for it yet, so 30 is what you get.
   - **After a restart:** the count is kept in memory, so a restart starts it again.
@@ -1690,6 +1694,11 @@ previous session keeps its own requests, notes, lines and answers. Another liste
 waiting `ask` may already have taken the mail by the time you look. If `inbox` reports
 more mail, read the remaining pages before waiting again.
 
+The hub remembers up to 50,000 reads, holds and mail reminders across sessions. When
+that table fills, it logs one warning. A reminder that no longer fits won't end a wait
+immediately. The wait still returns on new activity or at its deadline. Reading a closed
+call frees its entries, and the hub forgets entries after a day without an update.
+
 For an ask to several names, each answer has its own call number. The CLI exits 3 for
 `failed`, `cancelled` or `expired`, 0 for an answer or a still-open call. Use `--timeline`
 separately. A hub restart ends the wait with an error and forgets which mail woke it;
@@ -1937,7 +1946,7 @@ session's connections hear counts, and those with no session number, which are o
 too; when another session of bob listens, the sentence says that one does not take it.
 
 An `ask` without a wait, and `status`, carry the same as JSON, `callee`: `state` (`waiting`,
-`push`, `wake_cap`, `listener_ended`, `no_listener`, `offline`, `antigravity`, `thread` for
+`push`, `status_wait`, `wake_cap`, `listener_ended`, `no_listener`, `offline`, `antigravity`, `thread` for
 an Amp or Codex thread the hub runs), `sentence`, and the times known (`held_until`,
 `last_active_at`, `listener_since`, `listener_ended_at`, `listener_ended`: `delivered`,
 `closed`, `timeout` or `cancelled`). "Last active" (`last_active_at`) is the last time bob

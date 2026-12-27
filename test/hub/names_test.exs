@@ -416,10 +416,25 @@ defmodule Hub.NamesTest do
     assert {status, false} = call_tool(owner, "status", %{"call_id" => call.id})
     assert Jason.decode!(status)["to"] == "bob"
 
+    _ = attach("alice", takeover: true)
+
+    for {name, args} <- [{"status", %{"call_id" => call.id}}, {"status", %{}}, {"whoami", %{}}] do
+      assert {why, true} = call_tool(owner, name, args)
+      assert why =~ "taken over"
+    end
+
+    assert {_, false} = call_tool(owner, "agents", %{})
+    assert {_, false} = call_tool(owner, "channel", %{"channel" => "#ro"})
+
     # read-only never claims or takes over
-    {_s, look} = attach_welcome("nobody-yet", register: false, takeover: true)
+    {reader, look} = attach_welcome("nobody-yet", register: false, takeover: true)
     refute Map.has_key?(look, "secret")
     refute Hub.repo().get_by(Endpoint, name: "nobody-yet")
+    assert {_, false} = call_tool(reader, "whoami", %{})
+    _ = attach("nobody-yet")
+    assert {why, true} = call_tool(reader, "whoami", %{})
+    assert why =~ "claimed"
+    refute why =~ "--takeover"
   end
 
   test "registration counts a letter and its combining accent as one character" do

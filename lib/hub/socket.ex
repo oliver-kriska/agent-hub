@@ -47,7 +47,16 @@ defmodule Hub.Socket do
 
       me = self()
       acceptor = spawn_link(fn -> accept_loop(lsock, me) end)
-      {:ok, %{lsock: lsock, acceptor: acceptor, inode: inode}}
+
+      {:ok,
+       %{
+         lsock: lsock,
+         acceptor: acceptor,
+         inode: inode,
+         silent_timer: nil,
+         silent_count: 0,
+         silent_pid: nil
+       }}
     else
       {:path, why} -> stop(:socket_path_too_long, why)
       {:error, why} -> stop(:listen_failed, why)
@@ -58,6 +67,48 @@ defmodule Hub.Socket do
     Logger.error("hub: cannot listen: " <> why)
     {:stop, {tag, why}}
   end
+
+  # Report the first silent client immediately, then at most one count each minute,
+  # even if the burst ended before the minute was up. No connection waits for logging.
+  @impl true
+  def handle_cast({:silent, ms, pid}, %{silent_timer: nil} = state) do
+    Logger.info(fn ->
+      limit = if rem(ms, 1_000) == 0, do: "#{div(ms, 1_000)} s", else: "#{ms} ms"
+      client = if pid, do: " (client PID #{pid})"
+      "hub: closed a connection that sent no attach within #{limit}#{client}"
+    end)
+
+    {:noreply, silent_minute(state)}
+  end
+
+  def handle_cast({:silent, _, pid}, state),
+    do:
+      {:noreply,
+       %{state | silent_count: state.silent_count + 1, silent_pid: pid || state.silent_pid}}
+
+  @impl true
+  def handle_info({:timeout, ref, :silent}, %{silent_timer: ref, silent_count: 0} = state),
+    do: {:noreply, %{state | silent_timer: nil}}
+
+  def handle_info({:timeout, ref, :silent}, %{silent_timer: ref, silent_count: n} = state) do
+    client = if state.silent_pid, do: " (last known client PID #{state.silent_pid})"
+
+    Logger.info(
+      "hub: in the last minute closed #{n} more connection#{if n != 1, do: "s"} that sent no attach#{client}"
+    )
+
+    {:noreply, silent_minute(state)}
+  end
+
+  def handle_info(_, state), do: {:noreply, state}
+
+  defp silent_minute(state),
+    do: %{
+      state
+      | silent_timer: :erlang.start_timer(60_000, self(), :silent),
+        silent_count: 0,
+        silent_pid: nil
+    }
 
   @doc """
   The reason a Unix socket path cannot be used (`sun_path`: 104 bytes with its NUL on macOS
@@ -496,12 +547,7 @@ defmodule Hub.Conn do
   end
 
   def handle_info({:hello_timeout, ms}, %{mode: nil} = state) do
-    Logger.info(fn ->
-      limit = if rem(ms, 1_000) == 0, do: "#{div(ms, 1_000)} s", else: "#{ms} ms"
-      client = if pid = Hub.AgentProc.peer_pid(state.sock), do: " (client PID #{pid})"
-      "hub: closed a connection that sent no attach within #{limit}#{client}"
-    end)
-
+    GenServer.cast(Hub.Socket, {:silent, ms, Hub.AgentProc.peer_pid(state.sock)})
     :gen_tcp.close(state.sock)
     {:stop, :normal, state}
   end
@@ -1561,6 +1607,12 @@ defmodule Hub.Conn do
              "#{state.ep.name} is owned by another session; #{tool_name(name)} needs its secret " <>
                "(bin/hub keeps it in hub/names/#{state.ep.name} next to the hub socket)", true}
 
+          # A read-only attach is outside presence and hears no takeover. Check the
+          # current owner for each private read, including before starting a long wait.
+          state.read_only and name not in Hub.Tools.secretless() and
+              not Hub.Tools.holds?(state.ep.name, state.ep.secret_hash) ->
+            {:reply, taken_over(state.ep), true}
+
           true ->
             Hub.Tools.run(name, msg["args"] || %{}, state.ep)
         end
@@ -2415,6 +2467,10 @@ defmodule Hub.Conn do
         "hub: the welcome for #{name} did not reach the client (#{why}) and its new secret " <>
           "could not be withdrawn (#{Exception.message(e)}); attach with --takeover to use the name"
       )
+  end
+
+  defp taken_over(%{secret_hash: nil, name: name}) do
+    "Another session claimed #{name} after this connection opened. Attach again with its secret."
   end
 
   defp taken_over(ep) do

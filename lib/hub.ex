@@ -4743,7 +4743,7 @@ defmodule Hub do
   session the call went to when it is bound to one (`to_session`), else of the name; with the
   wake cap when a session of the name is over it.
   """
-  def callee_state(%Call{to_name: name, to_session: session}) do
+  def callee_state(%Call{to_name: name, to_session: session} = call) do
     # over the connections the call is offered to, as `status ID` reads them
     # (`Hub.Presence.reach/2`: a bound call's session and those with no number; a call to
     # the name, not a child session's)
@@ -4751,11 +4751,14 @@ defmodule Hub do
 
     state =
       cond do
-        not Hub.Presence.online?(name) ->
-          "offline"
-
         reach.listening != "none" ->
           "listening but not taking it"
+
+        Hub.Presence.status_watchers(call) != [] ->
+          "in `status --wait` for another call; this stays in its inbox"
+
+        not Hub.Presence.online?(name) ->
+          "offline"
 
         session && reach.numbers == [] ->
           "connected only in sessions other than the one the call went to"
