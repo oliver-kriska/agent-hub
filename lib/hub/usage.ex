@@ -30,7 +30,7 @@ defmodule Hub.Usage do
   @doc """
   The three parts. `calls` are the window's rows as `Hub.Stats` reads them, `shown` the time
   each line was shown and `taken` the time each request was first taken, by call id. `opts`:
-  `now`, `since`, `after_minutes`, `log_dir` (nil: no log is kept).
+  `now`, `since`, `after_minutes`, `no_answer_needed` (request ids), `log_dir` (nil: no log is kept).
   """
   def parts(calls, shown, taken, opts) do
     {lines, requests} = Enum.split_with(calls, &(&1.status == "said"))
@@ -188,7 +188,7 @@ defmodule Hub.Usage do
           &(not Map.has_key?(shown, &1.id) and
               Stats.span(&1.inserted_at, opts.now) >= opts.after_minutes * 60)
         ),
-      no_answer_needed: no_answer_needed(opts.since)
+      no_answer_needed: MapSet.size(opts.no_answer_needed)
     }
   end
 
@@ -254,17 +254,18 @@ defmodule Hub.Usage do
     }
   end
 
-  # SQLite looks for the words, and only the texts that have them are read here.
-  defp no_answer_needed(since) do
-    repo().all(
+  @doc "Request ids for both the no-answer-needed count and the per-harness exclusions."
+  def no_answer_needed(since) do
+    # SQLite looks for the words, and only the texts that have them are read here.
+    candidates =
       from c in Call,
         where: c.inserted_at >= ^since and c.status != "said",
         where:
           like(c.body, "%no answer%") or like(c.body, "%no reply%") or
             like(c.body, "%no response%"),
-        select: c.body
-    )
-    |> Enum.count(&no_answer_needed?/1)
+        select: {c.id, c.body}
+
+    for {id, body} <- repo().all(candidates), no_answer_needed?(body), into: MapSet.new(), do: id
   end
 
   # The words as a clause of their own ("FYI, no answer needed." and not "say so when no answer

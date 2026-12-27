@@ -87,6 +87,7 @@ defmodule Hub.StatsShareTest do
       c =
         call(id,
           to_name: name(to),
+          body: "#{@mark} question",
           inserted_at: asked,
           delivered_at: later(asked, took),
           answered_at: later(asked, took + gave)
@@ -104,6 +105,7 @@ defmodule Hub.StatsShareTest do
     call(6,
       to_name: name("amp"),
       to_kind: "amp_thread",
+      body: "#{@mark} question",
       inserted_at: at,
       delivered_at: later(at, 20),
       answered_at: later(at, 30),
@@ -170,6 +172,53 @@ defmodule Hub.StatsShareTest do
     assert share.days |> Enum.map(& &1.answered) |> Enum.sum() == 4
   end
 
+  test "only taken requests asking for an answer count towards each harness's replies", %{
+    now: now
+  } do
+    ledger(now)
+    at = later(now, -100)
+
+    for {status, id} <- [{"cancelled", 9}, {"expired", 10}, {"delivered", 11}] do
+      call(id,
+        to_name: name("claude"),
+        body: "#{@mark} question, no reply needed unless it fails",
+        inserted_at: at,
+        delivered_at: later(at, 5),
+        answered_at: if(status != "delivered", do: later(at, 6)),
+        status: status
+      )
+    end
+
+    # Neither an unanswered FYI nor an optional reply changes the counts or median.
+    for {status, id} <- [{"expired", 12}, {"answered", 13}] do
+      call(id,
+        to_name: name("claude"),
+        inserted_at: at,
+        delivered_at: later(at, 5),
+        answered_at: later(at, 6),
+        status: status
+      )
+    end
+
+    # One old answer is outside the default day. The other two took 90 and 10 seconds.
+    assert {plain, 0} = hub(["stats", "--json"])
+    stats = JSON.decode!(plain)
+    assert stats["ignored"]["no_answer_needed"] == 3
+    assert {json, 0} = hub(["stats", "--share", "--json"])
+    share = JSON.decode!(json)
+
+    for rows <- [stats["answers_by_harness"], share["harnesses"]] do
+      assert %{"taken" => 5, "answered" => 2, "unanswered" => 3, "median_answer_s" => 10.0} =
+               rows["claude"]
+    end
+
+    assert %{"taken" => 1, "answered" => 0, "unanswered" => 1, "median_answer_s" => nil} =
+             share["harnesses"]["amp"]
+
+    assert {text, 0} = hub(["stats"])
+    assert text =~ ~r/claude +5 taken, 2 answered, 3 unanswered, median 10 s/
+  end
+
   test "neither output names anything of this machine", %{now: now} do
     ledger(now)
     # what the marks are for: the plain summary is full of them
@@ -190,6 +239,7 @@ defmodule Hub.StatsShareTest do
              Enum.sort(
                ~w(period days from from_time to requests total answered open pending expired cancelled
              failed names sessions harnesses claude amp other under_10s 10s_to_5min over_5min
+             taken unanswered median_answer_s
              not_taken median_s p90_s answer under_1min 1_to_10min 10_to_60min over_1h not_answered
              lines shown waking quiet date)
              )
@@ -200,6 +250,8 @@ defmodule Hub.StatsShareTest do
     assert text =~ "- 6 requests: 4 answered, 1 open, 0 expired, 0 cancelled, 1 failed\n"
     assert text =~ "| Claude Code | 4 | 4 s | 6 min 40 s | 2 | 0 | 1 | 1 |\n"
     assert text =~ "| other | 1 | 1 s | 1 s | 1 | 0 | 0 | 0 |\n"
+    assert text =~ "| Claude Code | 3 | 3 | 0 | 30 s |\n"
+    assert text =~ "| Amp | 1 | 0 | 1 | - |\n"
 
     # the table begins on the first day with a request; the object has every day
     assert [_, table] = String.split(text, "| Day | Requests | Answered |\n| :-- | --: | --: |\n")

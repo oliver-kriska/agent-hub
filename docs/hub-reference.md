@@ -1692,7 +1692,8 @@ reports `"not_running"`. Only separate mail sets
 wait returns it immediately, once. The wake cap can delay other mail, never this call's
 outcome or the start or end of its hold. Replacing the question on
 the same hold doesn't wake a wait. Progress ends the wait only if it ends a hold. Zero
-seconds is plain `status`, without `timed_out`.
+seconds is plain `status`, without `timed_out`. Like `ask`, `status` caps longer waits at
+600 seconds. The `status` command reports the shorter wait once on stderr.
 
 On `other_mail: true`, read `inbox` before waiting again. The wait takes nothing, including
 the answer. Unread mail that would wake a listener ends the first wait immediately. The
@@ -2279,6 +2280,9 @@ used      by 12 names in 9 sessions: 190 answers, 6 notes, 3 channel posts writt
 delivery, from ask to the callee taking it, by the callee's harness:
   amp           71: under 10 s 68, 10 s to 5 min 2, over 5 min 0, not yet 1
   claude       130: under 10 s 105, 10 s to 5 min 12, over 5 min 9, not yet 4
+requests taken that asked for an answer, by the callee's harness:
+  amp          68 taken, 67 answered, 1 unanswered, median 55 s
+  claude       122 taken, 117 answered, 5 unanswered, median 3 min 12 s
 answer, from delivery to the answer: under 1 min 80, 1 to 10 min 70, 10 to 60 min 30, over 1 h 10, not answered 11
 answer back, from the answer to the asker taking it (answered calls): under 10 s 170, 10 s to 1 min 12, over 1 min 8, not yet 0
 lines shown: under 10 s 37, later 2, not yet 1
@@ -2312,6 +2316,11 @@ names     187 known: 35 connected now, 152 not connected (87 not seen for 7 days
 - `delivery` is from `ask` to the callee taking the request, by the callee's harness; "not
   yet" is a request never taken, still open or closed without it. A request that waits for
   a turn's end is slow here by design.
+- `answers_by_harness` counts only requests the callee took that asked for an answer.
+  It excludes the same requests counted under `ignored.no_answer_needed`, even if they got
+  a reply. After pickup, open, expired, cancelled and failed requests count as unanswered.
+  `median_answer_s` measures pickup to answer for answered requests only, or is `null`
+  when there are none. `--share` puts these four fields in each `harnesses` row.
 - `answer` is from delivery to the answer, for answered calls; "not answered" counts the
   rest, open or closed by expiry, cancel or failure. `answer back` is from the answer to the
   asker taking it, for answered calls only.
@@ -2392,6 +2401,13 @@ How long a request took to arrive, by the harness it went to:
 | :-- | --: | --: | --: | --: | --: | --: | --: |
 | Claude Code | 130 | 3 s | 3 min 5 s | 105 | 12 | 9 | 4 |
 | Amp | 71 | 1 s | 4 s | 68 | 2 | 0 | 1 |
+
+Requests taken that asked for an answer, and time from pickup to answer:
+
+| Harness | Taken | Answered | Unanswered | Median |
+| :-- | --: | --: | --: | --: |
+| Claude Code | 122 | 117 | 5 | 3 min 12 s |
+| Amp | 68 | 67 | 1 | 55 s |
 
 Requests per day, and how many of them are answered:
 

@@ -969,6 +969,7 @@ defmodule HubStats do
   @doc "The summary for showing to others (`--share`), as Markdown."
   def shared(s) do
     {r, a, l} = {s["requests"], s["answer"], s["lines"]}
+    harnesses = Enum.sort_by(s["harnesses"], fn {h, b} -> {-b["requests"], h} end)
 
     ([
        "**Agent hub, #{period(s["period"])}**",
@@ -985,9 +986,16 @@ defmodule HubStats do
        table(
          "How long a request took to arrive, by the harness it went to:",
          ["Harness", "Requests", "Median", "90th percentile", "Under 10 s", "10 s to 5 min", "Over 5 min", "Not taken"],
-         for {h, b} <- Enum.sort_by(s["harnesses"], fn {h, b} -> {-b["requests"], h} end) do
+         for {h, b} <- harnesses do
            [@harnesses[h] || name(h), b["requests"], took(b["median_s"]), took(b["p90_s"])] ++
              Enum.map(~w(under_10s 10s_to_5min over_5min not_taken), &b[&1])
+         end
+       ) ++
+       table(
+         "Requests taken that asked for an answer, and time from pickup to answer:",
+         ["Harness", "Taken", "Answered", "Unanswered", "Median"],
+         for {h, b} <- harnesses, b["taken"] do
+           [@harnesses[h] || name(h), b["taken"], b["answered"], b["unanswered"], took(b["median_answer_s"])]
          end
        ) ++
        table(
@@ -1039,6 +1047,11 @@ defmodule HubStats do
       for {h, b} <- Enum.sort(s["delivery"] || %{}) do
         "  #{String.pad_trailing(name(h), 12)} #{total(b)}: " <>
           buckets(b, [{"under_10s", "under 10 s"}, {"10s_to_5min", "10 s to 5 min"}, {"over_5min", "over 5 min"}, {"never", "not yet"}])
+      end ++
+      (if s["answers_by_harness"] in [nil, %{}], do: [], else: ["requests taken that asked for an answer, by the callee's harness:"]) ++
+      for {h, b} <- Enum.sort(s["answers_by_harness"] || %{}) do
+        "  #{String.pad_trailing(name(h), 12)} #{b["taken"]} taken, #{b["answered"]} answered, " <>
+          "#{b["unanswered"]} unanswered, median #{took(b["median_answer_s"])}"
       end ++
       [
         "answer, from delivery to the answer: " <>

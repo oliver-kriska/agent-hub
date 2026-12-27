@@ -660,6 +660,8 @@ defmodule HubCli do
     if tool in ~w(agents whoami), do: stale_warning()
     if blocks != [], do: die(block_refusal(sock, name, blocks))
     if why = re_refusal(tool, targs), do: die(why)
+    if tool == "status" and is_integer(opts[:wait]) and opts[:wait] > 600,
+      do: warn("status --wait #{opts[:wait]} shortened to 600 seconds")
 
     # beside the session's own hook listener: an item goes to this wait alone, and to the
     # listener when this one is gone. An older hub would give it to both, and so would this one

@@ -7,6 +7,8 @@ defmodule Hub.Stats do
   For the last `days` days or the window starting at `since`:
   - `requests` and `lines`: how many, and how they stand now;
   - `delivery`: from `ask` to the callee taking it, by the callee's harness;
+  - `answers_by_harness`: how many requests were taken and answered, and the median time
+    from one to the other, excluding requests that say no answer is needed;
   - `answer`: from delivery to the answer; `answer_back`: from the answer to the asker
     taking it; `line_shown`: from `say` to the line being shown; `line_delay`: the same for
     quiet and waking lines apart (how many shown, the median and the worst), as a quiet line
@@ -181,6 +183,7 @@ defmodule Hub.Stats do
   def summary(opts \\ %{}) do
     %{opts: o, now: now, since: since, requests: requests, lines: lines} = read = read(opts)
     %{shown: shown, how: how, harness: harness, usage: usage} = read
+    by_harness = Enum.group_by(requests, &(harness[&1.to_name] || &1.to_kind || "unknown"))
 
     %{
       host: Hub.host(),
@@ -191,7 +194,12 @@ defmodule Hub.Stats do
       attempts: o.attempts,
       requests: request_counts(requests),
       lines: line_counts(lines, shown),
-      delivery: delivery(requests, harness),
+      delivery:
+        Map.new(by_harness, fn {h, rows} ->
+          {h, buckets(rows, &span(&1.inserted_at, &1.delivered_at), @delivery)}
+        end),
+      answers_by_harness:
+        Map.new(by_harness, fn {h, rows} -> {h, answers(rows, read.no_answer_needed)} end),
       # answered calls only: every close stamps `answered_at` (expiry, cancel, failure) and a
       # cancel hands back at once; the rest count as not answered
       answer: buckets(requests, &answer_span/1, @answer),
@@ -251,7 +259,16 @@ defmodule Hub.Stats do
         |> Enum.group_by(&shared_harness(harness[&1.to_name], &1.to_kind))
         |> Map.new(fn {h, rows} ->
           times = times(rows, &span(&1.inserted_at, &1.delivered_at), @delivery, "not_taken")
-          {h, Map.put(times, "requests", length(rows))}
+          replies = answers(rows, read.no_answer_needed)
+
+          {h,
+           Map.merge(times, %{
+             "requests" => length(rows),
+             "taken" => replies.taken,
+             "answered" => replies.answered,
+             "unanswered" => replies.unanswered,
+             "median_answer_s" => replies.median_answer_s
+           })}
         end),
       answer: times(requests, &answer_span/1, @answer, "not_answered"),
       lines: %{
@@ -329,11 +346,13 @@ defmodule Hub.Stats do
     # only the lines counted here: one said after the first query is in neither
     shown = since |> shown_at() |> Map.take(Enum.map(lines, & &1.id))
     how = delivered_how(since)
+    no_answer_needed = Hub.Usage.no_answer_needed(since)
 
     usage =
       Hub.Usage.parts(calls, shown, Map.new(how, fn {id, {at, _}} -> {id, at} end), %{
         now: now,
         since: since,
+        no_answer_needed: no_answer_needed,
         after_minutes: o.overdue_minutes,
         log_dir: Map.get_lazy(o, :log_dir, &Hub.LogFile.kept_in/0)
       })
@@ -344,6 +363,7 @@ defmodule Hub.Stats do
       since: since,
       requests: requests,
       lines: lines,
+      no_answer_needed: no_answer_needed,
       harness: harness,
       shown: shown,
       how: how,
@@ -517,12 +537,17 @@ defmodule Hub.Stats do
 
   # -- times -----------------------------------------------------------------------------------
 
-  defp delivery(requests, harness) do
-    requests
-    |> Enum.group_by(&(harness[&1.to_name] || &1.to_kind || "unknown"))
-    |> Map.new(fn {h, rows} ->
-      {h, buckets(rows, &span(&1.inserted_at, &1.delivered_at), @delivery)}
-    end)
+  defp answers(rows, no_answer_needed) do
+    taken = for c <- rows, c.delivered_at, not MapSet.member?(no_answer_needed, c.id), do: c
+    answered = Enum.filter(taken, &(&1.status == "answered"))
+    times = for c <- answered, seconds = answer_span(c), do: seconds
+
+    %{
+      taken: length(taken),
+      answered: length(answered),
+      unanswered: length(taken) - length(answered),
+      median_answer_s: percentile(Enum.sort(times), 50)
+    }
   end
 
   # rows counted by the bucket their span falls in; a span not there yet is `never`
