@@ -212,15 +212,23 @@ defmodule Hub.Setup.Antigravity do
     end
   end
 
-  @doc "Whether this install's own entry in mcp_config.json listens, whatever its timeoutSeconds."
+  @doc """
+  Whether this install's own entry in mcp_config.json listens, whatever its timeoutSeconds. No
+  file, or an empty one, does not, and nothing is decoded then: every setup and doctor asks.
+  """
   def listens?(opts) do
-    entry = fn doc ->
-      with {:ok, servers} <- servers(doc),
-           {:ok, entry} <- fetch(servers, "hub"),
-           do: listening?(entry, opts.client)
-    end
+    path = mcp_path(opts)
 
-    state(mcp_path(opts), entry) == true
+    with nil <- Hub.Setup.Hooks.link_problem(path),
+         {:ok, text} <- Hub.Setup.Hooks.read(path),
+         false <- blank?(text),
+         {:ok, doc} <- decode(text),
+         {:ok, servers} <- servers(doc),
+         {:ok, entry} <- fetch(servers, "hub") do
+      listening?(entry, opts.client)
+    else
+      _ -> false
+    end
   end
 
   # the `--listen` entry of this client, whatever its timeoutSeconds
@@ -617,8 +625,10 @@ defmodule Hub.Setup.Antigravity do
 
   # -- JSON with its keys in order ----------------------------------------------------------
 
+  defp blank?(text), do: text == nil or String.trim(text) == ""
+
   defp decode(text) do
-    if text == nil or String.trim(text) == "" do
+    if blank?(text) do
       {:ok, OrderedObject.new([])}
     else
       case Jason.decode(text, objects: :ordered_objects) do
