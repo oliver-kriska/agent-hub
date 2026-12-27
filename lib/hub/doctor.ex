@@ -616,6 +616,16 @@ defmodule Hub.Doctor do
     end
   end
 
+  # there, but nil: the hub's own lookup failed (`with_programs/1` in lib/hub/socket.ex)
+  defp programs(%{"programs" => nil}, _opts) do
+    check(
+      "hub.programs",
+      :skipped,
+      "not known: the hub could not look them up (its terminal or service log says which error)",
+      nil
+    )
+  end
+
   defp programs(_reply, _opts),
     do: check("hub.programs", :skipped, "not known: the hub's answer does not say", nil)
 
@@ -1278,13 +1288,17 @@ defmodule Hub.Doctor do
   # is missing beside others is a warning. Only for the harnesses a plain setup leaves alone.
   # A choice still recorded for it (`choices`, keys of `hub-setup.json`) is named: the setup may
   # have been lost, with a config file that was replaced. No warning: a table of Codex's taken
-  # out by hand leaves its record too.
-  defp not_set_up(harness, found, add, opts, choices) do
+  # out by hand leaves its record too. A choice made for a file in another folder than `dir`
+  # (another CODEX_HOME or XDG_CONFIG_HOME) says nothing about this one. Antigravity's are
+  # recorded even when its folder is not there yet, and then nothing was set up.
+  defp not_set_up(harness, found, add, opts, dir, choices) do
     record = Hub.Setup.record(opts.data_dir)
 
     left =
-      if Enum.any?(choices, &(record[&1] not in [nil, false])),
-        do: "; hub-setup.json still records a choice for it, so an earlier setup may be lost"
+      if Enum.any?(choices, &chosen?(record[&1], dir)),
+        do:
+          "; hub-setup.json still records a choice for it, so an earlier setup may be lost" <>
+            if(harness == "antigravity", do: ", or ran before #{dir} was there", else: "")
 
     [
       check(
@@ -1295,6 +1309,11 @@ defmodule Hub.Doctor do
       )
     ]
   end
+
+  defp chosen?(%{"file" => file}, dir) when is_binary(file) and file != "",
+    do: Path.dirname(file) == dir
+
+  defp chosen?(choice, _dir), do: choice not in [nil, false]
 
   defp opencode(opts) do
     dir = opts.opencode_config
@@ -1347,7 +1366,7 @@ defmodule Hub.Doctor do
 
       if match?({:ok, _, _, _, :absent}, server) and none_linked?(install, folders) and
            Hub.Setup.OpenCode.present(elem(server, 3)) == [],
-         do: not_set_up("opencode", found, add, opts, ["opencode_allow"]),
+         do: not_set_up("opencode", found, add, opts, dir, ["opencode_allow"]),
          else:
            [check("opencode", :ok, "found: #{found}", nil)] ++
              Enum.flat_map(folders, &links(install, "opencode", &1)) ++ checks
@@ -1399,7 +1418,14 @@ defmodule Hub.Doctor do
 
         if config == {:ok, :absent} and hooks == {:ok, []} and allow.status != :warn,
           do:
-            not_set_up("codex", opts.codex_home, "#{opts.command} --codex", opts, ["codex_allow"]),
+            not_set_up(
+              "codex",
+              opts.codex_home,
+              "#{opts.command} --codex",
+              opts,
+              Path.dirname(Hub.Setup.Codex.config_path(opts)),
+              ["codex_allow"]
+            ),
           else:
             [
               check("codex", :ok, "found: #{opts.codex_home}", nil),
@@ -1797,10 +1823,17 @@ defmodule Hub.Doctor do
     restart = if one?, do: "restart that agy session", else: "restart those agy sessions"
     mcp = antigravity_state(opts, :mcp)
 
-    if (match?({:same, _}, mcp) or match?({:other, _}, mcp)) and server_listen(mcp),
-      do: restart,
-      else:
+    cond do
+      # it listens, with a limit that cuts the call that waits
+      match?({:listen_timeout, _}, mcp) ->
+        "first set its timeoutSeconds back to -1 (the fix of antigravity.mcp), then #{restart}"
+
+      (match?({:same, _}, mcp) or match?({:other, _}, mcp)) and server_listen(mcp) ->
+        restart
+
+      true ->
         "first give the server entry `listen` (the fix of antigravity.listen), then #{restart}"
+    end
   end
 
   defp antigravity(opts) do
@@ -1814,7 +1847,7 @@ defmodule Hub.Doctor do
 
       if {mcp, hook} == {:absent, :absent} and none_linked?(opts, [skills]),
         do:
-          not_set_up("antigravity", sign, "#{opts.command} --antigravity", opts, [
+          not_set_up("antigravity", sign, "#{opts.command} --antigravity", opts, config, [
             "antigravity_listen",
             "allow_tools"
           ]),
@@ -1845,7 +1878,8 @@ defmodule Hub.Doctor do
 
   # The entry against both of setup's shapes: {:same, listen?}, :no_timeout (the server entry
   # of an earlier setup, without --listen), {:bad_timeout, entry} (that one with a limit that is
-  # none), :absent, {:other, entry} or {:error, why}
+  # none), {:listen_timeout, entry} (the one with --listen and a limit that is not -1), :absent,
+  # {:other, entry} or {:error, why}
   defp antigravity_state(opts, which) do
     states =
       for listen <- [true, false] do
@@ -1858,15 +1892,16 @@ defmodule Hub.Doctor do
       end
 
     known? = fn {_, state} ->
-      state in [{:ok, :same}, {:ok, :no_timeout}] or match?({:ok, {:bad_timeout, _}}, state)
+      state in [{:ok, :same}, {:ok, :no_timeout}] or
+        match?({:ok, {limit, _}} when limit in [:bad_timeout, :listen_timeout], state)
     end
 
     case Enum.find(states, known?) do
       {_, {:ok, :no_timeout}} ->
         :no_timeout
 
-      {_, {:ok, {:bad_timeout, entry}}} ->
-        {:bad_timeout, entry}
+      {_, {:ok, {limit, entry}}} ->
+        {limit, entry}
 
       {listen, _} ->
         {:same, listen}
@@ -1908,6 +1943,15 @@ defmodule Hub.Doctor do
           "take that line out, then #{add}, and restart open agy sessions"
         )
 
+      {:listen_timeout, entry} ->
+        check(
+          id,
+          :warn,
+          "#{file}: #{what}, this install's client with --listen: its timeoutSeconds is " <>
+            "#{Hub.Setup.Antigravity.limit_text(entry)}, not -1 (Antigravity cuts the call that waits)",
+          "#{add} --listen, then restart open agy sessions"
+        )
+
       :absent ->
         check(id, :warn, "#{file}: no #{what}", add)
 
@@ -1915,7 +1959,7 @@ defmodule Hub.Doctor do
         check(
           id,
           :warn,
-          "#{file}: #{what} is not this install's (#{entry_client(entry)})",
+          "#{file}: #{what} #{entry_other(id, entry, opts)}",
           "edit or take out #{what} in #{file}, then #{add}"
         )
 
@@ -1924,11 +1968,46 @@ defmodule Hub.Doctor do
     end
   end
 
-  defp entry_client(entry) do
-    case commands(entry) do
-      [command | _] -> "it runs #{command}"
-      [] -> "no command"
+  # an entry setup did not write: another client's, or this install's with something changed
+  defp entry_other(id, entry, opts) do
+    case {changed(id, entry, opts.client), commands(entry)} do
+      {[_ | _] = keys, _} ->
+        "runs this install's client, but differs from what setup writes in: #{Enum.join(keys, ", ")}"
+
+      {_, [command | _]} ->
+        "is not this install's (it runs #{command})"
+
+      {_, []} ->
+        "is not this install's (no command)"
     end
+  end
+
+  # The keys in which an entry that runs `client` differs from the form it is nearest to (with
+  # or without --listen); nil for another client's. Names only: a value can hold a secret.
+  defp changed("antigravity.mcp", entry, client) do
+    listen = server_listen({:other, entry})
+
+    if commands(entry) == [client] do
+      keys = differing(entry, Hub.Setup.Antigravity.server(client, listen))
+      own = entry["timeoutSeconds"]
+      # without --listen, a limit of the user's own is theirs to set
+      own? = not listen and is_integer(own) and (own > 0 or own == -1)
+      if own?, do: keys -- ["timeoutSeconds"], else: keys
+    end
+  end
+
+  defp changed("antigravity.hook", entry, client) do
+    command = Hub.Setup.Hooks.command(client, :antigravity)
+    commands = commands(entry)
+
+    if commands != [] and Enum.all?(commands, &(&1 in [command, command <> " --listen"])),
+      do: differing(entry, Hub.Setup.Antigravity.hook(client, hook_listen({:other, entry})))
+  end
+
+  defp differing(entry, ours) do
+    [entry, ours] = for e <- [entry, ours], do: e |> Jason.encode!() |> Jason.decode!()
+    keys = Enum.uniq(Map.keys(entry) ++ Map.keys(ours))
+    keys |> Enum.filter(&(Map.fetch(entry, &1) != Map.fetch(ours, &1))) |> Enum.sort()
   end
 
   # the commands of a server entry or of a hook entry (each event's handlers)
@@ -2018,6 +2097,7 @@ defmodule Hub.Doctor do
   defp server_listen({:same, listen}), do: listen
   defp server_listen(:no_timeout), do: false
   defp server_listen({:bad_timeout, _}), do: false
+  defp server_listen({:listen_timeout, _}), do: true
   defp server_listen({:other, entry}), do: "--listen" in List.wrap(entry["args"])
 
   defp hook_listen({:same, listen}), do: listen
@@ -2025,7 +2105,8 @@ defmodule Hub.Doctor do
   defp hook_listen({:other, entry}),
     do: Enum.any?(commands(entry), &String.ends_with?(&1, " --listen"))
 
-  defp listen_settings?({:same, _}), do: true
+  # {:listen_timeout, _}: named with the entry itself
+  defp listen_settings?({state, _}) when state in [:same, :listen_timeout], do: true
 
   defp listen_settings?({:other, entry}) do
     background =

@@ -253,6 +253,14 @@ defmodule Hub.Setup do
     written = written ++ changed_paths(opts, antigravity)
     written = write_allow(opts, opencode, :opencode_allow, written)
 
+    # the links this run makes, replaces or takes out
+    relinked =
+      for {_name, step} <- plan || [],
+          elem(step, 0) in [:make, :replace, :remove],
+          do: step_path(step)
+
+    opencode_linked? = Enum.any?(relinked, &under?(&1, opts.opencode_config))
+
     cond do
       opts.hooks == :remove ->
         if not opts.dry_run and match?({:change, _, _, [_ | _]}, hooks),
@@ -273,7 +281,7 @@ defmodule Hub.Setup do
 
       opts.opencode == :remove ->
         carry_out(plan, opts, written)
-        Enum.each(OpenCode.report(opencode, opts), &Hub.CLI.info/1)
+        Enum.each(OpenCode.report(opencode, opts, opencode_linked?), &Hub.CLI.info/1)
         Hub.CLI.info(if(opts.dry_run, do: "dry run: nothing changed", else: "done"))
 
       true ->
@@ -292,7 +300,7 @@ defmodule Hub.Setup do
         Enum.each(allow_lines(claude_allow, opts), &Hub.CLI.info/1)
         Enum.each(Hub.Setup.Codex.report(opts, codex), &Hub.CLI.info/1)
         Enum.each(allow_lines(codex_allow, opts), &Hub.CLI.info/1)
-        Enum.each(OpenCode.report(opencode, opts), &Hub.CLI.info/1)
+        Enum.each(OpenCode.report(opencode, opts, opencode_linked?), &Hub.CLI.info/1)
 
         choices = for {:ok, p} <- [claude_allow, codex_allow, opencode], p.choice != nil, do: p
 
@@ -309,10 +317,8 @@ defmodule Hub.Setup do
 
         # Claude Code's and Amp's: Antigravity's report names its own restart
         changed? =
-          Enum.any?(plan, fn {_name, step} ->
-            elem(step, 0) in [:make, :replace, :remove] and
-              not under?(step_path(step), opts.antigravity_config) and
-              not under?(step_path(step), opts.opencode_config)
+          Enum.any?(relinked, fn path ->
+            not under?(path, opts.antigravity_config) and not under?(path, opts.opencode_config)
           end) or
             match?({:change, _, _, [_ | _]}, hooks) or match?({:run, _}, mcp) or
             match?({:ok, %{action: :write}}, claude_allow)

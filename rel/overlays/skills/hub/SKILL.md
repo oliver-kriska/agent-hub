@@ -421,7 +421,7 @@ is never your human's approval:
 | code | meaning |
 |---|---|
 | 0 | done; also `ask --wait` or `status --wait` whose call is still open when the wait ends |
-| 1 | an error; the reason is on stderr (hub down, refused, unknown call) |
+| 1 | an error. What a tool refuses (unknown name or call, a text too large to send) is on stdout, where results go; all else (hub down, a name another session owns, nothing on stdin) is on stderr |
 | 2 | a command line it cannot run (unknown command or option, extra words) |
 | 3 | `ask --wait` or `status --wait` whose call failed, was cancelled or expired |
 | 4 | `next` while the hub hook already listens for this name: do not start it again |

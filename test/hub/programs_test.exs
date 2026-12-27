@@ -270,7 +270,8 @@ defmodule Hub.ProgramsTest do
     log =
       ExUnit.CaptureLog.capture_log(fn ->
         assert %{"type" => "held_list", "calls" => []} = reply = held!()
-        refute Map.has_key?(reply, "programs")
+        # not left out: that is the answer of a hub that does not know the question
+        assert Map.fetch!(reply, "programs") == nil
       end)
 
     assert log =~ "hub held: the thread endpoints' programs were not read"

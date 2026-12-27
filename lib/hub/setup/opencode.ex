@@ -205,7 +205,13 @@ defmodule Hub.Setup.OpenCode do
     Regex.match?(~r/\A#{glob}\z/, name)
   end
 
-  def report({:ok, plan}, opts) do
+  @doc """
+  The lines that say what was (or would be) done. `relinked?`: this run changed a link of the
+  hub's in OpenCode's folder. A run that changed nothing asks for no restart.
+  """
+  def report(plan, opts, relinked? \\ false)
+
+  def report({:ok, plan}, opts, relinked?) do
     where = Hub.CLI.home(plan.path)
     verb = fn done, future -> if opts.dry_run, do: "would " <> future, else: done end
 
@@ -247,12 +253,14 @@ defmodule Hub.Setup.OpenCode do
       if(plan.skipped != [],
         do: "allow:  existing OpenCode rules left alone: #{Enum.join(plan.skipped, ", ")}"
       ),
-      if(not opts.dry_run, do: "Restart OpenCode to pick up changes.")
+      if(not opts.dry_run and (plan.action == :write or relinked?),
+        do: "Restart OpenCode to pick up changes."
+      )
     ]
     |> Enum.reject(&is_nil/1)
   end
 
-  def report(_, _), do: []
+  def report(_, _, _), do: []
 
   # JSONC: replace comments and trailing commas with exactly as many bytes of whitespace.
   # Strings are consumed whole in both passes (URLs, escaped quotes, literal `,}` etc.).
@@ -272,7 +280,7 @@ defmodule Hub.Setup.OpenCode do
   end
 
   defp comments(slice) do
-    for ["/" <> _ = comment] <- Regex.scan(@tokens, slice), into: "", do: comment <> "\n"
+    for ["/" <> _ = comment] <- Regex.scan(@tokens, slice), do: comment
   end
 
   defp decode(nil), do: {:ok, %{}}

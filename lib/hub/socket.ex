@@ -1830,8 +1830,9 @@ defmodule Hub.Conn do
   end
 
   # The programs this hub finds for its thread endpoints (`Hub.Programs`), for the doctor: its
-  # own process has another PATH. Left out when the read fails, as above, whatever it fails on:
-  # it looks at files and settings of the person's, which can hold anything.
+  # own process has another PATH. Null when the read fails, whatever it fails on (it looks at
+  # files and settings of the person's, which can hold anything), so that the doctor can tell
+  # that from a hub that does not know the question.
   defp with_programs(reply) do
     Map.merge(reply, %{"programs" => Hub.Programs.seen(), "service" => Hub.Programs.service()})
   rescue
@@ -1841,7 +1842,7 @@ defmodule Hub.Conn do
         "hub held: the thread endpoints' programs were not read (#{inspect(e.__struct__)})"
       )
 
-      reply
+      Map.put(reply, "programs", nil)
   end
 
   # ---------------------------------------------------------------- online
