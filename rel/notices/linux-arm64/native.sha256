@@ -18,5 +18,5 @@ a5dedb79e8e2654773100ca0c9d33008200a1bb8e3e03587ea6aac0b429e8043  erts-17.0.5/bi
 d8e90dc900387432ac0e2e30768ba1e5b5cb7ecdef5422dfe4f48c90d567193a  lib/crypto-5.9.2/priv/lib/crypto_callback.so
 82a0ded97588f982dfd76ca4399e273ae984d2772806936e260f0ed2ac5518f1  lib/crypto-5.9.2/priv/lib/libhubcrypto.so.3
 6bd55e61122d6f946ccf166b5b5f06f049430ed7a319ab622c63c11cf9377b22  lib/crypto-5.9.2/priv/lib/otp_test_engine.so
-4bc0098f36ba51eb138b0209e61810f3912b59372eb9bf4a656b39994ce611b9  lib/exqlite-0.43.0/priv/sqlite3_nif.so
+d7355ee337e5a878bbc73e7058fae4055acb7e98f2b223d4977121e39718d784  lib/exqlite-0.44.0/priv/sqlite3_nif.so
 a1462551edfcadec2781e7da4c6f0d88e33d94129e2d26dd02d5f8ccc73b3c4d  lib/tzdata-1.2.2/priv/release_ets/2026d.v2.ets

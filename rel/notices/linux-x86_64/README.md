@@ -51,11 +51,11 @@ RSA Security Inc. Public-Key Cryptography Standards (PKCS), `PKCS-3.asn1` and
 Reserved. Copyright Ericsson AB 2010-2025 and 2011-2025, respectively. See the two
 `otp/LicenseRef-RSA-*` permission texts.
 
-The [Exqlite x86_64 NIF](https://github.com/elixir-sqlite/exqlite/releases/download/v0.43.0/exqlite-nif-2.17-x86_64-linux-gnu-0.43.0.tar.gz)
-has compressed SHA-256 `a46134582c2d77b0c42bfdc2da6c96e813bf152c93d4e24e727b01e0a4da3a15`
-from the locked package's `checksum.exs`. It embeds public-domain SQLite 3.54.1.
-The [upstream Linux build](https://github.com/elixir-sqlite/exqlite/blob/v0.43.0/.github/workflows/linux-precompile.yml)
-and [Makefile](https://github.com/elixir-sqlite/exqlite/blob/v0.43.0/Makefile) use
+The [Exqlite x86_64 NIF](https://github.com/elixir-sqlite/exqlite/releases/download/v0.44.0/exqlite-nif-2.17-x86_64-linux-gnu-0.44.0.tar.gz)
+has compressed SHA-256 `cb3e478c62b25449157000f7dedd60db41c1319171f459e30267f0c021502e4e`
+from the locked package's `checksum.exs`. It embeds public-domain SQLite 3.55.0.
+The [upstream Linux build](https://github.com/elixir-sqlite/exqlite/blob/v0.44.0/.github/workflows/linux-precompile.yml)
+and [Makefile](https://github.com/elixir-sqlite/exqlite/blob/v0.44.0/Makefile) use
 Ubuntu 22.04 GCC's default x86-64 target without `-march=native`. The NIF records
 GCC 11.4.0 but has no minimum ISA note.
 The FTS tokenizer uses Unicode 6.1 data, PCRE2 uses 16.0, and OTP stdlib and
