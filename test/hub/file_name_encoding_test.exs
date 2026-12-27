@@ -236,6 +236,33 @@ defmodule Hub.FileNameEncodingTest do
     end
   end
 
+  # As from a terminal set to another character set. Erlang would end with a dump of its terms.
+  test "an argument that is not UTF-8: a command says so, and a hook ends with nothing said" do
+    why = "hub: an argument is not valid UTF-8; nothing was sent. Use a terminal set to UTF-8\n"
+    # é in Latin-1; a "č" cut after its first byte, with the rest of it in the next argument
+    <<first, rest>> = "č"
+
+    for launcher <- ~w(bin/hub rel/overlays/bin/hub), locale <- [nil, "en_US.ISO8859-1"] do
+      run = fn args ->
+        System.cmd("sh", [Path.join(@root, launcher) | args],
+          env: [{"LC_ALL", locale}],
+          stderr_to_stdout: true
+        )
+      end
+
+      for args <- [
+            ["ask", "reviewer", "caf" <> <<0xE9>>],
+            ["ask", "reviewer", "é", <<0xE9>>],
+            ["--as", <<0xE9>>, "inbox"],
+            ["ask", "reviewer", <<first>>, <<rest>>]
+          ],
+          do: assert({launcher, args, run.(args)} == {launcher, args, {why, 1}})
+
+      assert run.(["--description", <<0xE9>>, "wait-hook"]) == {"", 0}
+      assert run.(["antigravity-hook", <<0xE9>>]) == {"{}\n", 0}
+    end
+  end
+
   # What ends without a word is a hook the harness runs, never a request with such a word in it.
   # Which options take a value is the client's to say: a new one there fails here until both
   # launchers know it.

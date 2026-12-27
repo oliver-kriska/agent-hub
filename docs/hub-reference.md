@@ -1648,8 +1648,8 @@ to `tail`, `held`, `stats`, `channels`, each page of `export` or a lookup of the
 hub holds for this agent. A read-only query that keeps losing its connection reports
 "connection lost (:closed)". A failed name lookup can fall back to the pane's name.
 
-Text read from standard input with `-` must be UTF-8. Invalid input exits 1 before the
-command sends anything. `hub mcp` rejects a malformed line with JSON-RPC error `-32700`
+Text read from standard input with `-` must be UTF-8, and so must every argument. Invalid
+input exits 1 before the command sends anything. `hub mcp` rejects a malformed line with JSON-RPC error `-32700`
 and reads the next line normally.
 
 An answer that arrives while the ask is away is pushed to any other connection of alice's

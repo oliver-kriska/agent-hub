@@ -16,16 +16,25 @@ if [ "${1:-}" = wait-hook ] && [ "${2:-}" = --rearm ]; then
   case $rearm_socket in */*) rearm_dir=${rearm_socket%/*} ;; *) rearm_dir=. ;; esac
   [ -e "$rearm_dir/hub/rearm/$PPID" ] || exit 0
 fi
-# Linux allows a folder whose name is not UTF-8. Erlang cannot start in one: its code server
-# crashes and the process then hangs. So a command says why and ends; a hook says nothing. This
-# runs at every hook: a subshell with builtins only, and iconv only for a name beyond ASCII.
-unnamed_folder() (
+# Erlang takes the working folder's name and the arguments for UTF-8 before any code of ours
+# runs. In a folder named otherwise (Linux allows one) its code server crashes and the process
+# then hangs; an argument typed in a terminal with another character set ends it with a dump of
+# Erlang terms. So a command says why and ends; a hook says nothing. This runs at every hook: a
+# subshell with builtins only, and iconv only for what is beyond printable ASCII.
+not_utf8() {
+  case $1 in *[!\ -~]*) ;; *) return 1 ;; esac
+  command -v iconv >/dev/null && ! { printf %s "$1" | iconv -f UTF-8 -t UTF-8; } >/dev/null 2>&1
+}
+unreadable() (
   LC_ALL=C
-  cd -P . 2>/dev/null || exit 1
-  case $PWD in *[!\ -~]*) ;; *) exit 1 ;; esac
-  command -v iconv >/dev/null && ! printf %s "$PWD" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1
+  if cd -P . 2>/dev/null && not_utf8 "$PWD"; then
+    echo "cannot run in this folder: its name is not valid UTF-8. Run hub from another folder"
+  elif not_utf8 "$*"; then
+    echo "an argument is not valid UTF-8; nothing was sent. Use a terminal set to UTF-8"
+  fi
 )
-if unnamed_folder; then
+why=$(unreadable "$@")
+if [ -n "$why" ]; then
   # The command is the first argument that is neither an option nor an option's value, as the
   # client reads them: `ask NAME my-hook` is no hook. The options that take a value are its
   # @switches (test/hub/file_name_encoding_test.exs compares them).
@@ -43,7 +52,7 @@ if unnamed_folder; then
       *) break ;;
     esac
   done
-  echo "hub: cannot run in this folder: its name is not valid UTF-8. Run hub from another folder" >&2
+  echo "hub: $why" >&2
   exit 1
 fi
 client="$(cd "$(dirname "$0")/.." && pwd)/priv/hub/hub.exs"

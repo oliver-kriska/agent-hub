@@ -251,6 +251,9 @@ if [ "$target" = runtime ]; then
   mkdir "$odd"
   if (cd "$odd" && "$hub" --as t-a inbox) >out 2>err; then fail 'client ran in a folder with no UTF-8 name'; fi
   grep -qF 'its name is not valid UTF-8' err || fail "$(cat err)"
+  # An argument from a terminal set to another character set: words, not Erlang's dump.
+  if "$hub" --as t-a ask t-b "$(printf 'caf\351')" >out 2>err; then fail 'client took an argument that is not UTF-8'; fi
+  grep -qF 'an argument is not valid UTF-8; nothing was sent' err || fail "$(cat err)"
   stop
   umask 022
 
