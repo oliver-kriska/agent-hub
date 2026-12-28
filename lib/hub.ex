@@ -986,7 +986,9 @@ defmodule Hub do
          :ok <- rate_limit(repo(), budget(attrs), nil, adding: length(tos)) do
       indexed
       |> Enum.reduce(Multi.new(), fn {to, i}, multi ->
-        open_call_multi(multi, {:hub_call, i}, Map.put(attrs, :to, to))
+        Multi.run(multi, {:hub_call, i}, fn repo, _ ->
+          insert_call(repo, Map.put(attrs, :to, to), i)
+        end)
       end)
       |> repo().transaction()
       |> case do
@@ -1278,7 +1280,7 @@ defmodule Hub do
          do: {:ok, target}
   end
 
-  defp insert_call(repo, attrs) do
+  defp insert_call(repo, attrs, batch_index \\ 0) do
     from = attrs.from
     now = DateTime.utc_now()
 
@@ -1293,7 +1295,7 @@ defmodule Hub do
          {:ok, picked} <- pick_session(target, attrs[:session]),
          {:ok, hop, parent} <- hop(repo, from.name, attrs),
          {:ok, ttl} <- deadline_s(attrs[:deadline_s]),
-         :ok <- open_limit(repo, from.name, replacing(re)),
+         :ok <- open_limit(repo, from.name, replacing(re), batch_index),
          :ok <- rate_limit(repo, budget(attrs), nil, log: false) do
       call =
         repo.insert!(%Call{
@@ -1761,16 +1763,21 @@ defmodule Hub do
   defp served_by(query, number), do: from(c in query, where: c.to_session == ^number)
 
   # `except`: a call being replaced in the same transaction, which no longer counts
-  defp open_limit(repo, from_name, except \\ nil) do
+  defp open_limit(repo, from_name, except \\ nil, batch_index \\ 0) do
     open =
       from(c in Call, where: c.from_name == ^from_name and c.status in ^Call.open_statuses())
       |> then(&if(except, do: from(c in &1, where: c.id != ^except), else: &1))
       |> repo.aggregate(:count)
 
+    # Count earlier inserts in this batch for enforcement, but never suggest cancelling
+    # them: they are the newest rows and will roll back together.
     if open < max_open_calls(),
       do: :ok,
-      else: {:error, open_limit_text(repo, from_name, open)}
+      else: {:error, open_limit_text(repo, from_name, open - batch_index)}
   end
+
+  defp open_limit_text(_repo, from_name, 0),
+    do: "#{@open_refusal} from #{from_name}: ask at most #{max_open_calls()} names at once"
 
   # with the open calls, oldest first: the caller may have lost sight of them (a compacted
   # conversation), and those it no longer needs are what it can cancel
@@ -1780,7 +1787,7 @@ defmodule Hub do
         from c in Call,
           where: c.from_name == ^from_name and c.status in ^Call.open_statuses(),
           order_by: c.id,
-          limit: 20,
+          limit: ^min(open, 20),
           select: {c.id, c.to_name, c.inserted_at}
       )
 

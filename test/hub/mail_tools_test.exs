@@ -397,6 +397,23 @@ defmodule Hub.MailToolsTest do
     assert {_, false} = call_tool(a, "say", %{"to" => "bob", "text" => "a line still goes"})
   end
 
+  test "a refused batch lists only calls that survive rollback" do
+    put_hub_env(max_open_calls: 2)
+    a = attach("alice")
+    for name <- ~w(bob carol dave), do: attach(name)
+    args = %{"to" => ~w(bob carol dave), "request" => "please"}
+    assert {text, true} = call_tool(a, "ask", args)
+    assert text =~ "to dave: too many open calls from alice"
+    refute text =~ "cancel"
+    refute text =~ "to bob"
+
+    id = ask!(a, "bob")
+    assert {text, true} = call_tool(a, "ask", %{args | "to" => ~w(carol dave)})
+    assert text =~ "too many open calls from alice (1)"
+    assert text =~ "#{id} to bob"
+    refute text =~ "to carol"
+  end
+
   test "a refusal at the open-call or the hop limit is in the ledger once a minute" do
     refused = fn ->
       Hub.repo().all(
