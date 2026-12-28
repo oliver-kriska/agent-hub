@@ -401,10 +401,12 @@ for an hour.
 - A call inside a subagent (or a teammate in the same process) does not take over from such a
   listener, and arms none when that one has said that mail waits and ended: this is left to the
   main conversation's next Bash, Read, Write, Edit or hub tool call, or the turn's end. After a
-  delivery, a subagent's call does arm the next wait, as any call does. Seen in 2.1.358: mail that came 14 s after a subagent's call had armed a listener
-  was shown whole in the main conversation, while the subagent was still at work. Not tried:
-  mail that already waits when a subagent's call arms one. `HUB_HOOK_DEBUG` says "after a
-  subagent's call" for a listener armed that way.
+  delivery, a subagent's call does arm the next wait, as any call does. Seen in 2.1.358, in
+  Code Mode with a subagent in the background: what such a listener printed was shown whole in
+  the main conversation and not in the subagent, both for mail that came later and for mail
+  that waited already when the subagent's call armed it. Not tried: a session without Code
+  Mode, and a subagent that the main conversation waits for in one call. `HUB_HOOK_DEBUG` says
+  "after a subagent's call" for a listener armed that way.
 - Pressing Esc during a tool call does not end a listener armed after an earlier one in that
   turn (seen in 2.1.358): the session goes on hearing its mail.
 - To keep the first two and not these: `hub setup --no-rearm` takes them out and

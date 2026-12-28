@@ -724,11 +724,13 @@ defmodule HubRearm do
   # Nor does a call inside a subagent (or a teammate in this process; the hook's input has
   # `agent_id`) take over from such a listener, also when that one has given its notice and
   # ended: the session was told. With 2.1.358 mail that came 14 s after one did was shown whole
-  # in the main conversation, while the subagent was still at work. Mail that waits already when
-  # such a hook arms has not been tried: shown to the subagent alone, it would be confirmed and
-  # the session would never read it. After a delivery such a call still arms the next listener,
-  # one that prints: without it a session that waits for its subagents would hear nothing more
-  # until its turn ends.
+  # in the main conversation, while the subagent was still at work, and so was mail that waited
+  # already when such a hook armed (28 December 2026, Code Mode, a subagent in the background).
+  # Not tried: a session without Code Mode, and a subagent that the main conversation waits for
+  # in one call. Were mail shown to the subagent alone there, it would be confirmed and the
+  # session would never read it. After a delivery such a call still arms the next listener, one
+  # that prints: without it a session that waits for its subagents would hear nothing more until
+  # its turn ends.
   @max_quick 5
   @quick_s 60
 
