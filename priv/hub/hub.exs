@@ -71,16 +71,16 @@
 #   hub.exs held [--json]   (for people: every call held now for a person's decision, oldest
 #                         first, with the session that holds it; read-only, takes no name)
 #   hub.exs stats [--days N | --since TIME] [--older MIN] [--attempts N] [--overdue MIN]
-#                         [--full | --by day|name|problem | --share | --json]   (for people: is
-#                         the hub working, on one screen: the last N days (1) or since TIME
-#                         (today's local HH:MM or an ISO time with an offset, within the last
-#                         90 days), the whole ledger, the requests by the harness they went to,
-#                         and what needs attention: requests open for more than MIN minutes
-#                         (60), names with mail nobody takes, what got no reaction in
-#                         --overdue MIN minutes (30), what failed;
+#                         [--full | --by day|name|harness|problem | --share | --json]   (for
+#                         people: is the hub working, on one screen: the last N days (1) or
+#                         since TIME (today's local HH:MM or an ISO time with an offset, within
+#                         the last 90 days), the whole ledger, the requests by the harness they
+#                         went to, the messages between harnesses, and what needs attention:
+#                         requests open for more than MIN minutes (60), names with mail nobody
+#                         takes, what got no reaction in --overdue MIN minutes (30), what failed;
 #                         --full: every number, those with N delivery attempts or more (10)
-#                         too; --by: one table, per day, per name, or the problems with their
-#                         calls, reasons and the hub's log;
+#                         too; --by: one table, per day, per name, who wrote to whom by harness,
+#                         or the problems with their calls, reasons and the hub's log;
 #                         --share: a Markdown block to show to others, with no name, folder,
 #                         host or call id in it (with --json one object, for a chart);
 #                         counts, times and names only; read-only, takes no name)

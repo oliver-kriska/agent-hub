@@ -408,11 +408,134 @@ defmodule Hub.StatsTest do
       line.(500, %{"quiet" => true})
       shown(line.(100, %{}), 2)
       shown(row(status: "said", inserted_at: ago(90)), 4)
+      # one that wakes its reader only when it sits idle is a quiet line to an older client
+      shown(line.(80, %{"quiet" => true, "if_idle" => true}), 7)
+      line.(70, %{"quiet" => true, "if_idle" => true})
 
       assert Hub.Stats.summary().line_delay == %{
                "quiet" => %{shown: 3, not_shown: 1, median_s: 600.0, worst_s: 1800.0},
+               "if_idle" => %{shown: 1, not_shown: 1, median_s: 7.0, worst_s: 7.0},
                "waking" => %{shown: 2, not_shown: 0, median_s: 2.0, worst_s: 4.0}
              }
+
+      # what is shown to others knows two kinds
+      assert %{waking: %{shown: 2}, quiet: %{shown: 4, median_s: 60.0}} = Hub.Stats.share().lines
+    end
+
+    # c: from the Claude Code session `w`, a: to the Amp session `a`, and so on
+    defp written(call, kind, at) do
+      Hub.repo().insert!(%Event{
+        call_id: call.id,
+        kind: kind,
+        sender_kind: "session",
+        sender_principal: "test",
+        body: @body,
+        inserted_at: at
+      })
+    end
+
+    test "between harnesses: each message once, for the harness that wrote it" do
+      endpoint("w", "claude", 0)
+      endpoint("a", "amp", 0)
+      to_amp = [from_name: "w", from_via: "claude", to_name: "a", inserted_at: ago(100)]
+      to_claude = [from_name: "a", from_via: "amp", to_name: "w", inserted_at: ago(100)]
+
+      ask = row(to_amp ++ [status: "answered"])
+      written(ask, "answered", ago(50))
+      written(ask, "note", ago(60))
+      written(row(to_amp ++ [status: "answered"]), "answered", ago(50))
+      row(to_amp ++ [status: "said"])
+      row(to_claude)
+      # its own harness: no message between two
+      row(from_name: "w", from_via: "claude", to_name: "w", inserted_at: ago(90))
+      # asked before the window, answered in it: the answer counts, the request does not
+      old = row(Keyword.put(to_claude, :inserted_at, ago(3 * 86_400)))
+      written(old, "answered", ago(40))
+      # and what was written before the window is in neither its answers nor its notes
+      written(old, "note", ago(2 * 86_400))
+      older = row(Keyword.put(to_claude, :inserted_at, ago(4 * 86_400)))
+      written(older, "answered", ago(3 * 86_400))
+      # what the hub writes about a call is no message, a channel post goes to no one harness
+      for kind <- ~w(request delivered progress answer_delivered), do: written(ask, kind, ago(30))
+      Hub.repo().insert!(%Event{kind: "posted", sender_kind: "session", inserted_at: ago(20)})
+
+      s = Hub.Stats.summary()
+
+      assert s.between_harnesses == %{
+               messages: 9,
+               across: 8,
+               unknown: 0,
+               pairs: [
+                 %{
+                   from: "claude",
+                   to: "amp",
+                   requests: 2,
+                   answers: 1,
+                   lines: 1,
+                   notes: 1,
+                   messages: 5
+                 },
+                 %{
+                   from: "amp",
+                   to: "claude",
+                   requests: 1,
+                   answers: 2,
+                   lines: 0,
+                   notes: 0,
+                   messages: 3
+                 },
+                 %{
+                   from: "claude",
+                   to: "claude",
+                   requests: 1,
+                   answers: 0,
+                   lines: 0,
+                   notes: 0,
+                   messages: 1
+                 }
+               ]
+             }
+
+      # as many as the first block says, less the channel posts
+      used = s.used
+      sent = s.requests.total + s.lines.total + used.answers + used.notes
+      assert {sent, used.posts} == {9, 1}
+
+      # and of the whole ledger
+      assert s.all_time.between_harnesses == %{messages: 13, across: 12, unknown: 0}
+      assert s.all_time.messages == 13 + s.all_time.posts
+    end
+
+    test "between harnesses: an end whose harness is not known is in no count of two" do
+      endpoint("w", "claude", 0)
+      at = [inserted_at: ago(100)]
+      # a name that is gone, two that named no harness, one on another machine
+      row(at ++ [from_via: "claude", to_name: "gone"])
+      row(at ++ [from_via: "session"])
+      row(at ++ [from_via: "mcp"])
+      row(at ++ [from_via: "rex:SECRET-HOST", from_kind: "peer", from_name: "x@SECRET-HOST"])
+      # a thread the hub runs is of its harness, on record or not
+      row(at ++ [from_via: "amp", to_name: "t", to_kind: "amp_thread"])
+      row(at ++ [from_via: "claude", to_name: "c", to_kind: "codex_thread"])
+      # and so it is when a `hub` command from its shell wrote
+      row(at ++ [from_via: "cli", from_name: "t", from_kind: "amp_thread"])
+      # that command alone is a person, a script or a session that did not say
+      row(at ++ [from_via: "cli"])
+
+      s = Hub.Stats.summary()
+      assert %{messages: 8, across: 2, unknown: 5, pairs: pairs} = s.between_harnesses
+      assert s.all_time.between_harnesses == %{messages: 8, across: 2, unknown: 5}
+
+      assert Enum.map(pairs, &{&1.from, &1.to, &1.messages}) == [
+               {"unknown", "claude", 3},
+               {"amp", "amp", 1},
+               {"amp", "claude", 1},
+               {"claude", "codex", 1},
+               {"claude", "unknown", 1},
+               {"cli", "claude", 1}
+             ]
+
+      refute inspect(pairs) =~ "SECRET"
     end
 
     test "a wider window takes the older call in" do

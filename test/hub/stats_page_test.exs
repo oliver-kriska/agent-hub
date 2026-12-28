@@ -29,11 +29,18 @@ defmodule Hub.StatsPageTest do
       "answers_by_harness" => %{
         "claude" => numbers(~w(taken answered unanswered), 1041) |> Map.put("median_answer_s", 11)
       },
+      "between_harnesses" => %{
+        "messages" => 1261,
+        "across" => 1262,
+        "unknown" => 1263,
+        "pairs" => [pair("claude", "amp", 1264), pair("claude", "claude", 1269)]
+      },
       "answer" => numbers(~w(under_1min 1_to_10min 10_to_60min over_1h never), 1051),
       "answer_back" => numbers(~w(under_10s 10s_to_1min over_1min not_yet), 1061),
       "line_shown" => numbers(~w(under_10s later never), 1071),
       "line_delay" => %{
         "quiet" => %{"shown" => 1081, "not_shown" => 0, "median_s" => 12, "worst_s" => 13},
+        "if_idle" => %{"shown" => 1083, "not_shown" => 0, "median_s" => 19, "worst_s" => 21},
         "waking" => %{"shown" => 1082, "not_shown" => 0, "median_s" => 14, "worst_s" => 15}
       },
       "taken" =>
@@ -87,9 +94,16 @@ defmodule Hub.StatsPageTest do
           "busiest" => %{"day" => "2025-02-02", "messages" => 1252},
           "sessions_since" => "2025-03-03",
           "ledger_bytes" => 48_783_360,
+          "between_harnesses" => %{"messages" => 1281, "across" => 1282, "unknown" => 1283},
           "recent" => for(n <- 0..13, do: %{"day" => "d", "messages" => n * 10})
         })
     }
+  end
+
+  defp pair(from, to, first) do
+    ~w(requests answers lines notes messages)
+    |> numbers(first)
+    |> Map.merge(%{"from" => from, "to" => to})
   end
 
   defp numbers(keys, from), do: keys |> Enum.with_index(from) |> Map.new()
@@ -146,6 +160,19 @@ defmodule Hub.StatsPageTest do
     for n <- sums, do: assert(to_string(n + 1) in printed)
     for n <- 11..18, do: assert(text =~ "#{n} s")
     assert text =~ "Ledger:          46.5 MB"
+
+    # what the short page leaves to this one
+    short = HubStats.text(summary(), [], @look)
+    assert short =~ "\nPer active day: "
+
+    for row <- [
+          "Sessions: ",
+          "Ledger: ",
+          "Late: taken 5 min or more after the ask.",
+          "Messages: each request, answer, line, note"
+        ],
+        do: assert(text =~ "\n" <> row and not (short =~ "\n" <> row))
+
     # and beside its own label: rows whole, the head's words in the same order
     rows = text |> String.split("\n") |> Enum.map(&String.replace(&1, ~r/ +/, " "))
 
@@ -156,10 +183,15 @@ defmodule Hub.StatsPageTest do
            "Claude Code 1,031 1,032 1,033 1,034"},
           {"Harness Taken Answered Unanswered Median", "Claude Code 1,041 1,042 1,043 11 s"},
           {"Session Taken Late Busy Median 90% within", "Codex push 1,101 1,102 1,103 18 s 20 s"},
+          {"From To Requests Answers Lines Notes Messages",
+           "Claude Code Amp 1,264 1,265 1,266 1,267 1,268"},
           {"Until shown Shown Median Worst", "quiet 1,081 12 s 13 s"}
         ] do
       assert [_, _rule, ^row | _] = Enum.drop_while(rows, &(&1 != head))
     end
+
+    assert ["if idle 1,083 19 s 21 s", "waking 1,082 14 s 15 s" | _] =
+             Enum.drop_while(rows, &(not String.starts_with?(&1, "if idle")))
 
     assert text =~ "\nAnswers Taken Back (until the asker had it; shares of all 4,250 answers)\n"
     assert text =~ ~r/\n1 min or more +\S+ +1,063 / and text =~ ~r/\n10 s or more +\S+ +1,072 /
@@ -202,6 +234,125 @@ defmodule Hub.StatsPageTest do
           do: title
 
     assert length(titles) > 15 and Enum.filter(titles, &(String.length(&1) > 45)) == []
+  end
+
+  # so many messages from one harness to another, every one a line
+  defp wrote(from, to, n) do
+    %{"requests" => 0, "answers" => 0, "lines" => n, "notes" => 0, "messages" => n}
+    |> Map.merge(%{"from" => from, "to" => to})
+  end
+
+  # the counts as `Hub.Stats` makes them: an end that is unknown or the command line is no harness
+  defp between(pairs) do
+    sum = fn pairs -> pairs |> Enum.map(& &1["messages"]) |> Enum.sum() end
+    none = ["unknown", "cli"]
+    {unknown, known} = Enum.split_with(pairs, &(&1["from"] in none or &1["to"] in none))
+
+    Map.put(quiet(), "between_harnesses", %{
+      "pairs" => pairs,
+      "messages" => sum.(pairs),
+      "across" => known |> Enum.filter(&(&1["from"] != &1["to"])) |> sum.(),
+      "unknown" => sum.(unknown)
+    })
+  end
+
+  test "between harnesses: the busiest pairs of two, then one row each for the others and the same" do
+    two = [
+      wrote("claude", "amp", 60),
+      wrote("amp", "claude", 50),
+      wrote("codex", "claude", 40),
+      wrote("claude", "codex", 30),
+      wrote("amp", "codex", 20),
+      wrote("codex", "amp", 10)
+    ]
+
+    own = [wrote("claude", "claude", 700), wrote("amp", "amp", 90)]
+    title = "Between Harnesses (who wrote to whom)"
+    rows = fn lines -> Enum.map(lines, &String.replace(&1, ~r/ +/, " ")) end
+    s = between(own ++ two)
+
+    assert s |> HubStats.text([], @look) |> part(title) |> rows.() |> Enum.drop(2) == [
+             "Claude Code Amp 0 0 60 0 60",
+             "Amp Claude Code 0 0 50 0 50",
+             "Codex Claude Code 0 0 40 0 40",
+             "Claude Code Codex 0 0 30 0 30",
+             "2 other pairs 0 0 30 0 30",
+             "same harness 0 0 790 0 790",
+             "Across harnesses: 210 of 1,000 messages (21.0%)"
+           ]
+
+    # as long as this part gets by default, on a day with nothing else to say
+    assert length(String.split(HubStats.text(s, [], @look), "\n")) < 49
+
+    # one row for one pair would hide it and save nothing
+    few = between(Enum.take(own, 1) ++ Enum.take(two, 5))
+    lines = few |> HubStats.text([], @look) |> part(title) |> rows.()
+    assert "Amp Codex 0 0 20 0 20" in lines and "Claude Code Claude Code 0 0 700 0 700" in lines
+    refute Enum.any?(lines, &(&1 =~ "other pairs" or &1 =~ "same harness"))
+
+    # all of them with --full, and alone with --by harness
+    full = s |> HubStats.text([full: true], @look) |> part(title) |> rows.()
+    alone = "harness" |> HubStats.table_of(s, @look) |> String.split("\n") |> rows.()
+    assert ["Hub Stats By Harness (HOST)" | _] = alone
+
+    for page <- [full, alone] do
+      from = Enum.find_index(page, &(&1 == "Claude Code Amp 0 0 60 0 60"))
+
+      assert [
+               "Codex Amp 0 0 10 0 10",
+               "Claude Code Claude Code" <> _,
+               "Amp Amp" <> _,
+               "Across" <> _
+             ] =
+               Enum.slice(page, from + 5, 4)
+
+      assert Enum.any?(page, &(&1 =~ "Channel posts go to no one harness"))
+    end
+  end
+
+  test "between harnesses: said what is not known; nothing sent is no table, and so is an older hub" do
+    s = between([wrote("claude", "amp", 6), wrote("unknown", "claude", 4)])
+
+    assert HubStats.text(s, [], @look) =~
+             "\nAcross harnesses: 6 of 10 messages (60.0%), harness unknown for 4\n"
+
+    # two ends that are not known are no harness that wrote to its own
+    s =
+      between([
+        wrote("claude", "amp", 6),
+        wrote("unknown", "claude", 3),
+        wrote("unknown", "unknown", 1),
+        # the command line is no harness: a person, a script, a session that did not say
+        wrote("cli", "claude", 2)
+      ])
+
+    lines = s |> HubStats.text([], @look) |> part("Between Harnesses (who wrote to whom)")
+    # by default the line below the rows says how many; every pair of them is in the full page
+    assert [_, _, "Claude Code" <> _, "Across harnesses: 6 of 12 messages (50.0%), " <> rest] =
+             lines
+
+    assert rest == "harness unknown for 6"
+    full = HubStats.text(s, [full: true], @look)
+    assert full =~ ~r/\nunknown +unknown .*\ncommand line +Claude Code +0 +0 +2 +0 +2\nAcross /
+
+    # nothing else: no head without rows
+    lines = [wrote("cli", "claude", 2)] |> between() |> HubStats.text([], @look)
+
+    assert part(lines, "Between Harnesses (who wrote to whom)") == [
+             "Across harnesses: 0 of 2 messages (0%), harness unknown for 2"
+           ]
+
+    none = between([])
+    refute HubStats.text(none, [], @look) =~ "Between Harnesses"
+    assert HubStats.table_of("harness", none, @look) =~ "\nAcross harnesses: 0 of 0 messages\n"
+
+    older = Map.delete(s, "between_harnesses")
+    older = update_in(older["all_time"], &Map.delete(&1, "between_harnesses"))
+    older = update_in(older["line_delay"], &Map.delete(&1, "if_idle"))
+    text = HubStats.text(older, [full: true], @look)
+    assert text =~ ~r/\nUntil shown .*\n─+\nquiet +1,081 .*\nwaking +1,082 /u
+    refute text =~ "Between Harnesses" or text =~ "Cross-harness"
+    assert HubStats.table_of("harness", older, @look) == nil
   end
 
   test "answer times add up, and a share is 100% only when it is all" do
@@ -303,7 +454,7 @@ defmodule Hub.StatsPageTest do
     assert part(text, "Needs Attention") ==
              ["Nothing: no request is stuck, no mail waits unheard, nothing failed."]
 
-    assert length(String.split(text, "\n")) < 42
+    assert length(String.split(text, "\n")) < 45
   end
 
   test "what needs attention: the stuck first, three of a list, and how many more" do

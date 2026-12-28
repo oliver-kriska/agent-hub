@@ -2371,13 +2371,11 @@ All Time (since 2026-11-03, 38 days)
 Messages:        6,204  2,610 requests, 2,502 answers, 780 lines, 251 notes,
                  61 channel posts
 Answered:        2,502 requests, 95.9% of all
+Cross-harness:   2,712 of 6,143 messages (44.1%)
 Busiest day:     2026-12-05, 611 messages
 Per active day:  164 messages (median of 31 days)
 Last 14 days:    ▂▂▃▄··▃▄█▂▁▆▅▃  messages a day: most 611, today so far 212
 Names:           187 known, 35 connected now
-Sessions:        112 recorded since 2026-11-24
-Ledger:          32.3 MB
-Messages: each request, answer, line, note and channel post, counted once.
 
 By Harness (whom the requests went to)
 ────────────────────────────────────────────────────────────────────────────────
@@ -2385,8 +2383,15 @@ Harness      Requests  Under 10 s  Late  Answered  Median answer
 ────────────────────────────────────────────────────────────────
 Claude Code       130   105 (81%)     9       117     3 min 12 s
 Amp                71    68 (96%)     0        67           55 s
-Late: taken 5 min or more after the ask. Answered leaves out the requests that
-said no answer is needed. Median answer: from pickup to answer.
+
+Between Harnesses (who wrote to whom)
+────────────────────────────────────────────────────────────────────────────────
+From          To           Requests  Answers  Lines  Notes  Messages
+────────────────────────────────────────────────────────────────────
+Claude Code   Amp                58       30     14      2       104
+Amp           Claude Code        31       56      9      1        97
+same harness                    112      104     17      3       236
+Across harnesses: 201 of 437 messages (46.0%)
 
 Needs Attention
 ────────────────────────────────────────────────────────────────────────────────
@@ -2402,15 +2407,15 @@ Needs Attention
          1425  manager -> repo-antigravity
            said 1 h 10 min ago; not woken, shown at its next turn
 
-More: hub stats --full | --by day | --by name | --by problem | --share
+More: hub stats --full | --by day|name|harness|problem | --share
 ```
 
-The page fits one screen. `--full` adds every other number the hub counts; `--by day`, `--by
-name` and `--by problem` are one table each. On a terminal the page has colours, unless
-`NO_COLOR` is set, and a name too long for the line is cut. In a file or a pipe it has neither
-colours nor cuts. A share is `0%` or `100%` only when it is exactly that: one of 100,000 is
-`<0.1%`. In a locale without UTF-8 (`LC_ALL`, `LC_CTYPE`, `LANG`, the first one set)
-the bars and rules are ASCII.
+The page is made for one screen: about 50 lines, and more when much needs attention. `--full` adds
+every other number the hub counts; `--by day`, `--by name`, `--by harness` and `--by problem` are
+one table each. On a terminal the page has colours, unless `NO_COLOR` is set, and a name too long
+for the line is cut. In a file or a pipe it has neither colours nor cuts. A share is `0%` or
+`100%` only when it is exactly that: one of 100,000 is `<0.1%`. In a locale without UTF-8
+(`LC_ALL`, `LC_CTYPE`, `LANG`, the first one set) the bars and rules are ASCII.
 
 **The window.** The default is the last 24 hours. Use `--days N` (1 to 90) or `--since TIME`
 to include calls made at or after a specific time in the last 90 days. `11:53` means
@@ -2435,9 +2440,12 @@ the JSON gives the start in `since` and sets `days` to `null`.
 A median here is always one of the values: of an even number of them, the lower of the two in
 the middle.
 
-**All Time** has no window: every message since the hub's first one, whatever `--days` says.
+**All Time** has no window: every message since the hub's first one, whatever `--days` says. A
+message is a request, an answer, a line, a note or a channel post, each counted once.
 
 - `Answered`: the requests answered, and their share of all ever asked.
+- `Cross-harness`: the messages from one harness to another, of all that went to one name. What
+  counts is said under **Between Harnesses** below.
 - `Busiest day`, `Per active day` and `Last 14 days` count messages by this machine's days. An
   active day has at least one message; the median is of those days only. A day without any is
   a dot in the row of bars. The last bar is today since midnight, not the last 24 hours of the
@@ -2446,18 +2454,38 @@ the middle.
   also lists Amp and Codex threads the hub runs as online, since it wakes them per request;
   here they count as not connected. Folder names that the hub forgot after 90 days unseen are
   no longer known; the page says how many.
-- `Sessions`: the sessions recorded on either end of a request or line, which is no proof that
-  one took it. The ledger has them from the date the row names on.
-- `Ledger`: the size of the hub's database.
+- `Sessions`, with `--full`: the sessions recorded on either end of a request or line, which is no
+  proof that one took it. The ledger has them from the date the row names on.
+- `Ledger`, with `--full`: the size of the hub's database.
 
-The messages of this block are counted in one read. The names, the sessions and the size are
-read apart from them, as is the rest of the page: while the hub is in use, two numbers can be a
-moment apart.
+The messages of this block are counted in one read. The names, the sessions, the size and
+`Cross-harness` are read apart from them, as is the rest of the page: while the hub is in use, two
+numbers can be a moment apart.
 
 **By Harness**: the requests by the harness of the name they went to. `Under 10 s` is taken that
 soon after the ask, `Late` 5 min or more after it. `Answered` and the median are about requests
 that were taken and asked for an answer. One that said "no answer needed" is not among them, even
 if it got a reply, so the column can add up to less than `Requests` says are answered.
+
+**Between Harnesses**: the window's messages by the harness that wrote them and the one they went
+to, the busiest pair first. Each message is counted once, in the row of its writer: a request, a
+line and a note go from the asker to the callee, and the answer goes back. So the answers to the
+requests of the row "Claude Code, Amp" are in the row "Amp, Claude Code". Channel posts go to no
+one harness and are left out; with them the rows of `--full` add up to `Messages` in the first
+block.
+
+- The page names the busiest pairs of two different harnesses. The other pairs are one row, and so
+  are the harnesses that wrote to their own (`same harness`). `--full` and `--by harness` have a
+  row for every pair, also those with an end that is no known harness.
+- `Across harnesses`: how many went from one harness to another.
+- The writer's harness is the one its call was sent from. The other end's is what that name last
+  connected with, as in the table above, so a name that moved to another harness counts for the
+  new one. Amp and Codex threads the hub runs count as Amp and Codex.
+- An end is `unknown` when its program named no harness, when the hub has forgotten the name, or
+  when the session is on another machine. It is `command line` when only the `hub` command has used
+  its name: a person, a script, or a session under a name of its own. The hub cannot tell which
+  harness that is, if any. So a message with such an end is in `Messages` but not in the number
+  that went across, and the line ends with "harness unknown for" and how many there are.
 
 **Needs Attention** lists only what there is, how many first, or says that there is nothing. A
 `!` marks what is stuck now, starts again and again, or broke in the hub itself:
@@ -2532,10 +2560,11 @@ The same page, then:
   answered or said something meanwhile. Late here is more than 5 min to the first time it was
   taken, and in the harness tables 5 min or more to the last time it was handed over, so the two
   can differ by a few.
-- `Lines`: from `say` to the line being shown, and the same for quiet and waking lines apart. A
-  waking line is shown at once to a receiver that listens; a quiet one wakes nobody and goes
-  along with the receiver's next delivery or `inbox` read, so minutes are its usual time. Lines
-  said `--if-idle` count as quiet ones.
+- `Lines`: from `say` to the line being shown, and the same for quiet lines, those said
+  `--if-idle` and waking ones apart. A waking line is shown at once to a receiver that listens; a
+  quiet one wakes nobody and goes along with the receiver's next delivery or `inbox` read, so
+  minutes are its usual time. One said `--if-idle` wakes only a receiver that sits idle, so it can
+  be either. `--share` counts it as a quiet one.
 - `Open And Waiting`: the lists behind "Needs Attention", 50 rows each with how many more (in the
   JSON: `open_old`, the silent ones first when it is cut, each with `progress_age_s` and
   `silent`, which is also counted over all of them, and `ignored.unshown`, each with `why`), and
@@ -2558,12 +2587,14 @@ The same page, then:
   0.1.11 did not log that: for a start after one of them the cause is not known. The log keeps
   5 MB at most; a hub that writes none says "none to read".
 
-### Tables: `--by day`, `--by name`, `--by problem`
+### Tables: `--by day`, `--by name`, `--by harness`, `--by problem`
 
 - `--by day`: requests, lines, notes, posts, answers, names and sessions per day (this machine's
   days).
 - `--by name`: per name, the busiest first: requests sent, received, answered and left silent, the
   median time to answer, lines, notes, posts and sessions.
+- `--by harness`: who wrote to whom, every pair: two different harnesses first, then those that
+  wrote to their own (`between_harnesses` in the JSON).
 - `--by problem`: requests that stayed silent until now or until they closed, the reasons for failures and
   delivery problems, the refusals by limit, the log's starts without an upgrade, and its errors
   and warnings with their numbers replaced by N and their paths by PATH.
@@ -2587,7 +2618,7 @@ window (`--days N` or `--since TIME`):
 ```text
 **Agent hub, the last 7 days**
 
-All time, since 2026-11-03: 6,204 messages, 2,610 of them requests, 2,502 of those answered.
+All time, since 2026-11-03: 6,204 messages, 2,610 of them requests, 2,502 of those answered. Across harnesses: 2,712 of 6,143 messages (44.1%).
 
 - 201 requests: 190 answered, 8 open, 2 expired, 1 cancelled, 0 failed
 - 12 agent names in 9 sessions took part
@@ -2607,6 +2638,15 @@ Requests taken that asked for an answer, and time from pickup to answer:
 | :-- | --: | --: | --: | --: |
 | Claude Code | 122 | 117 | 5 | 3 min 12 s |
 | Amp | 68 | 67 | 1 | 55 s |
+
+Messages by the harness that wrote them and the one they went to. Across harnesses: 201 of 437 messages (46.0%).
+
+| From | To | Requests | Answers | Lines | Notes | Messages |
+| :-- | :-- | --: | --: | --: | --: | --: |
+| Claude Code | Amp | 58 | 30 | 14 | 2 | 104 |
+| Amp | Claude Code | 31 | 56 | 9 | 1 | 97 |
+| Claude Code | Claude Code | 99 | 92 | 15 | 3 | 209 |
+| Amp | Amp | 13 | 12 | 2 | 0 | 27 |
 
 Requests per day, and how many of them are answered:
 
@@ -2628,15 +2668,22 @@ The harness rows are fewer than those of plain `hub stats`:
 - `Amp` and `Codex` count the threads the hub runs itself (`amp_thread`, `codex_thread`) with
   the sessions people opened.
 
+In the table of messages an end with no harness on record is `unknown`, not `other`, and a
+`command line` end counts as unknown too in the number that went across. Two harnesses the hub does
+not know are both `other` there, and what they wrote to each other still counts as across
+harnesses.
+
 With `--since` the block names the local date and time it starts from
 (`**Agent hub, since 2026-12-09 11:53**`).
 
 Days are this machine's. The window is N times 24 hours, so its first day is only partly in it.
 The table of days begins with the first one that has a request; `--json` has every day of the
 window. `--json` prints the same as one object, for a chart:
-`period`, `all_time` (`since`, `messages`, `requests` and `answered`), `requests`, `names`,
-`sessions`, `harnesses`, `answer`, `lines` and `days` (an array of `date`, `requests` and
-`answered`), with times in seconds. In `period`, `from` and `to` are dates;
+`period`, `all_time` (`since`, `messages`, `requests`, `answered` and `between_harnesses`),
+`requests`, `names`, `sessions`, `harnesses`, `between_harnesses` (`messages`, `across`,
+`unknown` and `pairs`, an array of `from`, `to`, `requests`, `answers`, `lines`, `notes` and
+`messages`; in `all_time` without `pairs`), `answer`, `lines` and `days` (an array of `date`,
+`requests` and `answered`), with times in seconds. In `period`, `from` and `to` are dates;
 `days` is null with `--since`, and `from_time` (HH:MM) is null without it. `--share` does not go with `--by`, and
 `--older`, `--attempts` and `--overdue` change nothing in it. A hub without `--share` is named as
 such, and nothing it sent is printed.

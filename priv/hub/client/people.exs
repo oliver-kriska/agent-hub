@@ -902,15 +902,15 @@ defmodule HubStats do
   # old, requests retried many times, names with mail nobody takes, and the directory. Counts,
   # times and names only, never a message's text. Takes no name (--as and HUB_NAME are not
   # used), sends no secret and changes nothing. --json prints the hub's summary as one object;
-  # --full every number of it as text; --by day|name|problem one table of it, with what the
+  # --full every number of it as text; --by day|name|harness|problem one table of it, with what the
   # page only counts; --share a Markdown block to show to others, from a summary the hub makes
   # without any name.
 
-  @by ~w(day name problem)
+  @by ~w(day name harness problem)
 
   @doc "Why `--by WHAT` is none of the tables, or nil."
   def by_error(by) when by in @by, do: nil
-  def by_error(_by), do: "--by takes day, name or problem"
+  def by_error(_by), do: "--by takes day, name, harness or problem"
 
   def run(socket, opts) do
     if why = HubCli.socket_path_error(socket), do: HubCli.die(why)
@@ -1003,6 +1003,7 @@ defmodule HubStats do
            [@harnesses[h] || name(h), b["taken"], b["answered"], b["unanswered"], took(b["median_answer_s"])]
          end
        ) ++
+       shared_between(s["between_harnesses"]) ++
        table(
          "Requests per day, and how many of them are answered:",
          ["Day", "Requests", "Answered"],
@@ -1013,10 +1014,29 @@ defmodule HubStats do
 
   # the whole ledger in one line, above the window's own numbers (an older hub: none)
   defp ever(%{"since" => since, "messages" => n} = a) when is_binary(since) do
-    ["All time, since #{name(since)}: #{count(n, "message")}, #{num(a["requests"])} of them requests, #{num(a["answered"])} of those answered.", ""]
+    ["All time, since #{name(since)}: #{count(n, "message")}, #{num(a["requests"])} of them requests, #{num(a["answered"])} of those answered." <> ever_across(a["between_harnesses"]), ""]
   end
 
   defp ever(_), do: []
+
+  defp ever_across(%{"messages" => n} = b) when is_integer(n) and n > 0, do: " Across harnesses: #{across(b)}."
+  defp ever_across(_), do: ""
+
+  # who wrote to whom, in the order of the page (an older hub: none)
+  defp shared_between(%{"pairs" => pairs} = b) when is_list(pairs) do
+    {two, own, unknown} = kinds(pairs)
+
+    table(
+      "Messages by the harness that wrote them and the one they went to. Across harnesses: #{across(b)}.",
+      ["From", "To", "Requests", "Answers", "Lines", "Notes", "Messages"],
+      for p <- two ++ own ++ unknown do
+        [harness(p["from"]), harness(p["to"]) | Enum.map(~w(requests answers lines notes messages), &p[&1])]
+      end,
+      2
+    )
+  end
+
+  defp shared_between(_), do: []
 
   # From the first day with a request: a long window can begin well before the hub was used.
   # `--json` has them all.
@@ -1034,10 +1054,12 @@ defmodule HubStats do
   defp took(nil), do: "-"
   defp took(s), do: dur(s)
 
-  defp table(_title, _head, []), do: []
+  # the first `left` columns are texts
+  defp table(title, head, rows, left \\ 1)
+  defp table(_title, _head, [], _left), do: []
 
-  defp table(title, head, rows) do
-    rule = [":--" | List.duplicate("--:", length(head) - 1)]
+  defp table(title, head, rows, left) do
+    rule = List.duplicate(":--", left) ++ List.duplicate("--:", length(head) - left)
     ["", title, "" | Enum.map([head, rule | rows], &"| #{Enum.join(&1, " | ")} |")]
   end
 
@@ -1075,11 +1097,12 @@ defmodule HubStats do
     ([
        title("Hub Stats (#{name(s["host"])})", look) ++ window_rows(s, full?, look),
        all_time(s["all_time"], s["directory"] || %{}, full?, look),
-       harnesses(s, look),
+       harnesses(s, full?, look),
+       between(s["between_harnesses"], full?, look),
        attention(s, full?, look)
      ] ++
        if(full?, do: details(s, opts, look), else: []) ++
-       [wrap("More: hub stats #{if full?, do: "", else: "--full | "}--by day | --by name | --by problem | --share", look.width)])
+       [wrap("More: hub stats #{if full?, do: "", else: "--full | "}--by day|name|harness|problem | --share", look.width)])
     |> Enum.reject(&(&1 == []))
     |> Enum.intersperse([""])
     |> Enum.concat()
@@ -1314,13 +1337,14 @@ defmodule HubStats do
     section("All Time (since #{name(since)}, #{count(a["days"], "day")})", look,
       row("Messages", made_of(a["messages"], message_parts(a["requests"], a["answers"], a["lines"], a["notes"], a["posts"])), look) ++
         if((a["requests"] || 0) > 0, do: row("Answered", "#{count(a["answered"], "request")}, #{pct(a["answered"], a["requests"])} of all", look), else: []) ++
+        ever_between(a["between_harnesses"], look) ++
         row("Busiest day", "#{name(busiest["day"])}, #{count(busiest["messages"], "message")}", look) ++
         row("Per active day", "#{count(a["per_active_day"], "message")} (median of #{count(a["active_days"], "day")})", look) ++
         recent(a["recent"], look) ++
         row("Names", names(d, full?), look) ++
-        if(is_binary(a["sessions_since"]), do: row("Sessions", "#{num(a["sessions"])} recorded since #{name(a["sessions_since"])}", look), else: []) ++
-        if(is_integer(a["ledger_bytes"]), do: row("Ledger", size(a["ledger_bytes"]), look), else: []) ++
-        notes("Messages: each request, answer, line, note and channel post, counted once.", look)
+        if(full? and is_binary(a["sessions_since"]), do: row("Sessions", "#{num(a["sessions"])} recorded since #{name(a["sessions_since"])}", look), else: []) ++
+        if(full? and is_integer(a["ledger_bytes"]), do: row("Ledger", size(a["ledger_bytes"]), look), else: []) ++
+        if(full?, do: notes("Messages: each request, answer, line, note and channel post, counted once.", look), else: [])
     )
   end
 
@@ -1355,7 +1379,7 @@ defmodule HubStats do
 
   # -- by harness
 
-  defp harnesses(s, look) do
+  defp harnesses(s, full?, look) do
     # an older hub sends no answers by harness: "-", not 0
     answers = s["answers_by_harness"]
 
@@ -1374,11 +1398,67 @@ defmodule HubStats do
 
         section("By Harness (whom the requests went to)", look,
           grid([["Harness", "Requests", "Under 10 s", "Late", "Answered", "Median answer"] | rows], 1, look) ++
-            notes("Late: taken 5 min or more after the ask. Answered leaves out the requests that said no answer is needed. Median answer: from pickup to answer.", look))
+            if(full?,
+              do: notes("Late: taken 5 min or more after the ask. Answered leaves out the requests that said no answer is needed. Median answer: from pickup to answer.", look),
+              else: []))
     end
   end
 
   defp harness(h), do: @harnesses[h] || name(h)
+
+  # -- between harnesses (an older hub: none)
+
+  # the pairs the default page names; the others are one row
+  @pairs 4
+
+  defp between(%{"pairs" => [_ | _]} = b, full?, look),
+    do: section("Between Harnesses (who wrote to whom)", look, pairs(b, full?, look))
+
+  defp between(_, _full?, _look), do: []
+
+  # Two different harnesses first, then those that wrote to their own, last where one end is not
+  # known. By default the busiest pairs, and what the others of each kind add up to; how many have
+  # an end that is not known is then in the line below only. The rows and that number sum up to
+  # all messages.
+  defp pairs(b, full?, look) do
+    {two, own, unknown} = kinds(b["pairs"])
+    cells = fn rows -> Enum.map(~w(requests answers lines notes messages), &num(sum(rows, &1))) end
+    each = fn rows -> Enum.map(rows, &[harness(&1["from"]), harness(&1["to"]) | cells.([&1])]) end
+
+    # one row for a single pair would hide it and save nothing
+    some = fn rows, most, what ->
+      {top, rest} = if full? or length(rows) <= most + 1, do: {rows, []}, else: Enum.split(rows, most)
+      each.(top) ++ if(rest == [], do: [], else: [[what.(rest), "" | cells.(rest)]])
+    end
+
+    rows =
+      some.(two, @pairs, &"#{num(length(&1))} other pairs") ++
+        some.(own, 0, fn _ -> "same harness" end) ++
+        if(full?, do: each.(unknown), else: [])
+
+    if(rows == [] and not full?, do: [], else: grid([["From", "To", "Requests", "Answers", "Lines", "Notes", "Messages"] | rows], 2, look)) ++
+      wrap("Across harnesses: #{across(b)}", look.width) ++
+      if(full?,
+        do: notes("Each message is in the row of the harness that wrote it: the answers to a row's requests are in the row the other way round. Channel posts go to no one harness and are left out.", look),
+        else: [])
+  end
+
+  # {two different harnesses, one harness to its own, one end or both no known harness}: the
+  # command line is a person, a script or a session that did not say
+  defp kinds(pairs) do
+    {unknown, known} = Enum.split_with(pairs, &(&1["from"] in ["unknown", "cli"] or &1["to"] in ["unknown", "cli"]))
+    {two, own} = Enum.split_with(known, &(&1["from"] != &1["to"]))
+    {two, own, unknown}
+  end
+
+  defp across(b) do
+    "#{num(b["across"])} of #{count(b["messages"], "message")}" <>
+      if((b["messages"] || 0) > 0, do: " (#{pct(b["across"] || 0, b["messages"])})", else: "") <>
+      if((b["unknown"] || 0) > 0, do: ", harness unknown for #{num(b["unknown"])}", else: "")
+  end
+
+  defp ever_between(%{"messages" => n} = b, look) when is_integer(n) and n > 0, do: row("Cross-harness", across(b), look)
+  defp ever_between(_, _look), do: []
 
   # -- what needs attention
 
@@ -1701,7 +1781,7 @@ defmodule HubStats do
 
   defp late(_, _look), do: []
 
-  # from `say` to shown, quiet and waking lines apart (an older hub: none)
+  # from `say` to shown, by how the line was said (an older hub: none, or no `if_idle`)
   defp lines(s, look) do
     l = s["lines"] || %{}
 
@@ -1709,9 +1789,12 @@ defmodule HubStats do
       row("Said", made_of(l["total"], ["#{num(l["shown"])} shown", "#{num(l["not_shown"])} not shown"]), look) ++
         if(total(s["line_shown"] || %{}) == 0, do: [], else: bars(s["line_shown"], @line_labels, look)) ++
         case s["line_delay"] do
-          %{"quiet" => %{} = q, "waking" => %{} = w} ->
-            [""] ++
-              grid([["Until shown", "Shown", "Median", "Worst"] | for({what, d} <- [{"quiet", q}, {"waking", w}], do: [what, num(d["shown"]), dur(d["median_s"]), dur(d["worst_s"])])], 1, look)
+          %{} = delay ->
+            rows =
+              for {k, what} <- [{"quiet", "quiet"}, {"if_idle", "if idle"}, {"waking", "waking"}], d = delay[k], is_map(d),
+                  do: [what, num(d["shown"]), dur(d["median_s"]), dur(d["worst_s"])]
+
+            [""] ++ grid([["Until shown", "Shown", "Median", "Worst"] | rows], 1, look)
 
           _ ->
             []
@@ -1806,6 +1889,9 @@ defmodule HubStats do
        notes("Silent: taken, then #{silent_rule(minutes)}. Lines and notes do not count.", look))
     |> Enum.join("\n")
   end
+
+  def table_of("harness", %{"between_harnesses" => %{"pairs" => pairs} = b} = s, look) when is_list(pairs),
+    do: Enum.join(head_of("Harness", s, look) ++ pairs(b, true, look), "\n")
 
   # one section for each kind of trouble there was any of, the others named in one line
   def table_of("problem", %{"ignored" => %{"silent" => %{"calls" => calls} = q} = i, "trouble" => %{} = t} = s, look)

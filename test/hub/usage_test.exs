@@ -475,7 +475,7 @@ defmodule Hub.UsageTest do
       refute out =~ "arrived"
     end
 
-    test "--by day, name and problem: one table each" do
+    test "--by day, name, harness and problem: one table each" do
       {out, 0} = hub(["stats", "--by", "day"])
       assert [head, _, period, titles, _ | rows] = String.split(out, "\n", trim: true)
       assert head =~ ~r/^Hub Stats By Day \(.+\)$/
@@ -489,6 +489,12 @@ defmodule Hub.UsageTest do
       assert out =~ ~r/\nboss  unknown +2 +0 +0 +0 +- /
       assert out =~ ~r/\nw     unknown +0 +2 +0 +1 +- /
 
+      {out, 0} = hub(["stats", "--by", "harness"])
+      assert out =~ ~r/^Hub Stats By Harness \(.+\)\n/
+      assert out =~ ~r/\nFrom +To +Requests  Answers  Lines  Notes  Messages\n/
+      assert out =~ ~r/\nAcross harnesses: 0 of \d+ messages \(0%\), harness unknown for \d+\n/
+      refute out =~ @text
+
       {out, 0} = hub(["stats", "--by", "problem"])
       assert out =~ ~r/\nSilent: 1\n/
       assert out =~ ~r/\n\d+ +boss  w   open  1 h 30 min\n/
@@ -498,9 +504,9 @@ defmodule Hub.UsageTest do
       refute out =~ @text
     end
 
-    test "--by takes one of three words, and stats only" do
+    test "--by takes one of four words, and stats only" do
       {out, 2} = hub(["stats", "--by", "week"])
-      assert out =~ "--by takes day, name or problem"
+      assert out =~ "--by takes day, name, harness or problem"
       {out, 2} = hub(["held", "--by", "day"])
       assert out =~ "--by is an option of stats only"
     end

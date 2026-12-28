@@ -9,10 +9,12 @@ defmodule Hub.Stats do
   - `delivery`: from `ask` to the callee taking it, by the callee's harness;
   - `answers_by_harness`: how many requests were taken and answered, and the median time
     from one to the other, excluding requests that say no answer is needed;
+  - `between_harnesses`: the window's messages by the harness that wrote them and the one they
+    went to, and how many went from one harness to another (`between/1`);
   - `answer`: from delivery to the answer; `answer_back`: from the answer to the asker
     taking it; `line_shown`: from `say` to the line being shown; `line_delay`: the same for
-    quiet and waking lines apart (how many shown, the median and the worst), as a quiet line
-    waits for its receiver's next delivery or read;
+    quiet and waking lines and those said `if_idle` apart (how many shown, the median and the
+    worst), as a quiet line waits for its receiver's next delivery or read;
   - `taken`: the requests taken, how many of them later than 5 minutes after the ask,
     the median and 90th percentile of ask to taken, by the kind of session that took them
     (`taken_kind/2`), and of the late ones how many had the callee active on the hub in
@@ -57,6 +59,11 @@ defmodule Hub.Stats do
   # under `{:closed, name, second}` how much a claim closed (`reclaim_closed/2`)
   @reclaims Module.concat(__MODULE__, Reclaims)
   @claims_kept 200
+  # what one name writes to another; a channel post goes to no one name
+  @written [:requests, :answers, :lines, :notes]
+  # an end of a message that is no known harness: nobody said which, or a name used only by the
+  # `hub` command (a person, a script, or a session under a name of its own)
+  @no_harness ["unknown", "cli"]
   # the late requests whose callee is looked up at once
 
   @doc """
@@ -207,6 +214,7 @@ defmodule Hub.Stats do
         end),
       answers_by_harness:
         Map.new(by_harness, fn {h, rows} -> {h, answers(rows, read.no_answer_needed)} end),
+      between_harnesses: between(read),
       # answered calls only: every close stamps `answered_at` (expiry, cancel, failure) and a
       # cancel hands back at once; the rest count as not answered
       answer: buckets(requests, &answer_span/1, @answer),
@@ -218,7 +226,7 @@ defmodule Hub.Stats do
           "not_yet"
         ),
       line_shown: line_shown(lines, shown),
-      line_delay: line_delay(lines, shown, quiet_ids(since)),
+      line_delay: line_delay(lines, shown, quiet_lines(since)),
       taken: taken(requests, how),
       open_old: open_old(now, o.older_minutes),
       retried: retried(since, o.attempts, now),
@@ -226,7 +234,7 @@ defmodule Hub.Stats do
       directory: directory(now),
       reminders: reminders(since),
       reclaimed_often: %{over_per_hour: @reclaims_per_hour, names: reclaimed_often(now)},
-      all_time: all_time(now)
+      all_time: now |> all_time() |> Map.put(:between_harnesses, between_ever())
     }
     |> Map.merge(usage)
     |> put_in([:ignored, :unshown], unshown)
@@ -245,16 +253,19 @@ defmodule Hub.Stats do
   - `requests`, `names`, `sessions`: counts;
   - `harnesses`: by the callee's harness, the requests, how long until they were taken, and the
     median and 90th percentile of it; `answer`: the same from there to the answer;
+  - `between_harnesses`: as in `summary/1`, the pairs by `shared_harness/2`;
   - `lines`: how many, and for waking and quiet ones the median until shown;
   - `days`: for each local day the requests asked on it, and how many of them are answered;
   - `all_time`: since the first message, whatever the window: that day, the messages, the
-    requests and how many of them are answered.
+    requests and how many of them are answered, and how many went between two harnesses.
   """
   def share(opts \\ %{}) do
     %{opts: o, now: now, since: since, requests: requests, lines: lines} = read = read(opts)
     %{shown: shown, harness: harness, usage: %{used: used}} = read
     period = %{from: Hub.Usage.local_day(since), to: Hub.Usage.local_day(now)}
-    delay = line_delay(lines, shown, quiet_ids(since))
+    # here a line said `if_idle` is a quiet one
+    quiet = since |> quiet_lines() |> Map.new(fn {id, _} -> {id, "quiet"} end)
+    delay = line_delay(lines, shown, quiet)
 
     window =
       if o[:since],
@@ -282,6 +293,7 @@ defmodule Hub.Stats do
              "median_answer_s" => replies.median_answer_s
            })}
         end),
+      between_harnesses: read |> between() |> shared_between(),
       answer: times(requests, &answer_span/1, @answer, "not_answered"),
       lines: %{
         total: length(lines),
@@ -290,12 +302,32 @@ defmodule Hub.Stats do
         quiet: Map.take(delay["quiet"], [:shown, :median_s])
       },
       days: per_day(requests, period),
-      all_time: shared_all_time(all_time(now))
+      all_time: shared_all_time(all_time(now), between_ever())
     }
   end
 
-  defp shared_all_time(a),
-    do: %{since: a.since, messages: a.messages, requests: a.requests, answered: a.answered}
+  defp shared_all_time(a, b) do
+    %{
+      since: a.since,
+      messages: a.messages,
+      requests: a.requests,
+      answered: a.answered,
+      between_harnesses: %{messages: b.messages, across: b.across, unknown: b.unknown}
+    }
+  end
+
+  # two harnesses of the person's own are both `other`, so `across` is not the sum of its pairs
+  defp shared_between(b) do
+    pairs =
+      for p <- b.pairs, kind <- @written, p[kind] > 0 do
+        {{shared_side(p.from), shared_side(p.to)}, kind, p[kind]}
+      end
+
+    %{messages: b.messages, across: b.across, unknown: b.unknown, pairs: pairs(pairs)}
+  end
+
+  defp shared_side("unknown"), do: "unknown"
+  defp shared_side(side), do: shared_harness(side, nil)
 
   @shared_harnesses ~w(claude amp codex antigravity opencode cli)
 
@@ -343,6 +375,8 @@ defmodule Hub.Stats do
             id: c.id,
             status: c.status,
             from_name: c.from_name,
+            from_kind: c.from_kind,
+            from_via: c.from_via,
             from_session: c.from_session,
             to_name: c.to_name,
             to_kind: c.to_kind,
@@ -358,7 +392,7 @@ defmodule Hub.Stats do
       )
 
     {lines, requests} = Enum.split_with(calls, &(&1.status == "said"))
-    harness = harnesses(requests)
+    harness = harnesses(calls)
     # only the lines counted here: one said after the first query is in neither
     shown = since |> shown_at() |> Map.take(Enum.map(lines, & &1.id))
     how = delivered_how(since)
@@ -682,11 +716,12 @@ defmodule Hub.Stats do
     buckets(lines, &span(&1.inserted_at, shown[&1.id]), @shown)
   end
 
-  # From `say` to shown, quiet and waking lines apart: a waking line is offered at once, a
-  # quiet one goes along with its receiver's next delivery or read.
-  defp line_delay(lines, shown, quiet) do
-    {quiet, waking} = Enum.split_with(lines, &MapSet.member?(quiet, &1.id))
-    %{"quiet" => delay(quiet, shown), "waking" => delay(waking, shown)}
+  # From `say` to shown, by how the line was said (`quiet_lines/1`): a waking line is offered at
+  # once, a quiet one goes along with its receiver's next delivery or read, and one said
+  # `if_idle` wakes a receiver that sits idle, or is shown in its turn.
+  defp line_delay(lines, shown, how) do
+    by = Enum.group_by(lines, &Map.get(how, &1.id, "waking"))
+    Map.new(~w(quiet if_idle waking), &{&1, delay(by[&1] || [], shown)})
   end
 
   defp delay(lines, shown) do
@@ -704,8 +739,9 @@ defmodule Hub.Stats do
     }
   end
 
-  # the lines said quiet in the window (their `line` event's meta)
-  defp quiet_ids(since) do
+  # the lines of the window that wake nobody, or only one that sits idle: "quiet" or "if_idle" by
+  # id (their `line` event's meta)
+  defp quiet_lines(since) do
     repo().all(
       from e in Event,
         join: c in Call,
@@ -713,9 +749,9 @@ defmodule Hub.Stats do
         where:
           c.status == "said" and c.inserted_at >= ^since and e.kind == "line" and
             fragment("json_extract(?, '$.quiet') = 1", e.meta),
-        select: e.call_id
+        select: {e.call_id, fragment("json_extract(?, '$.if_idle')", e.meta)}
     )
-    |> MapSet.new()
+    |> Map.new(fn {id, if_idle} -> {id, if(if_idle == 1, do: "if_idle", else: "quiet")} end)
   end
 
   # the first `line_shown` of each line said in the window
@@ -767,6 +803,109 @@ defmodule Hub.Stats do
   def span(_from, nil), do: nil
   def span(nil, _to), do: nil
   def span(from, to), do: max(DateTime.diff(to, from, :millisecond), 0) / 1000
+
+  # -- between harnesses -------------------------------------------------------------------------
+
+  # The window's messages by the harnesses at their two ends, the busiest pair first. Each is
+  # counted once, for the harness that wrote it: a request, a line and a note (only the asker
+  # writes one) go from the call's asker to its callee, an answer goes back. `across`: from one
+  # harness to another; `unknown`: an end is none the hub knows of (`@no_harness`), so neither
+  # across nor within one.
+  defp between(%{requests: requests, lines: lines, harness: harness, since: since}) do
+    said =
+      for {kind, calls} <- [requests: requests, lines: lines], c <- calls do
+        {ends(c.from_via, c.from_kind, harness[c.to_name], c.to_kind), kind, 1}
+      end
+
+    # written in the window, whenever their call was asked
+    written =
+      repo().all(
+        from e in Event,
+          join: c in Call,
+          on: c.id == e.call_id,
+          left_join: p in Endpoint,
+          on: p.name == c.to_name,
+          where: e.kind in ["answered", "note"] and e.inserted_at >= ^since,
+          group_by: [e.kind, c.from_via, c.from_kind, p.harness, c.to_kind],
+          select: {e.kind, c.from_via, c.from_kind, p.harness, c.to_kind, count(e.id)}
+      )
+      |> Enum.map(fn
+        {"note", via, from, harness, to, n} ->
+          {ends(via, from, harness, to), :notes, n}
+
+        {"answered", via, from, harness, to, n} ->
+          {asker, callee} = ends(via, from, harness, to)
+          {{callee, asker}, :answers, n}
+      end)
+
+    all = said ++ written
+    all |> Enum.map(fn {ends, _, n} -> {ends, n} end) |> crossing() |> Map.put(:pairs, pairs(all))
+  end
+
+  # The same of the whole ledger, without the pairs. `from_via` is in no index, so unlike
+  # `all_time/1` this reads the row of every call, up to its text, which comes after these
+  # columns: what it costs grows with the ledger.
+  @between_ever """
+  SELECT c.from_via, c.from_kind, p.harness, c.to_kind, count(*)
+  FROM hub_calls c LEFT JOIN hub_endpoints p ON p.name = c.to_name GROUP BY 1, 2, 3, 4
+  UNION ALL
+  SELECT c.from_via, c.from_kind, p.harness, c.to_kind, count(*)
+  FROM hub_events e JOIN hub_calls c ON c.id = e.call_id
+  LEFT JOIN hub_endpoints p ON p.name = c.to_name
+  WHERE e.kind IN ('answered', 'note') GROUP BY 1, 2, 3, 4
+  """
+
+  defp between_ever do
+    for(
+      [via, from, harness, to, n] <- repo().query!(@between_ever).rows,
+      do: {ends(via, from, harness, to), n}
+    )
+    |> crossing()
+  end
+
+  defp crossing(rows) do
+    sum = fn rows -> rows |> Enum.map(&elem(&1, 1)) |> Enum.sum() end
+
+    {unknown, known} =
+      Enum.split_with(rows, fn {{from, to}, _} -> from in @no_harness or to in @no_harness end)
+
+    %{
+      messages: sum.(rows),
+      across: known |> Enum.filter(fn {{from, to}, _} -> from != to end) |> sum.(),
+      unknown: sum.(unknown)
+    }
+  end
+
+  defp pairs(rows) do
+    none = Map.new(@written, &{&1, 0})
+
+    rows
+    |> Enum.group_by(&elem(&1, 0), fn {_, kind, n} -> {kind, n} end)
+    |> Enum.map(fn {{from, to}, counts} ->
+      counts
+      |> Enum.reduce(none, fn {kind, n}, acc -> Map.update!(acc, kind, &(&1 + n)) end)
+      |> Map.merge(%{
+        from: from,
+        to: to,
+        messages: counts |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+      })
+    end)
+    |> Enum.sort_by(&{-&1.messages, &1.from, &1.to})
+  end
+
+  # The asker's harness is on the call, the callee's is what its name last attached with, as in
+  # `delivery`.
+  defp ends(via, from_kind, harness, to_kind), do: {side(via, from_kind), side(harness, to_kind)}
+
+  # on another machine: `from_via` has that machine's name, and no harness
+  defp side(_harness, "peer"), do: "unknown"
+  # a thread the hub runs, whatever a command from its shell attached as
+  defp side(_harness, "amp_thread"), do: "amp"
+  defp side(_harness, "codex_thread"), do: "codex"
+  # a name the hub has forgotten, or one that never said its harness: the hub writes "session"
+  # for it, and `hub mcp` without `--harness` attaches as "mcp"
+  defp side(harness, _kind) when harness in [nil, "session", "mcp"], do: "unknown"
+  defp side(harness, _kind), do: harness
 
   # -- taken late --------------------------------------------------------------------------------
 
@@ -1100,8 +1239,8 @@ defmodule Hub.Stats do
 
   # -- helpers ---------------------------------------------------------------------------------
 
-  defp harnesses(requests) do
-    requests |> Enum.map(& &1.to_name) |> Enum.uniq() |> Hub.harnesses()
+  defp harnesses(calls) do
+    calls |> Enum.map(& &1.to_name) |> Enum.uniq() |> Hub.harnesses()
   end
 
   defp age(at, now), do: max(DateTime.diff(now, at, :second), 0)

@@ -15,6 +15,8 @@ defmodule Hub.StatsShareTest do
   @clean [{"HUB_NAME", nil}, {"REX_BLOCK", nil}, {"REX_SESSION", nil}, {"REX_SERVER", nil}] ++
            [{"USER", "#{@mark}-user"}, {"LOGNAME", "#{@mark}-user"}]
   @first_id 770_000_001
+  # all that either output may call a harness
+  @known ~w(claude amp codex antigravity opencode cli other unknown)
 
   setup do
     old = Application.get_env(:hub, :hub)
@@ -51,6 +53,7 @@ defmodule Hub.StatsShareTest do
           id: @first_id + id,
           from_name: name("boss"),
           from_kind: "session",
+          from_via: "#{@mark}-harness",
           from_session: "claude:#{@mark}-asker",
           to_kind: "session",
           to_session: "claude:#{@mark}-taker",
@@ -157,6 +160,16 @@ defmodule Hub.StatsShareTest do
     assert %{"under_1min" => 3, "1_to_10min" => 1, "not_answered" => 2, "median_s" => 10.0} =
              share.answer
 
+    # who wrote to whom: here all asked from a harness of the person's own
+    assert %{messages: 12, across: 10, unknown: 0, pairs: pairs} = share.between_harnesses
+
+    assert Enum.map(pairs, &{&1.from, &1.to, &1.requests, &1.answers, &1.lines, &1.notes}) == [
+             {"other", "claude", 4, 0, 2, 0},
+             {"claude", "other", 0, 3, 0, 0},
+             {"other", "other", 1, 1, 0, 0},
+             {"other", "amp", 1, 0, 0, 0}
+           ]
+
     assert share.lines == %{
              total: 2,
              shown: 2,
@@ -171,6 +184,34 @@ defmodule Hub.StatsShareTest do
     assert length(share.days) == Date.diff(Date.from_iso8601!(to), Date.from_iso8601!(from)) + 1
     assert share.days |> Enum.map(& &1.requests) |> Enum.sum() == 6
     assert share.days |> Enum.map(& &1.answered) |> Enum.sum() == 4
+  end
+
+  test "between harnesses: two of the person's own are both other, and one not known says so", %{
+    now: now
+  } do
+    endpoint("own", "#{@mark}-harness")
+    at = [inserted_at: later(now, -100), to_name: name("own"), status: "said"]
+    call(1, at)
+    call(2, [from_via: "#{@mark}-second"] ++ at)
+    # another machine's name stands where a harness does
+    call(3, [from_kind: "peer", from_via: "rex:#{@mark}-mini"] ++ at)
+    call(4, [from_via: "session"] ++ at)
+
+    share = Hub.Stats.share(%{days: 1, now: now})
+    # from one harness to another is counted before both are called other
+    assert %{messages: 4, across: 1, unknown: 2, pairs: pairs} = share.between_harnesses
+    assert share.all_time.between_harnesses == %{messages: 4, across: 1, unknown: 2}
+
+    assert Enum.map(pairs, &{&1.from, &1.to, &1.lines, &1.messages}) == [
+             {"other", "other", 2, 2},
+             {"unknown", "other", 2, 2}
+           ]
+
+    out = share |> JSON.encode!() |> JSON.decode!() |> HubStats.shared()
+    refute out =~ @mark
+
+    assert out =~
+             "Across harnesses: 1 of 4 messages (25.0%), harness unknown for 2."
   end
 
   test "a limit belongs to the longer part, in the labels as in the counts", %{now: now} do
@@ -264,19 +305,29 @@ defmodule Hub.StatsShareTest do
              failed names sessions harnesses claude amp other under_10s 10s_to_5min over_5min
              taken unanswered median_answer_s
              not_taken median_s p90_s answer under_1min 1_to_10min 10_to_60min over_1h not_answered
-             lines shown waking quiet date all_time since messages)
+             lines shown waking quiet date all_time since messages
+             between_harnesses across unknown pairs answers notes)
              )
 
-    for text <- json |> JSON.decode!() |> texts(), do: assert({:ok, _} = Date.from_iso8601(text))
+    # but the two harnesses of a pair, which are of the same few words
+    {pairs, rest} = json |> JSON.decode!() |> pop_in(["between_harnesses", "pairs"])
+    assert pairs != []
+    for text <- texts(pairs), do: assert(text in @known)
+    for text <- texts(rest), do: assert({:ok, _} = Date.from_iso8601(text))
 
     assert text =~
-             ~r/^\*\*Agent hub, the last 7 days\*\*\n\nAll time, since \d{4}-\d\d-\d\d: 14 messages, 7 of them requests, 4 of those answered\.\n\n- 6 requests/
+             ~r/^\*\*Agent hub, the last 7 days\*\*\n\nAll time, since \d{4}-\d\d-\d\d: 14 messages, 7 of them requests, 4 of those answered\. Across harnesses: 11 of 13 messages \(84\.6%\)\.\n\n- 6 requests/
 
     assert text =~ "- 6 requests: 4 answered, 1 open, 0 expired, 0 cancelled, 1 failed\n"
     assert text =~ "| Claude Code | 4 | 4 s | 6 min 40 s | 2 | 0 | 1 | 1 |\n"
     assert text =~ "| other | 1 | 1 s | 1 s | 1 | 0 | 0 | 0 |\n"
     assert text =~ "| Claude Code | 3 | 3 | 0 | 30 s |\n"
     assert text =~ "| Amp | 1 | 0 | 1 | - |\n"
+
+    assert text =~
+             "| From | To | Requests | Answers | Lines | Notes | Messages |\n| :-- | :-- | --: |"
+
+    assert text =~ "| other | Claude Code | 4 | 0 | 2 | 0 | 6 |\n| Claude Code | other | 0 | 3 |"
 
     # the table begins on the first day with a request; the object has every day
     assert [_, table] = String.split(text, "| Day | Requests | Answered |\n| :-- | --: | --: |\n")
@@ -285,8 +336,12 @@ defmodule Hub.StatsShareTest do
 
     # a hub from before that line sends nothing for it
     Hub.Test.Helpers.compile_client!(Path.expand("../../priv/hub/hub.exs", __DIR__))
-    older = json |> JSON.decode!() |> Map.delete("all_time") |> HubStats.shared()
+
+    older =
+      json |> JSON.decode!() |> Map.drop(~w(all_time between_harnesses)) |> HubStats.shared()
+
     assert older =~ "**Agent hub, the last 7 days**\n\n- 6 requests: "
+    assert older =~ "| Day | Requests | Answered |" and not (older =~ "cross harnesses")
   end
 
   defp keys(%{} = map), do: Enum.flat_map(map, fn {k, v} -> [k | keys(v)] end)
