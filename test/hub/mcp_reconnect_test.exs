@@ -85,6 +85,55 @@ defmodule Hub.McpReconnectTest do
     assert {%{"content" => [%{"text" => "ok"}]}, 0} = result(other, 7, &close/1)
   end
 
+  test "the client limit after accepted names the call instead of suggesting a retry" do
+    text = time_out_ask("bob", %{"call_id" => 41})
+    assert text =~ "call 41 was sent"
+    assert text =~ "check `status` with call_id 41"
+  end
+
+  test "the client limit names every accepted call and leaves held answers for the inbox" do
+    text = time_out_ask(["bob", "carol", "dan"], %{"call_ids" => [41, 42, 43]})
+    assert text =~ "calls 41, 42, 43 were sent"
+    assert text =~ "check `status` with each call_id"
+    assert text =~ "already shown"
+    refute text =~ "held back"
+  end
+
+  defp time_out_ask(to, accepted) do
+    conv = conversation(fake_hub("mcp-ask-limit"))
+    sock = welcome(attach_line())
+    call(conv, 1, "ask", %{"to" => to, "request" => "q", "wait_seconds" => 60})
+    assert {:ok, line} = :gen_tcp.recv(sock, 0, child_wait_ms())
+    assert %{"name" => "ask", "ref" => ref} = JSON.decode!(line)
+    send_line(sock, Map.merge(accepted, %{"type" => "accepted", "ref" => ref}))
+
+    if is_list(to) do
+      send_line(sock, %{"type" => "answer", "ref" => ref, "text" => "already shown"})
+
+      send_line(sock, %{
+        "type" => "answer",
+        "ref" => ref,
+        "text" => "held back",
+        "held_answer" => true
+      })
+    end
+
+    # A later result on the same socket proves the server read `accepted` before the timer.
+    call(conv, 2, "inbox", %{})
+    assert %{"name" => "inbox"} = tool_line(sock)
+    assert {%{"isError" => false}, 0} = result(conv, 2, &close/1)
+    send(conv, {:call_over, ref})
+
+    assert {%{"isError" => false, "content" => [%{"text" => text}]}, 0} =
+             result(conv, 1, &close/1)
+
+    assert text =~ "do not ask again"
+    refute text =~ "may or may not"
+    assert {:ok, unwait} = :gen_tcp.recv(sock, 0, child_wait_ms())
+    assert %{"type" => "unwait", "ref" => ^ref} = JSON.decode!(unwait)
+    text
+  end
+
   test "closed before the welcome: again after 2 s, then not within 5 s, and at once for a tool call" do
     hub = fake_hub("mcp-again")
     port = mcp(hub)

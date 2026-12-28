@@ -1098,7 +1098,7 @@ defmodule HubMcp do
   defp answer_line(_meta, _state), do: ""
 
   # A hub that takes a call and never answers it (hung, or a socket that accepts and stays
-  # silent): the call ends with an error after a fixed time, as a client's own limit would end it
+  # silent): the call ends after a fixed time, as a client's own limit would end it
   # (Antigravity's is off for this server under `--listen`, `timeoutSeconds` -1). One that does
   # not wait gets 3 minutes (Antigravity's old limit; HUB_CALL_MS); one that waits, its wait (the
   # hub's cap, 600 s) and a minute more. `listen` has none: it waits until something new comes.
@@ -1148,10 +1148,24 @@ defmodule HubMcp do
         # the hub may still be holding it: let it go there (an older hub skips the line)
         if state.sock, do: HubCli.send_line(state.sock, %{"type" => "unwait", "ref" => ref})
 
-        if state.afters[ref] == :status,
-          do: result(id, "the hub did not return status in time; retry when the hub responds", true),
-          else: result(id, "the hub did not answer this call in time (it may be stuck); the call may or may not " <>
-                           "have been recorded. Check `status`/`inbox` before retrying.", true)
+        # As in lost/1, `accepted` means only the wait ended. `unwait` releases held answers.
+        case state.accepted do
+          %{^ref => ids} when is_list(ids) ->
+            text = "the wait timed out; calls #{Enum.join(ids, ", ")} were sent (do not ask again). " <>
+                   "Read `inbox` for answers, or check `status` with each call_id."
+            result(id, Enum.join(shown_parts(Map.get(state.parts, ref, []), true) ++ [text], "\n\n"), false)
+
+          %{^ref => call_id} ->
+            result(id, "the wait timed out; call #{call_id} was sent (do not ask again). " <>
+                       "Read `inbox` for the answer, or check `status` with call_id #{call_id}.", false)
+
+          _ when :erlang.map_get(ref, state.afters) == :status ->
+            result(id, "the hub did not return status in time; retry when the hub responds", true)
+
+          _ ->
+            result(id, "the hub did not answer this call in time (it may be stuck); the call may or may not " <>
+                       "have been recorded. Check `status`/`inbox` before retrying.", true)
+        end
 
         state = Enum.reduce(~w(accepted parts warnings notes untils awaits afters)a, state, &Map.update!(&2, &1, fn m -> Map.delete(m, ref) end))
         %{state | pending: Map.delete(state.pending, ref), acks: MapSet.delete(state.acks, ref)}
