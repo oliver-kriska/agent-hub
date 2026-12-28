@@ -360,13 +360,14 @@ defmodule HubMcp do
         loop(if(state.sock == nil and state.refused != nil, do: connect(state), else: state))
       # `HubMcpRouted`, for a conversation it has sent nothing for a while: this connection
       # may end if no call of it is open (nothing to answer, no ask kept for a hub that is
-      # back) and no line waits to be read; it ends only on the router's `:end`. A router that
+      # back), no refused answer is left to report and no line waits to be read. A sent answer
+      # need not keep a finished conversation alive. It ends only on the router's `:end`. A router that
       # stopped waiting for the answer sends `:stay` instead, before any line it sends later.
       {:idle?, from, ref} ->
         {:messages, queued} = Process.info(self(), :messages)
 
         if map_size(state.pending) == 0 and map_size(state.kept) == 0 and state.outbox == [] and map_size(state.sent_answers) == 0 and
-             not Enum.any?(queued, &match?({:stdin, _}, &1)) do
+             not Enum.any?(state.news, &match?({:refused, _}, &1)) and not Enum.any?(queued, &match?({:stdin, _}, &1)) do
           send(from, {ref, true})
 
           receive do
@@ -664,16 +665,16 @@ defmodule HubMcp do
     word = if args["status"] == "failed", do: "failed", else: "answered"
 
     if String.starts_with?(why, "call #{args["call_id"]} is already #{word}"),
-      do: "your answer to call #{args["call_id"]}, sent when the hub went away and again now, found the call already " <>
-            "#{word}: most likely the hub had taken it the first time. `status #{args["call_id"]}` shows the answer " <>
-            "its caller gets; send nothing again if it is yours.",
+      do: {:already, "your answer to call #{args["call_id"]}, sent when the hub went away and again now, found the call already " <>
+                     "#{word}: most likely the hub had taken it the first time. `status #{args["call_id"]}` shows the answer " <>
+                     "its caller gets; send nothing again if it is yours."},
       else: answer_news(args, why, true)
   end
 
   defp answer_news(args, _again?, why, error?), do: answer_news(args, why, error?)
 
-  defp answer_news(args, _text, false), do: "your answer to call #{args["call_id"]}, kept while the hub was away, is sent now."
-  defp answer_news(args, why, true), do: "your answer to call #{args["call_id"]}, kept while the hub was away, was NOT taken: #{why}"
+  defp answer_news(args, _text, false), do: {:sent, "your answer to call #{args["call_id"]}, kept while the hub was away, is sent now."}
+  defp answer_news(args, why, true), do: {:refused, "your answer to call #{args["call_id"]}, kept while the hub was away, was NOT taken: #{why}"}
 
   # The hub refuses this server: what it told the agent it would send has not gone, and the
   # refusal is all a tool call returns until then.
@@ -1043,7 +1044,7 @@ defmodule HubMcp do
             text = if is_binary(warning), do: text <> "\n\nNote: " <> warning, else: text
             {note, notes} = Map.pop(state.notes, ref)
             text = if is_binary(note) and not error?, do: text <> "\n\nNote: " <> note, else: text
-            text = Enum.join([text | state.news], "\n\nNote: ")
+            text = Enum.join([text | Enum.map(state.news, &elem(&1, 1))], "\n\nNote: ")
             state = %{state | warnings: warnings, notes: notes, afters: afters, news: []}
             result(id, text, error?, r["timed_out"] == true && note)
             if listen?, do: Enum.each(state.listen_also, &result(&1, text, error?))

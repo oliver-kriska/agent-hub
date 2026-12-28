@@ -181,6 +181,56 @@ defmodule Hub.McpReconnectTest do
     assert by_timer?(Enum.sum(tries) + attaches_within(4_000, refuse), start)
   end
 
+  test "only a refused kept answer prevents idle retirement, until the next tool result" do
+    for {kind, extra, note} <- [
+          {:sent, %{}, "is sent now"},
+          {:refused, %{}, "was NOT taken: too late"},
+          {:local, %{"also" => [10]}, "was NOT taken: the running hub"}
+        ] do
+      conv = conversation(fake_hub("mcp-news-#{kind}"), true)
+      close(attach_line())
+      call(conv, 1, "answer", Map.merge(%{"call_id" => 9, "text" => "kept"}, extra))
+      assert {%{"isError" => false}, _} = result(conv, 1, &close/1)
+
+      send(conv, :poke)
+      sock = welcome(attach_line())
+
+      # The welcome lacks `also`: that refusal happens before the answer goes on the wire.
+      if kind != :local do
+        assert {:ok, line} = :gen_tcp.recv(sock, 0, child_wait_ms())
+        assert %{"name" => "answer", "ref" => ref} = JSON.decode!(line)
+
+        send_line(sock, %{
+          "type" => "tool_result",
+          "ref" => ref,
+          "text" => "too late",
+          "is_error" => kind == :refused
+        })
+      end
+
+      # A push on the same socket proves the result was read without consuming its note.
+      send_line(sock, %{"type" => "event", "content" => "sync", "meta" => %{}})
+      assert_receive {^conv, {:data, {:eol, event}}}, child_wait_ms()
+      assert JSON.decode!(event)["params"]["content"] == "sync"
+      assert idle?(conv) == (kind == :sent)
+
+      call(conv, 2, "inbox", %{})
+      assert %{"name" => "inbox"} = tool_line(sock)
+      assert {%{"content" => [%{"text" => text}]}, 0} = result(conv, 2, &close/1)
+      assert text =~ "your answer to call 9"
+      assert text =~ note
+      assert idle?(conv)
+    end
+  end
+
+  defp idle?(conv) do
+    ref = make_ref()
+    send(conv, {:idle?, self(), ref})
+    assert_receive {^ref, idle}, child_wait_ms()
+    if idle, do: send(conv, {:stay, ref})
+    idle
+  end
+
   # A conversation of Antigravity's MCP server (`--listen`), in this VM.
   test "a listen is kept through an early close: no result meanwhile, sent once when welcomed" do
     conv = conversation(fake_hub("mcp-listen-kept"))
@@ -321,7 +371,7 @@ defmodule Hub.McpReconnectTest do
 
   # One conversation's connection, as `HubMcpRouted` starts it; what it writes comes to the
   # test as a port's lines do.
-  defp conversation(hub) do
+  defp conversation(hub, push \\ false) do
     test = self()
     me = String.to_integer(System.pid())
     {:ok, started} = Hub.AgentProc.started_at(me)
@@ -329,7 +379,7 @@ defmodule Hub.McpReconnectTest do
 
     opts = [
       harness: "antigravity",
-      push: false,
+      push: push,
       quiet: true,
       number: HubMcpRouted.number(%{pid: me, started: started}, id, id),
       secret: "a-secret",
