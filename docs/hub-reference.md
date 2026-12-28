@@ -2162,18 +2162,25 @@ connection (one that exited long after its listener stopped, say), so such an en
 within a minute or so. A session with no connection for a while (between two turns, in the
 middle of one) has not ended while its process runs.
 
-After a restart the hub gives clients a minute to reconnect, then checks open calls bound
-to sessions before the restart, up to 200 per minute. It sends the same notice once if all
-recorded processes for the session are gone and it has seen no return. `process_ended: true`
-in `inbox` means just that. A process still running, a failed process check or missing
-evidence is not a reason to send it. The hub records the process ID and UTC start time
-with the binding and on a reported resume. For older calls it can use a folder or pane's
-record only if the session number matches exactly.
+After a restart the hub waits a minute before checking old bindings or retrying missed
+restart pushes. It checks up to 200 open calls per minute. `process_ended: true` in `inbox`
+means all recorded processes were gone and the hub had seen no return. The hub records at
+most one restart notice per call. It can still tell you separately if it later observes the
+session end or move. To reach another session, cancel and ask again, or tell your human.
 
-A conversation may have resumed in another process while the hub was down. The hub cannot
-see that until it reports. When it does, `status` stops showing the notice and the session
-can still answer. The check restores no ownership or ended-session marks: it does not
-trigger the `ask` line or `previous_session`.
+The hub records process IDs and UTC start times at binding and on a reported return,
+including a verified hook report. An initially unknown binding can use the later delivery.
+A recorded connection without a usable process identity rules out a restart notice for that
+call. A failed process check or a live process also keeps the hub quiet. On Linux even a
+reused PID can delay the notice until that PID disappears. For older calls the hub needs a
+folder or pane record matching both the name and session number.
+
+A conversation may have resumed while the hub was down. The hub cannot see that until it
+reports. A recorded return retires the restart notice in `status` and the inbox, even after
+another restart. If the write fails, the hub retries on the next matching report; a return
+known only in memory can be lost at shutdown. A resumed session can still answer. The check
+restores no ownership or ended-session marks: it does not trigger the `ask` line or
+`previous_session`.
 
 ### A session that comes back under another name
 

@@ -90,14 +90,14 @@ defmodule Hub.AgentProc do
   def identity(_), do: nil
 
   @doc "One bounded snapshot for the restart check. A failed or incomplete read proves nothing."
-  def snapshot do
-    with {:ok, out} <- list("pid=,lstart="),
+  def snapshot(result \\ list("pid=,lstart=")) do
+    with {:ok, out} <- result,
          rows = String.split(out, "\n", trim: true),
          true <- Enum.any?(rows) do
       snapshot =
         Enum.reduce_while(rows, %{}, fn row, acc ->
           with [pid, start] <- String.split(String.trim(row), ~r/\s+/, parts: 2),
-               {pid, ""} <- Integer.parse(pid),
+               {pid, ""} when pid >= 0 and not is_map_key(acc, pid) <- Integer.parse(pid),
                %DateTime{} = at <- started("#{pid}@#{start}") do
             {:cont, Map.put(acc, pid, DateTime.to_unix(at))}
           else

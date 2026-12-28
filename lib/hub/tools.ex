@@ -2772,8 +2772,10 @@ defmodule Hub.Tools do
               ""
 
             Enum.any?(not_running, & &1.restart_notice) ->
-              " `not_running` lists open calls. With `process_ended`, the recorded process is gone " <>
-                "after restart; a resumed session can still answer. The call waits until its deadline."
+              " `not_running` lists open calls waiting until their deadline. With `process_ended`, " <>
+                "the recorded process is gone after restart; a resumed session can still answer. " <>
+                "Otherwise the session is not running now (a `why` says how the call ends). " <>
+                "To reach another session, cancel it and ask again; or tell your human."
 
             true ->
               " `not_running` lists your calls whose session is not running now, once: each " <>
@@ -2948,10 +2950,8 @@ defmodule Hub.Tools do
   # while the call waits for it. Said here also after the notice was pushed or listed once, so
   # a session whose wake or append failed after the hub wrote it (Codex, the Amp plugin) still
   # finds it with the call. Read-only. To the caller only: the advice is the caller's.
-  # Said while the hub last knew that session as not running and has not seen it since: no
-  # longer once its number is reported again (a resume), by `Hub.seen_again?/1`, the test
-  # `Hub.not_running/2` and `status` (`Hub.owed/3`) make too; still after a hub restart
-  # (nothing reported since, the event in the ledger).
+  # A live report hides the notice. For a restart notice, a later recorded return
+  # also hides it across further restarts (`Hub.not_running_details/1`).
   # Also for a follow-up bound to that session at the ask and still pending (`ask --re N`).
   defp not_running_status(%Call{status: status, from_name: name, to_session: number} = c, name)
        when status == "delivered" or (status == "pending" and is_binary(number)) do
@@ -2974,7 +2974,9 @@ defmodule Hub.Tools do
 
   defp not_running_line(%Call{restart_notice: true, to_name: to}, at),
     do:
-      "after restart, the recorded process for this session of #{to} was gone #{ago(at)}. The call stays open until its deadline. A resumed session can still answer"
+      "after restart, the recorded process for this session of #{to} was gone #{ago(at)}. " <>
+        "The call stays open until its deadline. A resumed session can still answer. " <>
+        "To reach another session, cancel it and ask again; or tell your human."
 
   # a pending call bound to a session (a follow-up, or `ask --session`) that session has not
   # taken yet

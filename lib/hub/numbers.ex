@@ -335,6 +335,31 @@ defmodule Hub.Numbers do
 
   def current(_), do: nil
 
+  # an end is kept this long at most (the table lives as long as the hub)
+  @ended_ms 7 * 24 * 3_600_000
+
+  # A failed evidence write must not change routing. Retry on the next report of
+  # this same process and session, without writing on every successful attach.
+  @doc false
+  def retry_process?(number, key), do: lookup({:process_retry, {number, key}}) != []
+
+  @doc false
+  def process_retry(number, key, retry?) do
+    mark = {:process_retry, {number, key}}
+
+    if retry? do
+      now = System.system_time(:millisecond)
+      if lookup(mark) == [], do: make_room(:process_retry, @ended_ms, now)
+      :ets.insert(@table, {mark, true, nil, now})
+    else
+      :ets.delete(@table, mark)
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
   @doc "Where the current number of `key` came from (`hook`, `env`, `plugin`; `start`: provisional), or nil."
   def current_from(key) when is_binary(key) do
     case lookup(key) do
@@ -345,8 +370,6 @@ defmodule Hub.Numbers do
 
   def current_from(_), do: nil
 
-  # an end is kept this long at most (the table lives as long as the hub)
-  @ended_ms 7 * 24 * 3_600_000
   # at most this many marks of each kind (a hook's, or one a stated Antigravity number or key
   # makes), the oldest dropped first
   @marks_max 1_000

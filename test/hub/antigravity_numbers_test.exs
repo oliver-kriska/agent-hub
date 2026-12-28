@@ -653,6 +653,27 @@ defmodule Hub.AntigravityNumbersTest do
       refute Hub.Numbers.seen_check?(n(@b), key_of(agy))
     end
 
+    test "a verified hook return alone protects an open call across a second restart" do
+      caller = attach("caller")
+      old = conversation("first", @b)
+      {id, _} = ask!(caller, "first")
+      assert inbox_ids(old) == [id]
+      assert eventually(fn -> call(id).status == "delivered" end)
+      :gen_tcp.close(old)
+      assert eventually(fn -> not Hub.Presence.serving?(n(@b)) end)
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+
+      agy = stand_in()
+      assert %{"type" => "mail"} = hook_mail(agy, n(@b))
+      assert Hub.Numbers.seen_under(n(@b)) == key_of(agy)
+      refute Hub.Numbers.current?(n(@b))
+      :ets.delete_all_objects(Hub.Numbers)
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      assert Hub.inbox("caller").not_running == []
+      assert call(id).to_session == n(@b)
+    end
+
     test "a question that names an agy the asker is not under marks nothing, and is not checked again" do
       agy = stand_in()
       _held = held_by(agy, "first-antigravity")

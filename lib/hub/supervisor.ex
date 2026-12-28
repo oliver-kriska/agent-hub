@@ -142,7 +142,7 @@ defmodule Hub.Sweeper do
     free_after = System.monotonic_time(:millisecond) + Keyword.get(opts, :reconnect_ms, 60_000)
 
     sweep = fn ->
-      Hub.sweep(DateTime.utc_now(), free_lines: System.monotonic_time(:millisecond) >= free_after)
+      Hub.sweep(DateTime.utc_now(), settled: System.monotonic_time(:millisecond) >= free_after)
     end
 
     numbers =

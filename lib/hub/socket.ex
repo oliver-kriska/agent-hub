@@ -2065,8 +2065,9 @@ defmodule Hub.Conn do
   # ---------------------------------------------------------------- mail
 
   # `hub antigravity-hook`, before every model call: whether session `session` has something
-  # unread (`Hub.mail/2`), one bit and an opaque mark, then the connection closes. Like `held`:
-  # no name, no presence, nothing written or taken. Anyone who can open the socket may ask
+  # unread (`Hub.mail/2`), one bit and an opaque mark, then the connection closes. The query
+  # takes nothing; only a verified process report beside it records evidence for open calls.
+  # No name, no presence. Anyone who can open the socket may ask
   # (it is this OS user's alone), and learns no text, sender or count. `root`: the number of
   # the session's root (an Antigravity child states it); another one makes it a child.
   # `agent`: the session's agent process (`pid`, `started`), whose names count too: a
@@ -2144,12 +2145,16 @@ defmodule Hub.Conn do
   # meanwhile goes without), so the hook waits for it once (one `ps`, about 30 ms, killed after
   # a second), not at every model call.
   defp seen("antigravity:" <> _ = number, process, sock) when is_binary(process) do
+    if Hub.Numbers.seen_under(number) == process and Hub.Numbers.retry_process?(number, process),
+      do: Hub.remember_process(number, process)
+
     if Hub.Numbers.seen_check?(number, process) and Hub.Numbers.check_start() do
       try do
         case Hub.AgentProc.above?(Hub.AgentProc.peer_pid(sock), process) do
           true ->
             Hub.Numbers.seen(number, process)
             Hub.Numbers.checked(number, process, :passed)
+            Hub.remember_process(number, process)
 
           false ->
             Hub.Numbers.checked(number, process, :failed)
@@ -2406,7 +2411,11 @@ defmodule Hub.Conn do
            do: Hub.not_running_async(old, :moved)
 
       session = Hub.Numbers.of(ep)
-      if is_binary(session) and session != previous, do: Hub.remember_process(session, number.key)
+
+      if is_binary(session) and
+           (session != previous or Hub.Numbers.retry_process?(session, number.key)),
+         do: Hub.remember_process(session, number.key)
+
       Hub.Tools.follow_session(ep, number)
 
       view =

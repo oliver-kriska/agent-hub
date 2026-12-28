@@ -86,6 +86,78 @@ defmodule Hub.NumbersSweepTest do
   end
 
   describe "the first numbers check after a restart" do
+    test "a restart notice and its late acknowledgement do not consume a later end" do
+      caller = attach("caller")
+      number = "claude:back"
+      id = held!(caller, "given", number, agent: dead(4_000_937))
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      batch = Hub.inbox("caller")
+      assert [%{id: ^id, restart_notice: true}] = batch.not_running
+
+      agent = dead(4_000_938)
+      back = attach("given", session: number, session_from: "hook", session_agent: agent)
+      :gen_tcp.close(back)
+      assert eventually(fn -> not Hub.Presence.serving?(number) end)
+      Hub.Numbers.gone(key(agent))
+      settled!()
+      Hub.taken(batch)
+      Hub.not_running(number, :gone)
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      assert [%{id: ^id, restart_notice: false}] = Hub.inbox("caller").not_running
+      assert [_, last] = Enum.sort_by(told(id), & &1.id)
+      assert last.meta["why"] == "gone"
+      assert {text, false} = call_tool(caller, "status", %{"call_id" => id})
+      assert Jason.decode!(text)["not_running_since"] == DateTime.to_iso8601(last.inserted_at)
+      refute text =~ "recorded process"
+    end
+
+    test "a recorded return still hides an unseen restart notice after a second start" do
+      caller = attach("caller")
+      number = "claude:back"
+      id = held!(caller, "given", number, agent: dead(4_000_939))
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      assert [%{id: ^id}] = Hub.inbox("caller").not_running
+
+      {_, live, _} = sleeper()
+      back = attach("given", session: number, session_from: "hook", session_agent: live)
+      :gen_tcp.close(back)
+      assert eventually(fn -> not Hub.Presence.serving?(number) end)
+      :ets.delete_all_objects(Hub.Numbers)
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      assert Hub.inbox("caller").not_running == []
+      assert {text, false} = call_tool(caller, "status", %{"call_id" => id})
+      refute Jason.decode!(text)["not_running"]
+      assert {all, false} = call_tool(caller, "status", %{})
+      refute all =~ "process_ended"
+      assert [_] = told(id)
+    end
+
+    test "the reconnect window defers both the first notice and a missed push" do
+      caller = attach("caller")
+      first = held!(caller, "first", "claude:first", agent: dead(4_000_940))
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      assert [_] = told(first)
+      second = held!(caller, "second", "claude:second", agent: dead(4_000_941))
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+      push = attach("caller", push: true, push_kinds: ["not_running"])
+
+      start_supervised!(
+        {Hub.Sweeper, interval_ms: 75, numbers_ms: 150, reconnect_ms: 550, oban: nil}
+      )
+
+      assert {:error, :timeout} = recv(push, 300)
+      assert told(second) == []
+      ids = for _ <- 1..2, do: recv(push, 3000)["meta"]["call_id"]
+      assert Enum.sort(ids) == Enum.sort([to_string(first), to_string(second)])
+    end
+
     test "a bound session that died while down is told once without restoring ownership" do
       caller = attach("caller")
       number = "amp:" <> @a
@@ -117,10 +189,27 @@ defmodule Hub.NumbersSweepTest do
       assert call(id).answer == "back"
     end
 
-    test "a pending ask explicitly bound to a reused pid is covered too" do
+    test "a failed or partial process list is not evidence of absence" do
+      row = "#{System.pid()} Mon Jan  1 00:00:00 2001\n"
+      assert is_map(Hub.AgentProc.snapshot({:ok, row}))
+      assert Hub.AgentProc.snapshot(:error) == :error
+      assert Hub.AgentProc.snapshot({:ok, row <> "42 unknown\n"}) == :error
+      assert Hub.AgentProc.snapshot({:ok, row <> row}) == :error
+    end
+
+    test "a later start at the same pid is inconclusive on Linux" do
+      caller = attach("caller")
+      id = held!(caller, "given", "claude:chosen", agent: dead(String.to_integer(System.pid())))
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      assert length(told(id)) == if(:os.type() == {:unix, :linux}, do: 0, else: 1)
+    end
+
+    test "a pending ask explicitly bound to a missing pid is covered too" do
       caller = attach("caller")
       number = "claude:chosen"
-      agent = dead(String.to_integer(System.pid()))
+      agent = dead(4_000_942)
       callee = attach("given", session: number, session_from: "hook", session_agent: agent)
 
       {reply, false} =
@@ -143,7 +232,124 @@ defmodule Hub.NumbersSweepTest do
       Hub.sweep()
       assert %{"meta" => %{"notice" => "restart"}, "content" => text} = recv(push, 1000)
       assert text =~ "recorded process"
+      assert text =~ "cancel it and ask again"
       assert Hub.inbox("caller").not_running == []
+    end
+
+    test "a delivery fills an empty request stamp and both notice kinds keep their advice" do
+      caller = attach("caller")
+      number = "claude:wait"
+      unknown = attach("given", session: number, session_from: "hook")
+
+      {reply, false} =
+        call_tool(caller, "ask", %{"to" => "given", "session" => number, "request" => "wait"})
+
+      [_, id] = Regex.run(~r/call (\d+)/, reply)
+      id = String.to_integer(id)
+
+      assert %{"bound_processes" => [^number, []]} =
+               Hub.repo().get_by!(Event, call_id: id, kind: "request").meta
+
+      :gen_tcp.close(unknown)
+
+      taker =
+        attach("given", session: number, session_from: "hook", session_agent: dead(4_000_943))
+
+      assert {_, false} = call_tool(taker, "inbox", %{})
+      delivered!(id)
+      :gen_tcp.close(taker)
+      assert eventually(fn -> not Hub.Presence.serving?(number) end)
+      other = held!(caller, "other", "claude:other", agent: dead(4_000_944))
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+      Hub.not_running("claude:other", :gone)
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      {text, false} = call_tool(caller, "inbox", %{})
+      inbox = Jason.decode!(text)
+
+      assert [%{"call_id" => ^id, "process_ended" => true}, %{"call_id" => ^other} = ordinary] =
+               inbox["not_running"]
+
+      refute Map.has_key?(ordinary, "process_ended")
+      assert inbox["note"] =~ "recorded process"
+      assert inbox["note"] =~ "session is not running now"
+      assert inbox["note"] =~ "cancel it and ask again"
+    end
+
+    test "a second attach retries a failed return record even under the same name" do
+      caller = attach("caller")
+      number = "claude:retry"
+      id = held!(caller, "given", number, agent: dead(4_000_945))
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+      {_, live, _} = sleeper()
+
+      report = fn ->
+        back = attach("given", session: number, session_from: "hook", session_agent: live)
+        :gen_tcp.close(back)
+        assert eventually(fn -> not Hub.Presence.serving?(number) end)
+      end
+
+      Hub.repo().query!(
+        "CREATE TEMP TRIGGER refuse_process BEFORE INSERT ON hub_events WHEN NEW.kind='session_process' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+      )
+
+      assert ExUnit.CaptureLog.capture_log(report) =~ "could not record session process"
+      Hub.repo().query!("DROP TRIGGER temp.refuse_process")
+      report.()
+      :ets.delete_all_objects(Hub.Numbers)
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      assert told(id) == []
+    end
+
+    test "one surviving process prevents a notice until both have exited" do
+      caller = attach("caller")
+      number = "claude:both"
+      {a, first, ka} = sleeper()
+      {b, second, kb} = sleeper()
+      report!(ka, number)
+      id = held!(caller, "given", number, agent: second)
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+      started = DateTime.utc_now()
+      System.cmd("kill", [to_string(b)])
+      assert eventually(fn -> not Hub.AgentProc.alive?(kb) end)
+      assert Hub.AgentProc.alive?(key(first))
+      Hub.recover_sessions(started, 0)
+      assert told(id) == []
+      System.cmd("kill", [to_string(a)])
+      assert eventually(fn -> not Hub.AgentProc.alive?(ka) end)
+      Hub.recover_sessions(started, 0)
+      assert [_] = told(id)
+    end
+
+    test "a full quiet page advances to the next call, then wraps" do
+      caller = attach("caller")
+
+      ids =
+        for i <- 1..200 do
+          Hub.repo().insert!(%Call{
+            from_name: "caller#{i}",
+            from_kind: "session",
+            to_kind: "session",
+            to_name: "unknown",
+            to_session: "claude:unknown",
+            status: "delivered",
+            body: "wait",
+            deadline_at: DateTime.add(DateTime.utc_now(), 600)
+          }).id
+        end
+
+      last = held!(caller, "given", "claude:last", agent: dead(4_000_946))
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+      started = DateTime.utc_now()
+      cursor = Hub.recover_sessions(started, 0)
+      assert cursor == List.last(ids)
+      assert told(last) == []
+      assert Hub.recover_sessions(started, cursor) == 0
+      assert [_] = told(last)
+      assert Hub.recover_sessions(started, 0) == cursor
     end
 
     test "a slow reconnect or a resume under another name outweighs an old dead process" do

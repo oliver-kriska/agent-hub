@@ -3897,8 +3897,8 @@ defmodule Hub do
   end
 
   @doc """
-  Expire overdue calls, then retry everything due. `Hub.Sweeper` passes `free_lines: false`
-  while sessions reconnect after a restart, keeping lines about calls with their sessions.
+  Expire overdue calls, then retry everything due. While sessions reconnect after a restart,
+  keep lines with their sessions and defer retries of process-only notices.
   """
   def sweep(now \\ DateTime.utc_now(), opts \\ []) do
     repo().all(
@@ -3926,13 +3926,15 @@ defmodule Hub do
     notice_undelivered_last(now)
     show_missed_undelivered(now)
 
+    settled = Keyword.get(opts, :settled, true)
+
     one_at_a_time(:lines, fn ->
-      if Keyword.get(opts, :free_lines, true), do: free_lines(now)
+      if settled, do: free_lines(now)
       show_missed_lines(now)
     end)
 
     one_at_a_time(:held, fn -> show_missed_held() end)
-    one_at_a_time(:not_running, &show_missed_not_running/0)
+    one_at_a_time(:not_running, fn -> show_missed_not_running(settled) end)
 
     repo().all(
       from c in Call,
@@ -4066,10 +4068,9 @@ defmodule Hub do
 
   @doc """
   Whether session `number` has been seen since it was found not running: a connection serves
-  it, or an agent process reported it again (a resume). The one test of whether a
-  `not_running` event still holds, for `not_running/2`, `status N` and `status` (`owed/3`).
-  After a hub restart nothing has been seen yet, so the event holds. A call bound to no
-  session (`nil`) is never seen again.
+  it, or an agent process reported it again (a resume). This checks memory since startup.
+  For restart notices `not_running_events/1` also checks the ledger for a later return.
+  A call bound to no session (`nil`) is never seen again.
   """
   def seen_again?(number) when is_binary(number),
     do: Hub.Presence.serving?(number) or Hub.Numbers.current?(number)
@@ -4089,11 +4090,14 @@ defmodule Hub do
 
   @doc false
   # A new process for a number already holding requests, including a resume under a
-  # different name. Index by session, not name. Never write for a read-only connection.
+  # different name. Only a registering attach or a verified hook report, never a
+  # read-only attach or an unverified mail query.
   def remember_process(number, key) do
     remember_processes(number, [Hub.AgentProc.identity(key)], Call)
+    Hub.Numbers.process_retry(number, key, false)
   rescue
     e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Hub.Numbers.process_retry(number, key, true)
       Logger.warning("hub: could not record session process: #{Exception.message(e)}")
   end
 
@@ -4108,9 +4112,19 @@ defmodule Hub do
         where:
           not exists(
             from e in Event,
+              as: :record,
               where:
                 e.call_id == parent_as(:call).id and e.kind == "session_process" and
                   e.meta == ^meta,
+              where:
+                not exists(
+                  from n in Event,
+                    where:
+                      n.call_id == parent_as(:record).call_id and n.id > parent_as(:record).id and
+                        n.kind == "not_running" and
+                        fragment("json_extract(?, '$.why') IS 'restart'", n.meta),
+                    select: 1
+                ),
               select: 1
           ),
         select: %{
@@ -4133,7 +4147,7 @@ defmodule Hub do
       where:
         c.status in ^Call.open_statuses() and c.to_kind == "session" and not is_nil(c.to_session),
       where: c.inserted_at < ^started and (is_nil(c.delivered_at) or c.delivered_at < ^started),
-      where: c.deadline_at > ^now() and not exists(not_running_events())
+      where: c.deadline_at > ^now() and not exists(not_running_events(:any))
   end
 
   @doc false
@@ -4176,12 +4190,19 @@ defmodule Hub do
         from e in Event,
           hints: ["INDEXED BY hub_events_call_id_index"],
           where: e.call_id in ^ids and e.kind in ["request", "delivered", "session_process"],
-          select: {e.call_id, e.meta}
+          select: {e.call_id, e.kind, e.meta}
       )
 
-    # Keep evidence for the actual binding only, not a rolled-back listen claim.
+    # An empty request stamp says nothing about who later took the call. A report
+    # with an unknown process ([nil]) is different: that process may still be alive.
+    delivered =
+      for {id, "delivered", %{"bound_processes" => [number, _]}} <- rows,
+          into: MapSet.new(),
+          do: {id, number}
+
     evidence =
-      for {id, %{"bound_processes" => [number, processes]}} <- rows,
+      for {id, kind, %{"bound_processes" => [number, processes]}} <- rows,
+          not (kind == "request" and processes == [] and {id, number} in delivered),
           reduce: %{} do
         acc ->
           keys = if is_list(processes) and processes != [], do: processes, else: [nil]
@@ -4210,10 +4231,14 @@ defmodule Hub do
           do: {id, number, processes}
 
     with [_ | _] <- candidates, snapshot when is_map(snapshot) <- Hub.AgentProc.snapshot() do
+      # Linux ps derives lstart from the wall clock at boot. A clock step can make
+      # the same process look newer, so a present PID there always vetoes a notice.
+      stable_start? = :os.type() != {:unix, :linux}
+
       for {id, number, processes} <- candidates,
           Enum.all?(processes, fn
             [pid, at] when is_integer(pid) and pid > 1 and is_integer(at) ->
-              is_nil(snapshot[pid]) or snapshot[pid] > at + 1
+              is_nil(snapshot[pid]) or (stable_start? and snapshot[pid] > at + 1)
 
             _ ->
               false
@@ -4224,17 +4249,43 @@ defmodule Hub do
 
   # A folder name may go unheld before a session takes the call. That notice is
   # distinct from the later end of the session. Older bound notices have no why.
-  defp not_running_events do
-    from e in Event,
-      as: :notice,
-      where: e.call_id == parent_as(:call).id and e.kind == "not_running",
-      where:
-        fragment(
-          "(json_extract(?, '$.why') IS 'unheld') = (? IS NULL)",
-          e.meta,
-          parent_as(:call).to_session
-        ),
-      select: e.id
+  defp not_running_events(scope \\ :current) do
+    notices =
+      from e in Event,
+        as: :notice,
+        where: e.call_id == parent_as(:call).id and e.kind == "not_running",
+        where:
+          fragment(
+            "(json_extract(?, '$.why') IS 'unheld') = (? IS NULL)",
+            e.meta,
+            parent_as(:call).to_session
+          ),
+        select: e.id
+
+    case scope do
+      :any ->
+        notices
+
+      :observed ->
+        from e in notices, where: fragment("json_extract(?, '$.why') IS NOT 'restart'", e.meta)
+
+      :current ->
+        # A restart inference cannot outlive a reported return or a real end. Compare
+        # event IDs, not wall time: this must still hold after another daemon start.
+        from e in notices,
+          where:
+            fragment("json_extract(?, '$.why') IS NOT 'restart'", e.meta) or
+              not exists(
+                from r in Event,
+                  where: r.call_id == parent_as(:notice).call_id and r.id > parent_as(:notice).id,
+                  where:
+                    r.kind == "not_running" or
+                      (r.kind == "session_process" and
+                         fragment("json_extract(?, '$.bound_processes[0]')", r.meta) ==
+                           parent_as(:call).to_session),
+                  select: 1
+              )
+    end
   end
 
   defp owed_not_running(number) do
@@ -4244,7 +4295,7 @@ defmodule Hub do
          as: :call,
          where:
            c.to_session == ^number and c.status in ^Call.open_statuses() and
-             not exists(not_running_events()),
+             not exists(not_running_events(:observed)),
          order_by: c.id,
          limit: 200
      )}
@@ -4416,7 +4467,8 @@ defmodule Hub do
             _ ->
               {from(c in Call,
                  as: :call,
-                 where: c.status in ^Call.open_statuses() and not exists(not_running_events())
+                 where:
+                   c.status in ^Call.open_statuses() and not exists(not_running_events(:observed))
                ), why}
           end
 
@@ -4490,11 +4542,16 @@ defmodule Hub do
   end
 
   defp not_running_shown(c, via) do
-    meta = if is_nil(c.to_session), do: %{why: :unheld}, else: %{}
+    meta =
+      case Hub.Adapter.Session.not_running_notice(c) do
+        %{"notice" => why} -> %{why: why}
+        _ -> %{}
+      end
+
     log(c.id, "not_running_shown", system(via), nil, meta)
   end
 
-  defp show_missed_not_running do
+  defp show_missed_not_running(settled) do
     listeners = Enum.group_by(Hub.Presence.push_keys("not_running"), &elem(&1, 0), &elem(&1, 1))
     names = Map.keys(listeners)
 
@@ -4508,6 +4565,7 @@ defmodule Hub do
       )
       |> with_restart_notice()
       |> repo().all()
+      |> Stream.filter(fn c -> settled or not c.restart_notice end)
       |> Stream.filter(fn c ->
         Enum.any?(listeners[c.from_name], fn number ->
           is_nil(number) or number == c.from_session or
@@ -4606,7 +4664,7 @@ defmodule Hub do
 
   defp unseen_not_running_query do
     # Older acknowledgements have no metadata: their position identifies the
-    # notice. A late acknowledgement of the unheld notice names it explicitly.
+    # notice. A late acknowledgement of an unheld or restart notice names it explicitly.
     unseen =
       from e in not_running_events(),
         where:
@@ -4615,8 +4673,12 @@ defmodule Hub do
               where:
                 s.call_id == parent_as(:notice).call_id and s.kind == "not_running_shown" and
                   s.id > parent_as(:notice).id and
-                  (fragment("json_extract(?, '$.why') IS NOT 'unheld'", s.meta) or
-                     fragment("json_extract(?, '$.why') IS 'unheld'", parent_as(:notice).meta)),
+                  (is_nil(fragment("json_extract(?, '$.why')", s.meta)) or
+                     fragment(
+                       "json_extract(?, '$.why') = json_extract(?, '$.why')",
+                       s.meta,
+                       parent_as(:notice).meta
+                     )),
               select: 1
           )
 
@@ -6835,6 +6897,7 @@ defmodule Hub do
     """
     Your call #{c.id} to #{c.to_name}: #{not_running_text(c, :restart)}. Hub-stamped: #{meta}
     The call stays open until its deadline. A resumed session can still answer it.
+    To reach another session, cancel it and ask again; or tell your human.
     """
   end
 
