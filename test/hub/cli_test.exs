@@ -260,6 +260,8 @@ defmodule Hub.CliTest do
            ~s(unknown command "anser"; did you mean `hub answer`?)},
           {["--as", "bob", "show", "5"], ~s(unknown command "show"; `hub status CALL_ID`)},
           {["--as", "bob", "ask", "x"], "ask takes 2 argument(s), got 1"},
+          {["--as", "bob", "say", "x", "--session", "1111", "fyi"],
+           "say does not take --session; for a line about a call, use `hub say --re ID`"},
           {["--as", "bob", "status", "1", "2"], "unexpected argument(s) after status: 2"},
           {["mcp", "--as", "bob", "extra"], "unexpected argument(s) after mcp: extra"},
           {["--as", "bob"], "no command given"}

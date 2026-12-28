@@ -313,6 +313,8 @@ defmodule HubCli do
         bad_usage("--also takes call ids with commas between them (12,13), got #{inspect(opts[:also])}")
       opts[:replaces] != nil and match?(["say" | _], args) ->
         bad_usage("--replaces is an option of ask only; a line about a call takes --re")
+      opts[:session] != nil and match?(["say" | _], args) ->
+        bad_usage("say does not take --session; for a line about a call, use `hub say --re ID`")
       opts[:block] != nil and args != ["agents"] ->
         bad_usage("--block is an option of agents only (it finds the name of a Rex pane's session)")
       why = opts[:block] && HubBlock.id_error(opts[:block]) -> bad_usage(why)
