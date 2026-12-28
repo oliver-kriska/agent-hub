@@ -735,9 +735,13 @@ defmodule Hub.WaitHookTest do
       dir = start_hook(["wait-hook"], cd: Path.join(root, "plain-proj"))
       await_waiting("plain-proj-claude")
       assert debug(dir) =~ "armed for plain-proj-claude"
+      unnamed = lock("~session@#{ps_key(session_pid(dir))}")
+      assert File.exists?(unnamed)
 
       {sent, 0} = hub(["--as", "caller", "ask", "plain-proj-claude", "hello, folder"])
       [_, id] = Regex.run(~r/call (\d+)/, sent)
+      await_child(fn -> File.exists?(rearm_mark(dir)) end)
+      refute File.exists?(unnamed)
       assert {out, 2} = await_hook(dir)
       assert out =~ "for plain-proj-claude."
       assert out =~ ~r"--as plain-proj-claude answer #{id} -"

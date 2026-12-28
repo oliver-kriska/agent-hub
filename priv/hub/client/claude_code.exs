@@ -2212,10 +2212,11 @@ defmodule WaitHook do
     end
   end
 
-  # This listener's locks given back: its session's, and the name lock if it took it.
+  # This listener's locks given back, including the one taken before it knew its folder name.
   defp release(ctx) do
     if old = Process.get({__MODULE__, :name_lock}), do: HubListen.release(ctx.socket, ctx.name, old)
     HubListen.release(ctx.socket, ctx.name, ctx.me)
+    HubListen.release(ctx.socket, "~session", ctx.me)
   end
 
   # The hub's delivery, with the quiet lines kept for this session (`held` above) along: their
