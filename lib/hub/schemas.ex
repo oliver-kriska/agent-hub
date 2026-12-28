@@ -305,6 +305,9 @@ defmodule Hub.Call do
     # a quiet line (`Hub.say/2` with `quiet: true`), as read by `Hub.inbox/2`; not stored here
     # (its `line` event's meta says it)
     field :quiet, :boolean, virtual: true, default: false
+    # a quiet line that may wake its receiver when it sits idle (`if_idle: true`), read and said
+    # the same way
+    field :if_idle, :boolean, virtual: true, default: false
     # the parent the caller named, when it was closed already (`parent_call_id` stays nil);
     # only on the call as `Hub.call/2` returns it
     field :closed_parent, :integer, virtual: true

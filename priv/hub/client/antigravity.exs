@@ -386,7 +386,7 @@ defmodule HubMcpRouted do
   defp opencode_args(tool, args) do
     optional = case tool do
       "ask" -> ~w(session re replaces parent_call_id deadline_s wait_seconds)
-      "tell" -> ~w(re quiet)
+      "tell" -> ~w(re quiet if_idle)
       "answer" -> ~w(also)
       "inbox" -> ~w(wait_seconds)
       "status" -> ~w(call_id overdue_minutes wait_seconds)

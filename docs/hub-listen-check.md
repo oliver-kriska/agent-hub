@@ -150,6 +150,28 @@ hub's socket, normally in the [data folder](hub-reference.md#install).
    second ask reaches the model whole, not as "mail waits", and nothing shows in the session
    when the listener is ended.
 
+9. **A line said `--if-idle`.** First with the session idle:
+
+   ```sh
+   hub --as tester say trial-a "if-idle one" --if-idle
+   ```
+
+   The reply says "trial-a was shown it", and the session starts a turn with the line. Then ask
+   for one turn of three separate Bash calls, each `sleep 20`, and send "if-idle two" the same
+   way during the first. The reply says that trial-a is busy, and a file P is in
+   `hub/rearm`. After that `sleep` the log says "ended the listener (pid N) that waited while its
+   session was in a turn" and "delivered to trial-a", and the line reaches the model inside the
+   turn. Then, while the session waits for you to answer a question or a permission prompt,
+   send "if-idle three": the reply says that a question is open, nothing shows in the session,
+   and the line comes along with the next ask. `hub status ID` says for each line why it waits, or
+   when it was shown.
+10. **`--if-idle` while a subagent works in the background.** Have the session start a subagent
+   in the background that runs `sleep 90`, and end its turn. Look at `status` in
+   `~/.claude/sessions/P.json`: it says "busy" until the subagent is done (seen in 2.1.358), though
+   the session's own turn has ended. Then send "if-idle four": the reply says that trial-a is busy,
+   and the session is woken with the line only after the subagent is done. If the file says "idle"
+   meanwhile, the session is woken while the subagent works: worth writing down.
+
 Afterwards, `hub stats --full` has "Late Pickup By Kind Of Session": how many requests were
 taken, how many of those late, and how many of the late ones while the callee was busy on the
 hub. The legend says how many minutes count as late. With the entries in, late requests

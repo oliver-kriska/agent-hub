@@ -21,8 +21,10 @@ defmodule Next do
   # printed or kept it: one killed, or whose stdout is closed, before that took nothing.
 
   # `how` lets `hub wait-hook` reuse the loop: `deliver` gets the inbox text and ends the
-  # process, `die` gets a reason and ends it, `before_wait` runs before every wait (it may end
-  # the process), `along` gives further arguments for that wait, `retry_for` is the default
+  # process (or returns `:again`: nothing was printed, wait on), `die` gets a reason and ends
+  # it, `before_wait` runs before every wait (it may end the process), `along` gives further
+  # arguments for that wait, `look` is run when the hub ends a wait with `look_text/0`, and what
+  # it returns goes to `along` for the next wait (nil otherwise), `retry_for` is the default
   # --retry-for in seconds.
   def run(socket, plan, a, opts, how \\ %{}) do
     die = how[:die] || (&HubCli.die/1)
@@ -36,7 +38,7 @@ defmodule Next do
     st = %{socket: socket, plan: plan, name: plan.name, a: a, opts: opts, wait: max(opts[:wait] || how[:wait] || 600, 1),
            retry_ms: max(opts[:retry_for] || how[:retry_for] || 900, 0) * 1000,
            die: die, deliver: how[:deliver] || (&print_and_exit/2), before_wait: how[:before_wait] || fn -> :ok end,
-           along: how[:along] || fn -> %{} end,
+           along: how[:along] || fn _saw -> %{} end, look: how[:look] || fn -> nil end,
            ack: how[:ack] == true,
            since: DateTime.utc_now() |> DateTime.to_iso8601(),
            secret: if(plan.name, do: HubCli.read_secret(socket, plan.name))}
@@ -125,19 +127,25 @@ defmodule Next do
     end
   end
 
-  defp wait(sock, n, st) do
+  # The hub's `Hub.Tools.look_text/0`, word for word (a test holds them equal): it ends only a
+  # wait that said `if_idle` (`WaitHook`), and hands nothing over.
+  @look "a line waits for an idle session: look"
+  def look_text, do: @look
+
+  defp wait(sock, n, st, saw \\ nil) do
     st.before_wait.()
     ref = Integer.to_string(n)
-    args = Map.merge(%{"wait_seconds" => st.wait, "new_only" => true, "since" => st.since}, st.along.())
+    args = Map.merge(%{"wait_seconds" => st.wait, "new_only" => true, "since" => st.since}, st.along.(saw))
     msg = %{"type" => "tool", "ref" => ref, "name" => "inbox", "args" => args, "ack" => st.ack}
 
     with :ok <- HubCli.send_line(sock, msg),
          {:ok, text, false, _} <- await(sock, ref, st.wait * 1000 + 30_000) do
       case text do
         t when t in ["nothing new", "inbox is empty"] -> wait(sock, n + 1, st)
+        @look -> wait(sock, n + 1, st, st.look.())
         t ->
           Process.put({__MODULE__, :ack}, {sock, ref})
-          st.deliver.(t, st)
+          with :again <- st.deliver.(t, st), do: wait(sock, n + 1, st)
       end
     else
       # the hub's database was busy: like a lost connection, within --retry-for
@@ -477,6 +485,7 @@ defmodule HubListen do
                   cond do
                     not live -> "its gone session left"
                     replace["withheld"] -> "armed inside the turn, whose text may be withheld"
+                    replace["line"] -> "that waited while its session was in a turn"
                     # its session re-executed itself in place
                     true -> "its session's /restart left"
                   end
@@ -513,7 +522,8 @@ defmodule HubListen do
   nothing reads); with `"withheld" => true`, for a Stop or a tool whose hook text is shown, only
   one whose lock says so too: armed after a tool whose hook text Claude Code may withhold
   (`HubRearm`), it could only say that mail waits. A listener of an older client says nothing, and
-  stays. nil replaces none.
+  stays. With `"line" => true` (a tool of the main conversation that found a mark of that kind,
+  `HubRearm`), any again. nil replaces none.
   """
   def replaces?(%{"kind" => "hook", "session" => %{"pid" => p, "started" => s}} = holder, %{"pid" => p, "started" => s} = replace),
     do: replace["withheld"] != true or holder["withheld"] == true
@@ -731,6 +741,15 @@ defmodule HubRearm do
   # session would never read it. After a delivery such a call still arms the next listener, one
   # that prints: without it a session that waits for its subagents would hear nothing more until
   # its turn ends.
+  #
+  # A third kind of mark ("line") is left by a listener that can deliver and has not: a line said
+  # `if_idle` waits for its session, and the session is in a turn (`WaitHook`, `looked/2`). It may
+  # not print it there: that Claude Code's file says "busy" is no evidence that a turn of the main
+  # conversation runs, and a print after its end would wake the session. A tool call of the main
+  # conversation whose text is shown is evidence, so the hook of the next one takes over from
+  # that listener and gives the line into the turn. As with "noticed", every other call leaves
+  # the mark there. Where no such call comes, the listener that left it finds the session idle
+  # after its turn.
   @max_quick 5
   @quick_s 60
 
@@ -761,21 +780,25 @@ defmodule HubRearm do
   Leave the mark for the session `%{pid, started}` after a delivery: `count` as `quick/2` says,
   `noticed` when the session was only told that mail waits, or a listener that can only say so
   is there: then `since` is when that one started (ms), which the one that takes over counts
-  from. `:ok` or `{:error, why}`.
+  from. `:line` instead: a listener that can deliver is there, with a line for a hook of the
+  running turn; `since` as before, and a mark that is there already stays. `:ok` or `{:error,
+  why}`.
   """
   def mark(socket, session, count \\ 0, noticed \\ false, since \\ nil)
 
   def mark(socket, %{pid: pid, started: started}, count, noticed, since) when is_integer(pid) and is_binary(started) do
     mark = %{"pid" => pid, "started" => started, "count" => count}
-    mark = if noticed, do: Map.put(mark, "noticed", true), else: mark
+    mark = if noticed, do: Map.put(mark, if(noticed == :line, do: "line", else: "noticed"), true), else: mark
     mark = if since, do: Map.put(mark, "since", since), else: mark
 
     with nil <- HubCli.hub_dir_error(dir(socket)) do
       # written whole under another name, then renamed: the launcher only ever sees a whole one
       tmp = path(socket, pid) <> "~mark-" <> System.pid()
 
+      put = if noticed == :line, do: &leave/2, else: &File.rename/2
+
       with :ok <- File.write(tmp, JSON.encode!(mark)),
-           :ok <- File.rename(tmp, path(socket, pid)) do
+           :ok <- put.(tmp, path(socket, pid)) do
         :ok
       else
         {:error, reason} ->
@@ -791,12 +814,20 @@ defmodule HubRearm do
 
   def mark(_socket, _session, _count, _noticed, _since), do: {:error, "no session to mark"}
 
+  # whole as with a rename, but never over a mark that is there
+  defp leave(tmp, path) do
+    linked = File.ln(tmp, path)
+    File.rm(tmp)
+    if linked == {:error, :eexist}, do: :ok, else: linked
+  end
+
   @doc """
   Take the session's mark: `{:ok, count, noticed, since}` (quick re-armed deliveries in a row so
-  far; a mark that cannot be read counts as the most, and as no notice; `since` as `mark/5` has
-  it, or nil), or `:none` when there is none (or another run took it). With `leave_noticed`, for
-  a run that takes over from no listener: `:left` for a mark that says "noticed", which is only
-  read, so that the hook of another call at the same moment finds it.
+  far; a mark that cannot be read counts as the most, and as no notice; `noticed` and `since` as
+  `mark/5` has them, or false and nil), or `:none` when there is none (or another run took it).
+  With `leave_noticed`, for a run that takes over from no listener: `:left` for a mark that says
+  "noticed", `:left_line` for one that says "line"; it is only read, so that the hook of another
+  call at the same moment finds it.
   """
   def claim(socket, pid, leave_noticed \\ false)
 
@@ -810,6 +841,9 @@ defmodule HubRearm do
 
       {:ok, _, true, _} ->
         :left
+
+      {:ok, _, :line, _} ->
+        :left_line
 
       _ ->
         case File.rename(mark, taken) do
@@ -830,7 +864,7 @@ defmodule HubRearm do
   defp read(file) do
     with {:ok, text} <- File.read(file),
          {:ok, %{"count" => n} = m} when is_integer(n) and n >= 0 <- JSON.decode(text) do
-      {:ok, n, m["noticed"] == true, if(is_integer(m["since"]), do: m["since"])}
+      {:ok, n, if(m["line"] == true, do: :line, else: m["noticed"] == true), if(is_integer(m["since"]), do: m["since"])}
     else
       {:error, :enoent} -> :none
       _ -> {:ok, @max_quick, false, nil}
@@ -1256,11 +1290,13 @@ defmodule HubIdle do
   @moduledoc false
   # How long a Claude Code session has sat idle, from what Claude Code itself writes: its file
   # `sessions/PID.json` in its config folder (`CLAUDE_CONFIG_DIR`, else `~/.claude`; seen in
-  # 2.1.333 to 2.1.353), of which only these keys are looked at: `sessionId`, `status` ("idle",
-  # "busy", "shell"), `statusUpdatedAt` (ms) and `waitingFor` (a question it has open). The file
+  # 2.1.333 to 2.1.358), of which only these keys are looked at: `sessionId`, `status` ("idle",
+  # "shell", or "busy", which it also says while only a background subagent works),
+  # `statusUpdatedAt` (ms) and `waitingFor` (a question it has open). The file
   # is not documented, so whatever is not as expected counts as not known, and then the hub
   # reminds of nothing. The transcript's own time would not do: Claude Code writes to it while a
-  # session idles. Read only where reminders are on (`WaitHook`).
+  # session idles. Read only where reminders are on, and while a line said `if_idle` waits for the
+  # session (`WaitHook`).
   @max_bytes 65_536
 
   # An idle time longer than this is none. The hook that asks was started when the session's last
@@ -1275,24 +1311,53 @@ defmodule HubIdle do
   the file does not say: missing, about another session, of another shape, or with a time that
   cannot be right (not in ms, in the future, from before the process started, too long ago).
   """
-  def look(session, id, now \\ System.os_time(:millisecond))
-
-  def look(%{pid: pid, started: started}, id, now) when is_integer(pid) and is_binary(id) do
-    with {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_bytes <- File.stat(file(pid)),
-         {:ok, text} <- File.read(file(pid)),
-         {:ok, %{"sessionId" => ^id} = session} <- JSON.decode(text) do
-      case session do
-        %{"status" => "idle", "waitingFor" => what} when what != nil -> :busy
-        %{"status" => status} when status in ["busy", "shell"] -> :busy
-        %{"status" => "idle", "statusUpdatedAt" => at} when is_integer(at) -> since(at, started, now)
-        _ -> :unknown
-      end
-    else
+  def look(session, id, now \\ System.os_time(:millisecond)) do
+    case read(session, id) do
+      %{"status" => "idle", "waitingFor" => what} when what != nil -> :busy
+      %{"status" => status} when status in ["busy", "shell"] -> :busy
+      %{"status" => "idle", "statusUpdatedAt" => at} when is_integer(at) -> since(at, session.started, now)
       _ -> :unknown
     end
   end
 
-  def look(_session, _id, _now), do: :unknown
+  # An idle time from this long before a turn that is known to have run (`state/4`) can still be
+  # the one after it: the hook that knows of the turn starts a moment after it.
+  @hook_start_ms 10_000
+
+  @doc """
+  What `session`, serving session `id`, does now, for a line said `if_idle`: `:idle`; `:turn`
+  (its status is "busy"); `:question` (one is open to its user, whatever else it does); `:shell`
+  (it runs a command); `:unknown` as for `look/3`. `turn_at`: when the session is known to have
+  been in a turn (ms, or nil); a file that says it idles since well before that was not kept up,
+  and does not say.
+  """
+  def state(session, id, turn_at \\ nil, now \\ System.os_time(:millisecond)) do
+    case read(session, id) do
+      %{"waitingFor" => what} when what != nil -> :question
+      %{"status" => "busy"} -> :turn
+      %{"status" => "shell"} -> :shell
+      %{"status" => "idle", "statusUpdatedAt" => at} when is_integer(at) ->
+        if match?({:idle, _}, since(at, session.started, now)) and at >= (turn_at || at) - @hook_start_ms,
+          do: :idle,
+          else: :unknown
+
+      _ ->
+        :unknown
+    end
+  end
+
+  # what the file says when it is about session `id`, else nil
+  defp read(%{pid: pid, started: _}, id) when is_integer(pid) and is_binary(id) do
+    with {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_bytes <- File.stat(file(pid)),
+         {:ok, text} <- File.read(file(pid)),
+         {:ok, %{"sessionId" => ^id} = says} <- JSON.decode(text) do
+      says
+    else
+      _ -> nil
+    end
+  end
+
+  defp read(_session, _id), do: nil
 
   @doc "Claude Code's file of the session its process PID serves."
   def file(pid), do: Path.join([config_dir(), "sessions", "#{pid}.json"])
@@ -1718,13 +1783,13 @@ defmodule WaitHook do
     # there by a run that does not take over from it (`:left`), for the one that will.
     pid = session && session.pid
 
-    {rearmed, since} =
+    {rearmed, found_mark, since} =
       if opts[:rearm] do
         case HubRearm.claim(socket, pid, withheld != nil or subagent) do
-          {:ok, count, _noticed, since} ->
-            {count, since}
+          {:ok, count, noticed, since} ->
+            {count, noticed, since}
 
-          :left ->
+          left when left in [:left, :left_line] ->
             if why = unservable(session) do
               HubRearm.clear(socket, pid)
               skip(why)
@@ -1733,8 +1798,9 @@ defmodule WaitHook do
             # not that a listener is there: it may have given its notice and ended, or been killed
             skip(
               if(subagent, do: "a subagent's call", else: "after #{withheld}, whose hook text may be withheld") <>
-                ": the mark of a listener that can only say that mail waits stays for the main " <>
-                "conversation's next tool whose text is shown"
+                ": the mark of a listener that " <>
+                if(left == :left, do: "can only say that mail waits", else: "has a line for this turn") <>
+                " stays for the main conversation's next tool whose text is shown"
             )
 
           :none ->
@@ -1742,7 +1808,7 @@ defmodule WaitHook do
         end
       else
         HubRearm.clear(socket, pid)
-        {nil, nil}
+        {nil, false, nil}
       end
 
     if why = unservable(session), do: skip(why)
@@ -1774,6 +1840,8 @@ defmodule WaitHook do
       cond do
         withheld || subagent -> nil
         !opts[:rearm] and input["hook_event_name"] == "SessionStart" -> own
+        # a listener that could not give its line into the turn left this mark (`looked/2`)
+        found_mark == :line -> Map.put(own, "line", true)
         true -> Map.put(own, "withheld", true)
       end
 
@@ -1909,7 +1977,16 @@ defmodule WaitHook do
       # long ago the session's last delivery was, not how long this process runs
       started_at: min(since || started_at, started_at),
       withheld: withheld,
-      says: says
+      says: says,
+      id: input["session_id"],
+      # started by a tool call of the main conversation whose hook text is shown: what is printed
+      # at once goes into that turn (when it started, ms, else nil)
+      in_turn: if(opts[:rearm] && withheld == nil && not subagent, do: started_at),
+      # when the session was in a turn for certain: at such a call, and when its Stop hook ran
+      turn_at:
+        if(withheld == nil and not subagent and (opts[:rearm] == true or input["hook_event_name"] == "Stop"),
+          do: started_at
+        )
     }
 
     quit = fn why ->
@@ -1983,7 +2060,8 @@ defmodule WaitHook do
             if why = off(socket, folders, false), do: quit.("listening was turned off: " <> why)
         end
       end,
-      along: fn -> idling(ctx, input["session_id"]) end,
+      along: fn saw -> Map.merge(idling(ctx, ctx.id), if_idle(ctx, saw)) end,
+      look: fn -> looked(ctx, HubIdle.state(ctx.session, ctx.id, ctx.turn_at)) end,
       deliver: fn text, _st -> deliver_along(text, ctx) end,
       ack: true
     })
@@ -2016,6 +2094,58 @@ defmodule WaitHook do
   end
 
   defp idling(_ctx, _id), do: %{}
+
+  # What a wait says for lines said `if_idle` (`Hub.Tools`, `inbox`), to a hub that knows them:
+  # what the look the hub asked for saw (`looked/2`), else that this listener can look ("ask").
+  # The first wait of one armed by a tool call of the running turn says "turn" instead: such a
+  # line then goes into that turn.
+  defp if_idle(ctx, saw) do
+    if Process.get({HubCli, :hub_if_idle}) == true do
+      said =
+        cond do
+          ctx.withheld -> "withheld"
+          saw -> saw
+          Process.put({__MODULE__, :turn_said}, true) != true and in_turn?(ctx) -> "turn"
+          true -> "ask"
+        end
+
+      Process.put({__MODULE__, :said}, said)
+      %{"if_idle" => said}
+    else
+      %{}
+    end
+  end
+
+  # Not when arming took long (a pause after quick deliveries, the hub away): the turn may be over,
+  # and the session's file does not tell: it says "busy" for a subagent that still works, too.
+  defp in_turn?(ctx), do: ctx.in_turn != nil and System.os_time(:millisecond) - ctx.in_turn < in_turn_ms()
+
+  @in_turn_ms 3_000
+
+  defp in_turn_ms do
+    case Integer.parse(System.get_env("HUB_IN_TURN_MS") || "") do
+      {ms, ""} -> ms
+      _ -> @in_turn_ms
+    end
+  end
+
+  # The hub has a line said `if_idle` for this session and asked what it does now. In a turn, the
+  # next tool call of the main conversation may arm a listener that gives it there (`HubRearm`).
+  defp looked(ctx, :turn) do
+    with {:error, why} <- HubRearm.mark(ctx.socket, ctx.session, ctx.rearmed || 0, :line, ctx.started_at),
+         do: trace("no mark for the line that waits for this turn's next tool call (#{why})")
+
+    "busy"
+  end
+
+  defp looked(ctx, :unknown) do
+    unless Process.put({__MODULE__, :state_unknown}, true),
+      do: trace("cannot tell whether the session sits idle, so a line said --if-idle waits: #{HubIdle.file(ctx.session.pid)}")
+
+    "unknown"
+  end
+
+  defp looked(_ctx, state), do: Atom.to_string(state)
 
   # The name lock besides this session's. An MCP server started before per-session locks (an
   # upgrade does not restart it) looks at the name lock alone: while that is free, its inbox wait
@@ -2085,8 +2215,18 @@ defmodule WaitHook do
 
   # The hub's delivery, with the quiet lines kept for this session (`held` above) along: their
   # files go once it is printed, as a kept box's do. A text not in the hub's form goes alone.
+  # Lines said `if_idle` come alone, marked by the hub: `:for` is what the session must still be
+  # doing when they are printed (`changed/1`).
   defp deliver_along(text, ctx) do
-    case {Process.get({__MODULE__, :quiet_kept}), to_box(text)} do
+    {idle?, box} = text |> to_box() |> Map.pop("if_idle")
+
+    if idle? == true,
+      do: deliver_box(box, box, Map.put(ctx, :for, Process.get({__MODULE__, :said}))),
+      else: deliver_box(text, box, ctx)
+  end
+
+  defp deliver_box(text, box, ctx) do
+    case {Process.get({__MODULE__, :quiet_kept}), box} do
       {{quiet, files}, %{} = box} when not is_map_key(box, "text") ->
         # the box is the hub's (its quiet files along): the hub's words, not a kept box's
         Process.put({__MODULE__, :merged}, true)
@@ -2194,6 +2334,45 @@ defmodule WaitHook do
     if sig = :persistent_term.get({__MODULE__, :sigterm}, nil),
       do: end_kept(box, ctx, files, "#{sig} while delivering", Process.get({__MODULE__, :rest_file}))
 
+    case changed(ctx) do
+      nil -> print(out, box, ctx, files, {shown, kept, files_done, unconfirmed})
+      why -> not_given(ctx, why)
+    end
+  end
+
+  # Lines said `if_idle`, just before they are printed: why not to, when the session no longer does
+  # what this listener said of it (it began a turn, or its turn ended, or may have since); nil when
+  # it does, and for any other delivery.
+  defp changed(%{for: said} = ctx) do
+    case {said, HubIdle.state(ctx.session, ctx.id, ctx.turn_at)} do
+      {"turn", :turn} -> if not in_turn?(ctx), do: "its tool call was too long ago to be sure of the turn"
+      {"idle", :idle} -> nil
+      {_said, now} -> "the session changed (#{now})"
+    end
+  end
+
+  defp changed(_ctx), do: nil
+
+  # Not printed then: the hub is told that none was shown, keeps them and takes the wake back, and
+  # this listener waits on.
+  defp not_given(ctx, why) do
+    if f = Process.delete({__MODULE__, :rest_file}), do: File.rm(f)
+    Process.delete({__MODULE__, :merged})
+    Next.ack([])
+    :persistent_term.put({__MODULE__, :delivering}, false)
+    trace("a line said --if-idle not given: #{why}")
+
+    # one that came while `:delivering` said to leave it to this process
+    if sig = :persistent_term.get({__MODULE__, :sigterm}, nil) do
+      release(ctx)
+      trace("ended: #{sig}")
+      System.halt(0)
+    end
+
+    :again
+  end
+
+  defp print(out, box, ctx, files, {shown, kept, files_done, unconfirmed}) do
     try do
       ctx.restore.()
     catch
@@ -2307,6 +2486,15 @@ defmodule WaitHook do
   # files are still in them). `rest_file`: this delivery's leftover, kept a moment ago; it is
   # part of `box`, so it goes once the whole box is safe (and stays if it cannot be).
   defp end_kept(box, ctx, files, why, rest_file \\ nil)
+
+  # Lines said `if_idle`: kept here, they would go along as quiet ones and their sender would be
+  # told that they were shown. Not confirmed, they stay the hub's, and so does the wake.
+  defp end_kept(_box, %{for: _} = ctx, _files, why, rest_file) do
+    if rest_file, do: File.rm(rest_file)
+    release(ctx)
+    trace("ended: #{why}; a line said --if-idle not given, nothing confirmed")
+    System.halt(0)
+  end
 
   # The hub's reminder: its requests were shown long ago, so nothing is kept. Not confirmed, it
   # comes again while they are open, the hub's quiet lines with it; kept lines are still in

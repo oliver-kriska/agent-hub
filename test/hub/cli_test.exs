@@ -3304,20 +3304,27 @@ defmodule Hub.CliTest do
     end
 
     # A hub whose welcome does not say it takes `re`: the client sends no tool line at all.
-    defp older_hub(name) do
+    defp older_hub(name, welcome \\ %{}) do
       test = self()
       sock = secret_dir(name, 0o700)
 
+      welcome =
+        Map.merge(
+          %{"type" => "welcome", "name" => "w", "kind" => "session", "host" => "h"},
+          welcome
+        )
+
       fake_hub(sock, fn s ->
         {:ok, _attach} = :gen_tcp.recv(s, 0, child_wait_ms())
-        :gen_tcp.send(s, ~s({"type":"welcome","name":"w","kind":"session","host":"h"}\n))
+        :gen_tcp.send(s, JSON.encode!(welcome) <> "\n")
 
         Stream.repeatedly(fn -> :gen_tcp.recv(s, 0, 30_000) end)
         |> Stream.take_while(&match?({:ok, _}, &1))
         |> Enum.each(fn {:ok, line} ->
           case JSON.decode(line) do
-            {:ok, %{"type" => "tool", "name" => tool, "ref" => ref}} ->
+            {:ok, %{"type" => "tool", "name" => tool, "ref" => ref} = msg} ->
               send(test, {:older_hub_tool, tool})
+              send(test, {:older_hub_args, msg["args"]})
 
               :gen_tcp.send(
                 s,
@@ -3454,6 +3461,67 @@ defmodule Hub.CliTest do
       end
 
       refute_received {:older_hub_tool, _}
+    end
+
+    test "an older hub: say --if-idle goes as a quiet line where it can, and is refused where it would wake (CLI)" do
+      sock = older_hub("old-hub-idle")
+      assert {"", err, 1} = hub_apart(["--as", "w", "say", "x", "fyi", "--if-idle"], sock)
+      assert err =~ "the running hub is a build without quiet lines"
+      assert err =~ "nothing was sent"
+      refute_received {:older_hub_tool, _}
+
+      sock = older_hub("old-hub-idle2", %{"quiet_lines" => true})
+      assert {_, err, 0} = hub_apart(["--as", "w", "say", "x", "fyi", "--if-idle"], sock)
+      assert err =~ "a build without --if-idle (if_idle), so this went as a quiet line"
+      assert_received {:older_hub_args, args}
+      assert args == %{"to" => "x", "text" => "fyi", "quiet" => true}
+
+      # on any other command it is refused, never dropped, and so is one with --quiet
+      for args <- [["ask", "x", "q"], ["post", "#c", "t"], ["mcp"]] do
+        assert {_, err, 2} = hub_apart(["--as", "w" | args] ++ ["--if-idle"], sock)
+        assert err =~ "--if-idle is an option of say only"
+      end
+
+      both = ["--as", "w", "say", "x", "fyi", "--if-idle", "--quiet"]
+      assert {_, err, 2} = hub_apart(both, sock)
+      assert err =~ "say takes either --quiet"
+      refute_received {:older_hub_args, _}
+    end
+
+    test "tell with if_idle over MCP: the reason with a hub that knows it, a quiet line and a warning with one that does not" do
+      tell = fn port, id, args ->
+        Port.command(port, rpc_line(id, "tools/call", %{"name" => "tell", "arguments" => args}))
+        r = await_line(port, &(&1["id"] == id))["result"]
+        {hd(r["content"])["text"], r["isError"]}
+      end
+
+      _receiver = attach("idle-x")
+      port = mcp_port("idle-mcp", Hub.Socket.socket_path())
+      args = %{"to" => "idle-x", "text" => "fyi", "if_idle" => true}
+      assert {text, false} = tell.(port, 11, args)
+      assert text =~ ~r/line sent, if idle: \d+ to idle-x/
+      assert text =~ "nothing in idle-x can tell the hub now whether it sits idle"
+      refute text =~ "build without"
+      assert {text, true} = tell.(port, 12, Map.put(args, "quiet", true))
+      assert text =~ "not both; nothing was sent"
+
+      sock = older_hub("old-hub-tell", %{"quiet_lines" => true})
+      old = mcp_port("w", sock)
+      assert {text, false} = tell.(old, 11, args)
+      assert text =~ "so this went as a quiet line: it wakes nobody"
+      assert_received {:older_hub_args, sent}
+      assert sent == %{"to" => "idle-x", "text" => "fyi", "quiet" => true}
+
+      # neither is guessed at when it is no boolean: an older hub would ignore it and wake
+      older = mcp_port("w", older_hub("old-hub-tell2"))
+
+      for port <- [port, old, older], key <- ["if_idle", "quiet"] do
+        args = %{"to" => "idle-x", "text" => "fyi", key => "true"}
+        assert {text, true} = tell.(port, 13, args)
+        assert text == "`#{key}` must be true or false; nothing was sent"
+      end
+
+      refute_received {:older_hub_args, _}
     end
 
     test "an older hub: ask --session is refused before anything is sent (CLI)" do

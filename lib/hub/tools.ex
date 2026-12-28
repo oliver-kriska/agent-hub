@@ -28,6 +28,13 @@ defmodule Hub.Tools do
 
   @max_wait 600
 
+  # What a listener that can look (`HubIdle` in priv/hub/client/claude_code.exs) says of its
+  # session with each wait, for lines said `if_idle` (`idle_line/4`); and those a look ends with
+  # that bring none, with the hub's own "cap" (`Hub.Presence.if_idle/3`).
+  @idle_said ~w(ask idle turn busy question shell unknown withheld)
+  @idle_final ~w(cap busy question shell withheld unknown)
+  @look "a line waits for an idle session: look"
+
   def names, do: ~w(agents ask inbox answer cancel note progress hold status whoami post channel)
 
   @read_only ~w(agents whoami status channel)
@@ -889,6 +896,14 @@ defmodule Hub.Tools do
        when name in @sending,
        do: {:reply, text <> mail_waiting(ep), false, extra}
 
+  defp with_mail({:async, fun}, name, %{kind: "session"} = ep) when name in @sending do
+    {:async,
+     fn ->
+       {text, error?} = fun.()
+       {if(error?, do: text, else: text <> mail_waiting(ep)), error?}
+     end}
+  end
+
   defp with_mail(reply, _name, _ep), do: reply
 
   # the tool's own work is done: a failed read here only leaves the hint out
@@ -1049,11 +1064,15 @@ defmodule Hub.Tools do
 
   # `to` a name or a list of names: one line each, all sent or none. `quiet: true`: the lines
   # wake nobody (`Hub.say/2`); the reply says when they arrive, and no warning about a wake.
+  # `if_idle: true`: quiet lines that may wake a session that sits idle; the reply says what
+  # became of each (`idle_sent/3`). A client sends `quiet` with it, for a hub that knows only that.
   # `re`: the call it is about; `to` may then be left out (that call's other party).
   def handle("say", args, ep) do
     re = id_arg(selector(args["re"], ep))
     tos = args["to"] |> List.wrap() |> Enum.reject(&(re != nil and &1 == ""))
     quiet? = args["quiet"] == true
+    if_idle? = args["if_idle"] == true
+    asked_at = System.monotonic_time(:millisecond)
 
     attrs = %{
       from: %{
@@ -1064,11 +1083,14 @@ defmodule Hub.Tools do
       },
       body: args["text"],
       quiet: quiet?,
+      if_idle: if_idle?,
       re_call_id: re
     }
 
     with true <- Enum.all?(tos, &is_binary/1) || {:error, "`to` must be names"},
          true <- args["quiet"] in [nil, true, false] || {:error, "`quiet` must be true or false"},
+         true <-
+           args["if_idle"] in [nil, true, false] || {:error, "`if_idle` must be true or false"},
          {:ok, lines} <- Hub.say(attrs, tos) do
       Hub.show_lines(lines)
 
@@ -1076,43 +1098,23 @@ defmodule Hub.Tools do
         Enum.map_join(lines, ", ", &"#{&1.id} to #{&1.to_name}") <>
           if(re, do: " (about call #{re})", else: "")
 
-      if quiet? do
-        # a Codex push session gets none along (each event a turn of its own): its `inbox` alone
-        {codex, others} =
-          lines
-          |> Enum.map(& &1.to_name)
-          |> Enum.uniq()
-          |> Enum.split_with(&Hub.Presence.codex_push_only?(&1, "line"))
+      cond do
+        # off the connection's process: the listeners asked answer within a moment
+        if_idle? ->
+          {:async, fn -> {idle_sent(lines, sent, asked_at), false} end}
 
-        # a Codex session nothing reaches now (a plain `codex`, whose thread's MCP server has no
-        # push; a `codex --no-daemon` offline or reconnecting): no delivery takes it along, it
-        # is only counted (its hook at the next prompt, the count in its next event)
-        {counted, others} = Enum.split_with(others, &codex_unreached?/1)
+        quiet? ->
+          {:reply,
+           "quiet line sent: #{sent}. It wakes nobody: #{quiet_arrives(lines)}, and is listed " <>
+             "for a day. It owes no answer; `status ID` shows when it was shown.", false}
 
-        arrives =
-          if(others == [],
-            do: [],
-            else: ["it arrives with #{Enum.join(others, ", ")}'s next delivery or inbox read"]
-          ) ++
-            Enum.map(
-              codex,
-              &"#{&1} is a Codex session, which gets no quiet line along: it sees it at its next `inbox` read"
-            ) ++
-            Enum.map(
-              counted,
-              &"#{&1} is a Codex session nothing reaches now: it is only told how many lines wait, and sees it at its next `inbox` read"
-            )
+        true ->
+          warning = lines |> Enum.map(&unheard_line/1) |> Enum.reject(&is_nil/1) |> Enum.join(" ")
 
-        {:reply,
-         "quiet line sent: #{sent}. It wakes nobody: #{Enum.join(arrives, "; ")}, and is listed " <>
-           "for a day. It owes no answer; `status ID` shows when it was shown.", false}
-      else
-        warning = lines |> Enum.map(&unheard_line/1) |> Enum.reject(&is_nil/1) |> Enum.join(" ")
-
-        reply_warned(
-          "line sent: #{sent}. It owes no answer; `status ID` shows when it was shown.",
-          if(warning == "", do: nil, else: warning)
-        )
+          reply_warned(
+            "line sent: #{sent}. It owes no answer; `status ID` shows when it was shown.",
+            if(warning == "", do: nil, else: warning)
+          )
       end
     else
       {:error, reason} -> {:reply, reason, true}
@@ -1162,18 +1164,37 @@ defmodule Hub.Tools do
   # `idle_s` (Claude Code's hook listener sends it where reminders are on: how long its session
   # has sat idle): with nothing new, the session is reminded of a request it left open
   # (`reminder/4`). `idle` "unknown" instead: it cannot tell, which the doctor counts.
+  #
+  # `if_idle` (the same listener): it can look whether its session sits idle, and what it saw
+  # (`idle_line/4`).
   def handle("inbox", args, ep) do
     Hub.Presence.idle_unknown(args["idle"] == "unknown")
-    inbox = Hub.inbox(ep.name, Hub.Numbers.of(ep))
+    number = Hub.Numbers.of(ep)
     ms = wait_ms(args)
     since = since(args["since"])
-    wait = %{type: :any, new_only: args["new_only"] == true, since: since}
+    said = if ms > 0 and args["if_idle"] in @idle_said, do: args["if_idle"]
+    # before the read: a line said meanwhile is in it, or its sender finds this listener to ask
+    Hub.Presence.if_idle(ep.name, number, said)
+    inbox = Hub.inbox(ep.name, number)
+
+    wait = %{
+      type: :any,
+      new_only: args["new_only"] == true,
+      since: since,
+      if_idle: said not in [nil, "withheld"]
+    }
 
     if ms > 0 do
       case hand_over(inbox, since, ep) do
-        :nothing -> reminder(inbox, since, int(args["idle_s"]), ep) || {:wait, wait, ms, []}
-        {:capped, free_in} -> {:wait, Map.put(wait, :capped, free_in), ms, []}
-        handed -> handed
+        :nothing ->
+          reminder(inbox, since, int(args["idle_s"]), ep) || idle_line(said, inbox, since, ep) ||
+            {:wait, wait, ms, []}
+
+        {:capped, free_in} ->
+          {:wait, Map.put(wait, :capped, free_in), ms, []}
+
+        handed ->
+          handed
       end
     else
       {:inbox, inbox_text(inbox), inbox}
@@ -1775,12 +1796,14 @@ defmodule Hub.Tools do
 
       %Call{status: "said", from_name: from, to_name: to} = c when ep.name in [from, to] ->
         shown = Hub.line_shown_at(c)
+        marks = Hub.line_marks(c)
 
         view =
           c
           |> Hub.call_view()
           |> Map.merge(%{kind: "line", frame: Hub.frame_line(c)})
-          |> Map.merge(line_shown_view(shown, c.deadline_at, Hub.quiet_line?(c)))
+          |> Map.merge(line_shown_view(shown, c.deadline_at, marks.quiet))
+          |> Map.merge(idle_view(c, shown, marks.if_idle))
 
         status_reply(view, c, ep, reason)
 
@@ -2252,29 +2275,207 @@ defmodule Hub.Tools do
          [_ | _] = due <- Hub.still_open(ep.name, Hub.Numbers.of(ep), after_s),
          woke when woke != nil <- counted_wake(Hub.WakeCap.take(key, ep.name)),
          true <- Hub.WakeCap.reminder?(Hub.idle_reminder_gap_ms()) || give_back(key, woke) do
-      batch =
-        Map.merge(inbox, %{
-          requests: [],
-          notes: [],
-          more: false,
-          wait_since: since,
-          reminded: due,
-          idle_s: idle_s
-        })
-
-      batch =
-        case woke do
-          {:token, token} -> Map.put(batch, :wake_counted, {key, token})
-          :free -> batch
-        end
-
-      {:inbox, inbox_text(batch), batch}
+      own_batch(inbox, since, key, woke, %{reminded: due, idle_s: idle_s})
     else
       _ -> nil
     end
   end
 
   defp reminder(_inbox, _since, _idle_s, _ep), do: nil
+
+  # What the hub hands a wait of its own accord, with nothing new: EXTRA, and the quiet lines
+  # that wait. `woke` as `counted_wake/1` has it.
+  defp own_batch(inbox, since, key, woke, extra) do
+    batch =
+      inbox
+      |> Map.merge(%{requests: [], notes: [], more: false, wait_since: since})
+      |> Map.merge(extra)
+
+    batch =
+      case woke do
+        {:token, token} -> Map.put(batch, :wake_counted, {key, token})
+        :free -> batch
+      end
+
+    {:inbox, inbox_text(batch), batch}
+  end
+
+  # What a wait says of its session (`@idle_said`). "ask": its listener has not looked; it looks
+  # only when a line said `if_idle` waits, so the hub answers with `look_text/0` then, and the
+  # next wait says what it saw. "idle": the session sits idle now. "turn": it is in a turn, and
+  # this listener was started by a tool call of it whose hook text is shown. The others get
+  # none: in a turn ("busy"), a question open to its user, a shell command, a file that does not
+  # say, or a listener whose text Claude Code may withhold.
+
+  @doc "What ends a wait that said `if_idle` when a line said so waits: its client looks now."
+  def look_text, do: @look
+
+  # The lines said `if_idle` that wait, with the other quiet ones, to a session that may be woken
+  # with them now: a wake, counted, to an idle one; none to one at a hook of its turn. Marked
+  # once the listener confirms: it looks again first, and confirms none when its session changed.
+  # Nil: none waits, not now, or the cap is full (the next wait asks again).
+  defp idle_line(said, inbox, since, ep) when said in ~w(ask idle turn) do
+    if Enum.any?(Map.get(inbox, :lines, []), & &1.if_idle) do
+      if said == "ask", do: {:reply, @look, false}, else: idle_batch(said, inbox, since, ep)
+    end
+  end
+
+  defp idle_line(_said, _inbox, _since, _ep), do: nil
+
+  defp idle_batch(said, inbox, since, ep) do
+    key = Hub.WakeCap.key(ep)
+    # two sessions of one name may both sit idle with a line bound to neither: one gets it
+    lines = Enum.filter(inbox.lines, &claim_line/1)
+    any? = Enum.any?(lines, & &1.if_idle)
+
+    woke =
+      cond do
+        not any? -> nil
+        said == "turn" -> :free
+        true -> counted_wake(Hub.WakeCap.take(key, ep.name))
+      end
+
+    if woke do
+      own_batch(inbox, since, key, woke, %{lines: lines, if_idle: true})
+    else
+      Enum.each(lines, &let_go/1)
+      if any?, do: Hub.Presence.if_idle(ep.name, Hub.Numbers.of(ep), "cap")
+      nil
+    end
+  end
+
+  # Held by this connection until its listener confirms or it ends, as an answer an `ask` to
+  # several shows is (`Hub.HeldAnswers`: call ids, and a line is a call).
+  defp claim_line(line), do: match?({:ok, _}, Registry.register(Hub.HeldAnswers, line.id, nil))
+
+  @doc "The lines of a batch of `if_idle` ones, no longer held by this connection."
+  def let_go(%{if_idle: true, lines: lines}), do: Enum.each(lines, &let_go/1)
+  def let_go(%Call{id: id}), do: Registry.unregister(Hub.HeldAnswers, id)
+  def let_go(_batch), do: :ok
+
+  # The reply to a line said `if_idle`: whether each receiver was shown it at once, or why it
+  # waits. Its listener looks within milliseconds of the line; one that has not said what it
+  # saw after `Hub.idle_told_ms/0` is not waited for.
+  defp idle_sent(lines, sent, asked_at) do
+    told = Enum.map(lines, &{&1, idle_told(&1, asked_at)})
+    waiting = for {line, why} <- told, is_binary(why), do: {line, why}
+    shown = for {line, :shown} <- told, do: line.to_name
+
+    said =
+      if(shown == [], do: [], else: ["#{Enum.join(shown, ", ")} was shown it"]) ++
+        if waiting == [],
+          do: [],
+          else: [
+            "it waits as a quiet line, waking nobody now (#{Enum.map_join(waiting, "; ", &elem(&1, 1))}): " <>
+              "#{waiting |> Enum.map(&elem(&1, 0)) |> quiet_arrives()}, and is listed for a day"
+          ]
+
+    "line sent, if idle: #{sent}. #{said |> Enum.join("; ") |> String.replace_prefix("it ", "It ")}. " <>
+      "It owes no answer; `status ID` shows when it was shown, or why it still waits."
+  rescue
+    # the line is said: a failed read here only leaves out what became of it. An error would have
+    # its sender say it again.
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.warning("hub: reading what became of line #{sent} failed: #{Exception.message(e)}")
+
+      "line sent, if idle: #{sent}. What became of it could not be read; do not send it again: " <>
+        "`status ID` shows it. It owes no answer."
+  end
+
+  defp idle_told(line, asked_at) do
+    said =
+      with [] <- Hub.Presence.idle_said(line.to_name, line.to_session) do
+        # a listener's word is gone for a moment while it says a new one
+        Process.sleep(20)
+        Hub.Presence.idle_said(line.to_name, line.to_session)
+      end
+
+    looked? =
+      Enum.all?(said, &(&1.said == "withheld" or (&1.said in @idle_final and &1.at >= asked_at)))
+
+    cond do
+      Hub.line_shown_at(line) ->
+        :shown
+
+      looked? or System.monotonic_time(:millisecond) - asked_at > Hub.idle_told_ms() ->
+        idle_why(line.to_name, said)
+
+      true ->
+        Process.sleep(20)
+        idle_told(line, asked_at)
+    end
+  end
+
+  # Why a line said `if_idle` waits, from what its receiver's listeners said.
+  defp idle_why(name, []) do
+    if Hub.Presence.online?(name),
+      do:
+        "nothing in #{name} can tell the hub now whether it sits idle: only the hook listener of " <>
+          "a Claude Code session can, while it listens",
+      else: "#{name} is not connected"
+  end
+
+  defp idle_why(name, said) do
+    words = Enum.map(said, & &1.said)
+
+    case Enum.find(@idle_final, &(&1 in words)) do
+      "cap" ->
+        "the wake cap of #{name} is full: it is given it once a wake is free"
+
+      "busy" ->
+        "#{name} is busy (in a turn, or a subagent of it still works): it is shown it after a tool " <>
+          "call of its turn, or once it sits idle"
+
+      "question" ->
+        "#{name} has a question open to its user"
+
+      "shell" ->
+        "#{name} runs a shell command"
+
+      "withheld" ->
+        "Claude Code may withhold what the listener of #{name} prints now: it is shown it after " <>
+          "another tool call, or when the turn ends"
+
+      "unknown" ->
+        "the listener of #{name} cannot tell whether it sits idle"
+
+      nil ->
+        if Enum.any?(words, &(&1 in ~w(idle turn))),
+          do: "#{name} is being given it now",
+          else: "the listener of #{name} has not said yet whether it sits idle"
+    end
+  end
+
+  # When quiet lines arrive, by receiver.
+  defp quiet_arrives(lines) do
+    # a Codex push session gets none along (each event a turn of its own): its `inbox` alone
+    {codex, others} =
+      lines
+      |> Enum.map(& &1.to_name)
+      |> Enum.uniq()
+      |> Enum.split_with(&Hub.Presence.codex_push_only?(&1, "line"))
+
+    # a Codex session nothing reaches now (a plain `codex`, whose thread's MCP server has no
+    # push; a `codex --no-daemon` offline or reconnecting): no delivery takes it along, it
+    # is only counted (its hook at the next prompt, the count in its next event)
+    {counted, others} = Enum.split_with(others, &codex_unreached?/1)
+
+    arrives =
+      if(others == [],
+        do: [],
+        else: ["it arrives with #{Enum.join(others, ", ")}'s next delivery or inbox read"]
+      ) ++
+        Enum.map(
+          codex,
+          &"#{&1} is a Codex session, which gets no quiet line along: it sees it at its next `inbox` read"
+        ) ++
+        Enum.map(
+          counted,
+          &"#{&1} is a Codex session nothing reaches now: it is only told how many lines wait, and sees it at its next `inbox` read"
+        )
+
+    Enum.join(arrives, "; ")
+  end
 
   # false: no reminder now
   defp give_back(key, woke) do
@@ -2300,6 +2501,8 @@ defmodule Hub.Tools do
     }
   end
 
+  # lines said `if_idle`, for the listener alone: it looks once more before it prints them
+  defp reminder_view(%{if_idle: true}), do: %{if_idle: true}
   defp reminder_view(_batch), do: %{}
 
   # What other names started: requests, notes, cancels, lines and holds new to the session.
@@ -2573,7 +2776,8 @@ defmodule Hub.Tools do
       # the call it is about, sent by either side
       |> maybe_put(:re, c.re_call_id)
 
-    if c.quiet, do: Map.put(view, :quiet, true), else: view
+    view = if c.quiet, do: Map.put(view, :quiet, true), else: view
+    if c.if_idle, do: Map.put(view, :if_idle, true), else: view
   end
 
   # Each item carries its own short rule, ahead of its question (`about` sorts first): a
@@ -3234,11 +3438,28 @@ defmodule Hub.Tools do
 
   defp line_shown_view(shown, _until, false), do: %{shown_at: shown}
 
+  # one said `if_idle`: also why it still waits, while it does
+  defp idle_view(_call, _shown, false), do: %{}
+
+  defp idle_view(c, shown, true) do
+    if is_nil(shown) and DateTime.compare(c.deadline_at, DateTime.utc_now()) == :gt,
+      do: %{
+        if_idle: true,
+        waits: idle_why(c.to_name, Hub.Presence.idle_said(c.to_name, c.to_session))
+      },
+      else: %{if_idle: true}
+  end
+
   # A Codex session nothing reaches now (`say --quiet`'s reply): nothing of it takes lines, and
-  # its endpoint's harness is codex. No delivery takes a quiet line along there.
+  # its endpoint's harness is codex. No delivery takes a quiet line along there. The line is said
+  # by then: a failed read only leaves this out of the reply.
   defp codex_unreached?(name) do
     Hub.Presence.listening(name, "line") == "none" and
       match?(%Endpoint{harness: "codex"}, Hub.repo().get_by(Endpoint, name: name))
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.warning("hub: reading the harness of #{name} failed: #{Exception.message(e)}")
+      false
   end
 
   # The `say` warning when nothing in the receiving session takes lines now: no push that

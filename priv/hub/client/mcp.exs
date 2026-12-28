@@ -142,7 +142,8 @@ defmodule HubMcp do
                     "description" => "A session's name from `agents`, or a list of names. Required, except with `re`."},
           "text" => %{"type" => "string"},
           "re" => %{"type" => "integer", "description" => "The call this line is about, one of yours or one sent to you. Leave `to` out: it goes to that call's other side."},
-          "quiet" => %{"type" => "boolean", "description" => "true: it wakes nobody, and arrives with the receiver's next delivery or inbox read."}}}},
+          "quiet" => %{"type" => "boolean", "description" => "true: it wakes nobody, and arrives with the receiver's next delivery or inbox read."},
+          "if_idle" => %{"type" => "boolean", "description" => "true: it wakes a Claude Code session that sits idle now, and reaches one in a turn inside or after that turn. For any other session, or in doubt, it is a quiet line; the result says which and why. Not with `quiet`."}}}},
       %{"name" => "inbox", "description" => "Read requests, answers, withdrawals and other mail now. To wait for new mail, call once with `wait_seconds: 50` instead of polling. A request you already got does not end the wait.",
         "inputSchema" => %{"type" => "object", "properties" => %{"wait_seconds" => wait}}},
       %{"name" => "answer", "description" => "Answer a request addressed to you. `text` is the whole answer: the caller sees nothing else of your work. Not done yet is no answer: use `progress`, or `hold` when your user must decide. A request that expired in the last days can still be answered.",
@@ -818,6 +819,8 @@ defmodule HubMcp do
             ref = "m#{state.next}"
             args = p["arguments"] || %{}
             refusal = is_map(args) && HubCli.re_refusal(HubCli.hub_tool(p["name"]), args)
+            {args, only_quiet} = HubCli.idle_args(HubCli.hub_tool(p["name"]), args)
+            state = if only_quiet, do: put_in(state.warnings[ref], only_quiet), else: state
             hook = p["name"] == "inbox" and is_map(args) and args["wait_seconds"] && HubListen.hook_for(state.socket, state.name)
             # a hub with `front_wait` gives what comes to this wait alone, and to the session's own
             # hook listener once this one is gone (`front`)

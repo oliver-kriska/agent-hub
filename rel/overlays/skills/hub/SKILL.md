@@ -259,7 +259,9 @@ Then:
   nobody asked for. `say --re ID "text"` is one about a call, yours or one sent to you, and goes
   to its other side. Never `ask` with "no answer needed": that call stays open, counts to your
   20 and is listed as owed by its receiver. Send a line only when its receiver has a use for it:
-  it wakes them. `--quiet` (MCP: `quiet`) wakes nobody.
+  it wakes them. `--quiet` (MCP: `quiet`) wakes nobody. `--if-idle` (MCP: `if_idle`) is for news
+  that is worth a turn only to a receiver with nothing to do: a Claude Code session that sits idle
+  is woken with it, for any other it wakes nobody, and the reply says which.
 - A `cancelled` item means the caller withdrew the request. Stop working on it; an answer is
   no longer accepted.
 - A `line` (an event, or `lines` in `inbox` and `next`) is a message from a hub name that owes

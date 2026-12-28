@@ -259,6 +259,52 @@ defmodule Hub.Presence do
   @doc "How many connections said so (`idle_unknown/1`)."
   def idle_unknown, do: length(lookup(:idle_unknown))
 
+  @doc """
+  What this connection's listener last said of its session, for lines said `if_idle`
+  (`Hub.say/2`): the word its wait sent (`Hub.Tools`, `inbox`), or "cap" from the hub. "ask"
+  says only that it can look, so it keeps the reason said before; nil: it cannot, or no longer
+  waits this way. "idle" and "turn" were for the wait that said them alone. Gone with the
+  connection.
+  """
+  def if_idle(name, number, said) do
+    key = {:if_idle, name}
+    here = for {pid, v} <- lookup(key), pid == self(), v.number == number, do: v
+
+    unless said == "ask" and Enum.any?(here, &(&1.said not in ~w(idle turn))) do
+      Registry.unregister(__MODULE__, key)
+
+      if said do
+        at = System.monotonic_time(:millisecond)
+        Registry.register(__MODULE__, key, %{number: number, said: said, at: at})
+      end
+    end
+
+    :ok
+  end
+
+  @doc """
+  What the listeners of `name` that a line for session `to` (nil: not bound) can reach said of
+  their sessions (`if_idle/3`): `[%{said, at}]`, `at` in monotonic ms.
+  """
+  def idle_said(name, to) do
+    for {_pid, %{number: n} = v} <- lookup({:if_idle, name}),
+        for?(to || :bind, n, nil),
+        do: Map.take(v, [:said, :at])
+  end
+
+  @doc """
+  A line said `if_idle` waits for `name`, session `to`: each listener there that can look is
+  told to (`Hub.Conn` ends its open wait with that word; one between two waits finds the line
+  at its next).
+  """
+  def ask_idle(name, to) do
+    for {pid, %{number: n}} <- lookup({:if_idle, name}),
+        for?(to || :bind, n, nil),
+        do: send(pid, :ask_idle)
+
+    :ok
+  end
+
   # Separate from listeners: the task watching a call never takes an offer, even when the
   # session's listener reads and marks it before the task gets to run. No event text crosses.
   def watch_status(name, number, id) do
@@ -645,6 +691,7 @@ defmodule Hub.Presence do
   def leave(name) do
     Registry.unregister(__MODULE__, {:front, name})
     Registry.unregister(__MODULE__, {:waiting, name})
+    Registry.unregister(__MODULE__, {:if_idle, name})
     Registry.unregister(__MODULE__, name)
   end
 

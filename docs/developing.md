@@ -266,16 +266,32 @@ the receiving session once per hold. The count lives in memory: a hub restart fo
 **The idle reminder.** Off as built (`idle_reminders` in config/config.exs); `hub listen reminders
 on|off` writes the user's choice beside the listen-off list. Where it is on, the hook's listener
 sends how long its session has sat idle (`idle_s`) with each wait, or `idle: "unknown"`, read from
-Claude Code's undocumented `sessions/PID.json` (`HubIdle`); where it is off, that file is not
-opened. With nothing new for that session, the hub names the requests bound to it that it left
+Claude Code's undocumented `sessions/PID.json` (`HubIdle`); where it is off, that file is
+opened only for an if-idle line (below). With nothing new for that session, the hub names the requests bound to it that it left
 open, once each and without their text (`Hub.still_open/3`, event `reminded`, written when the
 listener confirms), as one wake, at most one in 10 s over all sessions. A client that sends no
 `idle_s` gets none, and an older hub ignores it. (`test/hub/idle_reminder_test.exs`)
 
+**An if-idle line** (`hub say --if-idle`, `tell` with `if_idle`) is stored as a quiet line with one
+more mark, so a sweep, an older hub or an older listener can only treat it as quiet. Its text leaves
+the hub on evidence alone. A Claude Code hook's listener says with each wait that it can look
+(`if_idle: "ask"`); when a line waits, the hub ends that wait with one fixed sentence, the listener
+reads `sessions/PID.json`, and its next wait says what it saw. "idle" gets the line, as one wake;
+"turn" gets it with no wake counted, and only a listener armed by a shown tool call of the main
+conversation says that, in the 3 s after the call (the file says "busy" for a background subagent
+too, so it cannot tell that the turn still runs); any other word gets nothing, and is what the
+sender and `status` are told. The listener looks again before it prints. When the session has
+changed, or the 3 s are over, it confirms nothing (`shown: []`): the line stays with the hub, and
+the wake is given back. Until it confirms, no `inbox` and no other delivery lists the line.
+A listener that finds its session in a turn leaves a mark for the hook of the next tool call,
+which takes over from it. Every other client sends no such word, and its lines stay quiet.
+(`Hub.Tools`, `idle_line/4`; `WaitHook`; `test/hub/if_idle_line_test.exs` and "a line said
+--if-idle" in `test/hub/wait_hook_test.exs`)
+
 **The hook's fast path.** In a Claude Code session, `hub wait-hook --rearm` runs after every
-tool call, and has work only after the session's listener delivered something, or while one is
-armed that can only say that mail waits (after a tool whose hook text Claude Code may withhold);
-the listener leaves a mark for that. The release's `bin/hub` looks for that mark first, with shell builtins
+tool call, and has work only after the session's listener delivered something, while one is
+armed that can only say that mail waits (after a tool whose hook text Claude Code may withhold),
+or while one has an if-idle line for the running turn; the listener leaves a mark for that. The release's `bin/hub` looks for that mark first, with shell builtins
 only. With no mark it starts nothing, which takes about 5 ms instead of a runtime's 150. When
 it does start the client, it starts the runtime directly, without the release's start
 scripts, and with tables and schedulers sized for a client. Anything not as expected goes the

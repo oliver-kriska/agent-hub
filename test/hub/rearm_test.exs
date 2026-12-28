@@ -141,8 +141,45 @@ defmodule Hub.RearmTest do
     assert HubRearm.claim(sock, nil, true) == :none
   end
 
+  test "the mark of a listener with a line for the running turn: over no other mark, left as a notice's is",
+       %{sock: sock, me: me} do
+    mark = HubRearm.path(sock, me.pid)
+    assert HubRearm.mark(sock, me, 0, :line, 1_700_000_000_000) == :ok
+    assert %{"line" => true, "count" => 0} = written = JSON.decode!(File.read!(mark))
+    refute Map.has_key?(written, "noticed")
+    assert File.ls!(HubRearm.dir(sock)) == ["#{me.pid}"]
+
+    # a hook that takes over from no listener only reads it; the next one takes it
+    assert HubRearm.claim(sock, me.pid, true) == :left_line
+    assert HubRearm.claim(sock, me.pid) == {:ok, 0, :line, 1_700_000_000_000}
+    assert HubRearm.claim(sock, me.pid) == :none
+
+    # a mark that is there says more: the count of deliveries, or a notice. It stays
+    for {count, noticed} <- [{4, false}, {2, true}] do
+      :ok = HubRearm.mark(sock, me, count, noticed)
+      assert HubRearm.mark(sock, me, 0, :line, 1_700_000_000_000) == :ok
+      assert File.ls!(HubRearm.dir(sock)) == ["#{me.pid}"]
+      assert HubRearm.claim(sock, me.pid) == {:ok, count, noticed, nil}
+    end
+
+    # so of the hooks of calls that end at the same moment, the main conversation's finds it,
+    # whichever looks first
+    for _round <- 1..100 do
+      :ok = HubRearm.mark(sock, me, 0, :line)
+      lookers = for _ <- 1..4, do: Task.async(fn -> looks(sock, me.pid) end)
+      assert HubRearm.claim(sock, me.pid) == {:ok, 0, :line, nil}
+      assert Enum.all?(Task.await_many(lookers))
+    end
+
+    # a delivery's mark goes over it
+    :ok = HubRearm.mark(sock, me, 0, :line)
+    :ok = HubRearm.mark(sock, me, 1)
+    assert HubRearm.claim(sock, me.pid) == {:ok, 1, false, nil}
+  end
+
   defp looks(sock, pid),
-    do: Enum.all?(1..20, fn _ -> HubRearm.claim(sock, pid, true) in [:left, :none] end)
+    do:
+      Enum.all?(1..20, fn _ -> HubRearm.claim(sock, pid, true) in [:left, :left_line, :none] end)
 
   test "the sweep: marks of sessions that are gone, or whose pid another process has, and old pieces go",
        %{sock: sock, me: me} do

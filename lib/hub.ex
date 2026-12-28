@@ -88,6 +88,9 @@ defmodule Hub do
   @doc "At most one reminder in this long, all sessions together (`Hub.WakeCap.reminder?/1`)."
   def idle_reminder_gap_ms, do: config()[:idle_reminder_gap_ms] || 10_000
 
+  @doc "How long a line said `if_idle` waits for its receivers' listeners to say what they saw, for its reply."
+  def idle_told_ms, do: config()[:idle_told_ms] || 1_000
+
   @doc "The longest wait between two timed delivery tries of one request (`request_backoff/1`)."
   def request_retry_cap_s, do: config()[:request_retry_cap_s] || 3_600
 
@@ -2647,6 +2650,13 @@ defmodule Hub do
   for another reason (a request, an answer, a line that is not quiet, pushed or handed to a
   wait) and with its next `inbox` read; it is listed for a day, as any line. Its `line`
   event's meta holds `quiet: true`.
+
+  With `if_idle: true` it is a quiet line that may wake a session that sits idle: its receiver's
+  listener, when it can tell, is asked to look (`Hub.Presence.ask_idle/2`), and only one that
+  then says that its session sits idle, or is at a hook of a turn that shows its text, is handed
+  it (`Hub.Tools`, `inbox`). Whatever else happens it stays a quiet line: `quiet: true` is in its
+  event's meta too, beside `if_idle: true`, so no sweep, older hub or older listener wakes
+  anyone with it.
   """
   def say(attrs, tos)
 
@@ -2720,11 +2730,13 @@ defmodule Hub do
           re_call_id: re && re.call.id
         })
 
-      quiet? = attrs[:quiet] == true
+      if_idle? = attrs[:if_idle] == true
+      quiet? = if_idle? or attrs[:quiet] == true
       meta = %{to: target.name, hop: hop, timeline: true}
       meta = if quiet?, do: Map.put(meta, :quiet, true), else: meta
+      meta = if if_idle?, do: Map.put(meta, :if_idle, true), else: meta
       insert_event(repo, line.id, "line", sender(from), body, Map.merge(meta, re_meta(line)))
-      {:ok, %{line | quiet: quiet?}}
+      {:ok, %{line | quiet: quiet?, if_idle: if_idle?}}
     end
   end
 
@@ -2767,6 +2779,9 @@ defmodule Hub do
   before this offer can show a line twice (harmless; a second `line_shown` is logged).
   """
   def show_lines(lines) do
+    # one said `if_idle` is not offered either: its receiver's listener is asked to look first
+    for l <- lines, l.if_idle, do: Hub.Presence.ask_idle(l.to_name, l.to_session)
+
     # a quiet line is offered to nobody: it goes along with the receiver's next delivery
     run = fn -> lines |> Enum.reject(& &1.quiet) |> Enum.each(&show_line_safely/1) end
 
@@ -2878,35 +2893,36 @@ defmodule Hub do
     {Enum.reverse(taken), length(taken) < length(lines)}
   end
 
+  # whether a line's own event has MARK (a JSON path) set
+  defmacrop line_says(id, mark) do
+    sql =
+      "EXISTS (SELECT 1 FROM hub_events e WHERE e.call_id = ? AND e.kind = 'line' " <>
+        "AND json_extract(e.meta, '#{mark}') = 1)"
+
+    quote do: fragment(unquote(sql), unquote(id))
+  end
+
   # `scope`: the reader's session number filter (`by_number`): a line a held `listen` claimed
   # for its conversation (`agy_wake/1`) is that conversation's; a reader without a number
   # sees every line, as before
-  # each with `quiet` set from its `line` event
-  # Loud lines first, then quiet ones, each oldest first: quiet lines pile up unseen by design,
-  # and in id order they would fill the listed count and bytes ahead of a newer loud line, which
-  # then would not be seen as new (a wait would sleep through it).
+  # each with `quiet` and `if_idle` set from its `line` event
+  # Loud lines first, then those said `if_idle`, then the other quiet ones, each oldest first:
+  # quiet lines pile up unseen by design, and in id order they would fill the listed count and
+  # bytes ahead of a newer loud line, which then would not be seen as new (a wait would sleep
+  # through it).
   defp unseen_lines(name, scope, which \\ :all) do
     repo().all(
       from c in scope.(unseen_lines_query(now(), which)),
         where: c.to_name == ^name,
         order_by: [
-          asc:
-            fragment(
-              "EXISTS (SELECT 1 FROM hub_events e WHERE e.call_id = ? AND e.kind = 'line' AND json_extract(e.meta, '$.quiet') = 1)",
-              c.id
-            ),
+          asc: line_says(c.id, "$.quiet"),
+          desc: line_says(c.id, "$.if_idle"),
           asc: c.id
         ],
         limit: @lines_listed + 1,
         select_merge: %{
-          quiet:
-            type(
-              fragment(
-                "EXISTS (SELECT 1 FROM hub_events e WHERE e.call_id = ? AND e.kind = 'line' AND json_extract(e.meta, '$.quiet') = 1)",
-                c.id
-              ),
-              :boolean
-            )
+          quiet: type(line_says(c.id, "$.quiet"), :boolean),
+          if_idle: type(line_says(c.id, "$.if_idle"), :boolean)
         }
     )
   end
@@ -2918,9 +2934,16 @@ defmodule Hub do
   """
   def quiet_lines(name, number) do
     {lines, _more} =
-      fit_lines(unseen_lines(name, &by_number(&1, :to_session, number, name), :quiet))
+      fit_unheld(unseen_lines(name, &by_number(&1, :to_session, number, name), :quiet))
 
     lines
+  end
+
+  # `fit_lines/1`, less the lines a listener is being given now: listed here too, a session would
+  # read them twice. They are back once it lets go of them.
+  defp fit_unheld(lines) do
+    {lines, more?} = fit_lines(lines)
+    {Enum.reject(lines, &held_answer?(&1.id)), more?}
   end
 
   @doc """
@@ -2941,17 +2964,19 @@ defmodule Hub do
       0
   end
 
-  @doc "Whether a line was said quiet (its `line` event's meta)."
-  def quiet_line?(%Call{status: "said", id: id}) do
-    repo().exists?(
-      from e in Event,
-        where:
-          e.call_id == ^id and e.kind == "line" and
-            fragment("json_extract(?, '$.quiet') = 1", e.meta)
-    )
+  @doc "A line's `quiet` and `if_idle` as its `line` event's meta has them (both false for a call)."
+  def line_marks(%Call{status: "said", id: id}) do
+    repo().one(
+      from c in Call,
+        where: c.id == ^id,
+        select: %{
+          quiet: type(line_says(c.id, "$.quiet"), :boolean),
+          if_idle: type(line_says(c.id, "$.if_idle"), :boolean)
+        }
+    ) || %{quiet: false, if_idle: false}
   end
 
-  def quiet_line?(_call), do: false
+  def line_marks(_call), do: %{quiet: false, if_idle: false}
 
   @doc """
   Quiet lines that went out along with another delivery: shown, as `taken/2` marks them. Called
@@ -3795,7 +3820,8 @@ defmodule Hub do
   @doc """
   An answer that a live `ask` to several holds until its result is shown (`Hub.Conn` keeps it
   in `Hub.HeldAnswers` until the ack or the release): no `inbox` lists it and no listener is
-  offered it. In a VM without the hub's tree (a mix task) nothing is held.
+  offered it. So too a line that a listener is being given because it was said `if_idle`
+  (`Hub.Tools`, `inbox`). In a VM without the hub's tree (a mix task) nothing is held.
   """
   def held_answer?(id),
     do: Process.whereis(Hub.HeldAnswers) != nil and Registry.lookup(Hub.HeldAnswers, id) != []
@@ -5628,7 +5654,7 @@ defmodule Hub do
     {lines, more_lines?} =
       if child?,
         do: {[], false},
-        else: fit_lines(unseen_lines(name, &by_number(&1, :to_session, number, name)))
+        else: fit_unheld(unseen_lines(name, &by_number(&1, :to_session, number, name)))
 
     %{
       requests: requests,

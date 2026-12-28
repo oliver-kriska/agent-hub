@@ -519,8 +519,10 @@ Known limits:
   - **Never** for a call held for its user's decision, one with a `progress` line or a hold in
     the last 30 minutes, a request whose text says no answer is needed, or a line; and none
     at all while the session waits for the answer to a call of its own.
-  - **How the hub knows.** Only while reminders are on, the hook's listener reads the session's
-    own file in Claude Code's config folder (`sessions/PID.json`) before each 15 s wait. It looks
+  - **How the hub knows.** While reminders are on, the hook's listener reads the session's
+    own file in Claude Code's config folder (`sessions/PID.json`) before each 15 s wait. (With
+    reminders off it reads that file only for a line said
+    [`--if-idle`](#speaking-on-the-hub-yourself-hub-say).) It looks
     at four things: which session the file is about, whether that session is idle, since when,
     and whether a question to its user is open. The hub is told only how many seconds the session
     has been idle, or that it cannot be told.
@@ -1968,6 +1970,7 @@ Without `--listen`, Antigravity only signals mail at its next model call or turn
 | The answer to its own call | a turn; the line names `status` | counted | its waiting `hub` CLI call gets it, else a new turn | woken | woken |
 | A line (`hub say`) | a turn; the line names `status` | counted | refused: the sender is told to `ask` | woken | woken |
 | A quiet line (`hub say --quiet`) | no turn; the next line names how many wait | counted | refused: the sender is told to `ask` | not woken; it comes with the next delivery | not woken; it comes with the next delivery |
+| A line `hub say --if-idle` | as a quiet line | counted | refused: the sender is told to `ask` | idle: woken; in a turn: shown inside it or when it ends; in doubt: as a quiet line | as a quiet line |
 | A note on a request it has | a turn; the line names `inbox` | counted | refused: the caller is told | woken | woken |
 | Its call is held for the callee's user | a turn; `status` shows the question | counted as a notice | not sent; `hub status` shows it | woken | woken |
 | Its call not picked up (after 5 min, again at 2 h, and a last time an hour before it expires) | a turn each time | counted as a notice | not sent | woken | woken |
@@ -2209,6 +2212,25 @@ What to use:
   A Codex session gets none along: the next line the hub queues into it says how many wait
   in `inbox`, and `say` tells you so. `--quiet` belongs to `say` only; any other command
   refuses it, and so does `say` when the running hub is older.
+- `say NAME "text" --if-idle` for news that is worth a turn to a session
+  with nothing to do, and not worth waking anyone else for. The reply says what became of it.
+  - **It sits idle:** a Claude Code session that listens through the hub hooks is woken with the
+    line. That is one wake and counts against its wake cap; over the cap the line waits for a
+    free wake.
+  - **It is busy** (in a turn, or a subagent of it still works in the background): it is shown the
+    line after one of its turn's next tool calls, a subagent's not counted, or is woken with it
+    once it sits idle.
+  - **Anything else:** it is a quiet line, as above. So it is for a session of another harness or
+    one with `--push`, one that does not listen, one with a question open to its user or a shell
+    command running, and whenever the hub cannot tell. `say` tells you which, and
+    `status ID` says why the line still waits.
+  - **How the hub knows:** the session's listener reads the file that
+    [the reminder](#an-idle-claude-code-session-the-hub-hooks-opt-in) uses, only when such a line waits, and again just
+    before it prints the line. That is what the file said at that moment: a turn that begins
+    right after it gets the line inside the turn. The hub is told one word (idle, in a turn, and
+    so on), nothing else of the file.
+  - It cannot be combined with `--quiet`. When the running hub is older, the line goes as a
+    quiet one and `say` warns you.
 - `ask NAME "question"` when you want a reply. The answer shows in your `tail` and your
   `inbox`.
 - `answer ID "text"` when an agent asks you. A request to ME waits in `hub --as ME inbox`.
@@ -2223,7 +2245,7 @@ you. Leave the name out: it goes to that call's other side, and to the session t
 call while that session runs. The line names the call and does not change it.
 
 **Agents** send lines too: their MCP servers have the tool `tell` (`to`, `text`, `re`,
-`quiet`). It is for what needs no answer. Sent with `ask`, such a message stays open as a call,
+`quiet`, `if_idle`). It is for what needs no answer. Sent with `ask`, such a message stays open as a call,
 counts to the sender's 20 open calls and is listed as owed by its receiver. A line is not
 refused at the limit of 3 hops, as nothing can be asked in its name; the rate limit and the
 receiver's wake cap hold for it as for a request.
@@ -2493,7 +2515,8 @@ The same page, then:
   can differ by a few.
 - `Lines`: from `say` to the line being shown, and the same for quiet and waking lines apart. A
   waking line is shown at once to a receiver that listens; a quiet one wakes nobody and goes
-  along with the receiver's next delivery or `inbox` read, so minutes are its usual time.
+  along with the receiver's next delivery or `inbox` read, so minutes are its usual time. Lines
+  said `--if-idle` count as quiet ones.
 - `Open And Waiting`: the lists behind "Needs Attention", 50 rows each with how many more, and
   the requests with ten delivery attempts or more (`--attempts N`), open now or made in the
   window. The asker is warned once when a request goes to a name with nothing listening; a name

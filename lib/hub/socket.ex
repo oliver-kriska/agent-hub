@@ -523,6 +523,7 @@ defmodule Hub.Conn do
       {_ref, {:batch, batch, _how}} ->
         Timeline.finish(batch.offers, "closed")
         give_back(batch[:wake_counted])
+        Hub.Tools.let_go(batch)
     end)
   end
 
@@ -693,6 +694,29 @@ defmodule Hub.Conn do
 
         {:noreply, %{state | waits: waits}}
     end
+  end
+
+  # A line said `if_idle` waits for this session (`Hub.Presence.ask_idle/2`): a wait whose
+  # listener can look ends with that word, and its next wait says what it saw. Not one the wake
+  # cap holds back: what the cap holds takes the line along once a wake is free.
+  def handle_info(:ask_idle, state) do
+    asked = for {ref, %{type: :any, if_idle: true} = wait} <- state.waits, do: {ref, wait}
+
+    waits =
+      Enum.reduce(asked, state.waits, fn
+        {_ref, %{cap_timer: _}}, waits ->
+          Hub.Presence.if_idle(state.ep.name, Hub.Numbers.of(state.ep), "cap")
+          waits
+
+        {ref, wait}, waits ->
+          stop_timers(wait)
+          Hub.Presence.done_waiting(state.ep.name, ref)
+          wait_ended(state, wait, "timeout")
+          result(state.sock, ref, Hub.Tools.look_text(), false)
+          Map.delete(waits, ref)
+      end)
+
+    {:noreply, %{state | waits: waits}}
   end
 
   # A wait held back by the wake cap (`cap_timer/3`): the window has moved, so hand over the
@@ -1541,6 +1565,10 @@ defmodule Hub.Conn do
         taken(shown_only(batch, msg["shown"]), how)
         Timeline.finish(batch.offers, :ack, msg["shown"], at)
         Enum.each(batch.answers, &Registry.unregister(Hub.HeldAnswers, &1.id))
+        # lines said `if_idle`, and none shown: the session changed as its listener was to print
+        # them, so it was not woken with them
+        if batch[:if_idle] == true and msg["shown"] == [], do: give_back(batch[:wake_counted])
+        Hub.Tools.let_go(batch)
         %{state | acks: acks}
 
       {nil, _} ->
@@ -2435,6 +2463,9 @@ defmodule Hub.Conn do
         # `say` takes `quiet`: without this, an older hub would ignore it and send a line that
         # wakes its receiver
         "quiet_lines" => true,
+        # `say` takes `if_idle` too: a client tells its sender when the hub knows only `quiet`,
+        # which it sends with it
+        "if_idle_lines" => true,
         # `say` takes `re` (the call a line is about, `to` may be left out) and `answer` takes
         # `also`: without these an older hub would refuse the first for want of a name, and
         # ignore the second and leave those calls open

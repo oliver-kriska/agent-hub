@@ -18,6 +18,8 @@ defmodule Hub.WaitHookTest do
   @clean [
     {"HUB_NAME", nil},
     {"HUB_LISTEN", nil},
+    # a hook of a turn that arms slowly here still takes itself for one of that turn
+    {"HUB_IN_TURN_MS", "60000"},
     {"REX_BLOCK", nil},
     {"REX_SESSION", nil},
     {"REX_SERVER", nil}
@@ -1433,6 +1435,479 @@ defmodule Hub.WaitHookTest do
 
       assert debug(second) =~
                ~r/ended: the hub predates session numbers, and nn is held by hook pid \d+/
+    end
+  end
+
+  # what Claude Code's own file says of `dir`'s session now (`HubIdle`), written whole
+  defp says(dir, status, more \\ %{}) do
+    file = Path.join([dir, "config", "sessions", "#{session_pid(dir)}.json"])
+    File.mkdir_p!(Path.dirname(file))
+    now = System.os_time(:millisecond)
+
+    text =
+      %{"sessionId" => "s-1", "status" => status, "statusUpdatedAt" => now}
+      |> Map.merge(more)
+      |> JSON.encode!()
+
+    File.write!(file <> "~", text)
+    File.rename!(file <> "~", file)
+  end
+
+  defp if_idle(to, text), do: hub(["--as", "caller", "say", to, text, "--if-idle"])
+
+  defp sent_id(out) do
+    [_, id] = Regex.run(~r/sent, if idle: (\d+)/, out)
+    String.to_integer(id)
+  end
+
+  defp line_shown?(id), do: "line_shown" in Enum.map(Hub.events(id), & &1.kind)
+
+  describe "a line said --if-idle" do
+    # waits of a second, so that a look that must wait for the next one comes soon
+    @hook ["wait-hook", "--wait", "1"]
+
+    test "the same listener of a Stop: an idle session is woken with it, one in a turn not until its turn ends" do
+      dir = start_hook(["--as", "ii-a" | @hook])
+      says(dir, "idle")
+      await_waiting("ii-a")
+      {out, 0} = if_idle("ii-a", "MAIN-MOVED")
+      assert out =~ "ii-a was shown it"
+      assert {printed, 2} = await_hook(dir)
+      assert printed =~ "MAIN-MOVED"
+      assert printed =~ "- line from caller (call #{sent_id(out)}), no answer owed"
+      # the hub's mark for the listener is not printed
+      assert [_] = Regex.scan(~r/"if_idle"/, printed)
+      assert line_shown?(sent_id(out))
+
+      # (a Stop hook of a turn that another Stop hook let go on, too)
+      continued = %{
+        "session_id" => "s-1",
+        "hook_event_name" => "Stop",
+        "stop_hook_active" => true
+      }
+
+      dir = start_hook(["--as", "ii-b" | @hook], input: JSON.encode!(continued))
+      says(dir, "busy")
+      await_waiting("ii-b")
+      {out, 0} = if_idle("ii-b", "MAIN-MOVED")
+
+      assert out =~
+               "ii-b is busy (in a turn, or a subagent of it still works): it is shown it after"
+
+      assert out =~ "it arrives with ii-b's next delivery or inbox read"
+      # left for the next tool call of the turn, by the listener, which waits on
+      assert %{"line" => true, "count" => 0} = JSON.decode!(File.read!(rearm_mark(dir)))
+      refute status?(dir)
+      refute line_shown?(sent_id(out))
+
+      # no tool call comes: the turn ends
+      says(dir, "idle")
+      assert {printed, 2} = await_hook(dir)
+      assert printed =~ "MAIN-MOVED"
+      await_child(fn -> line_shown?(sent_id(out)) end)
+      refute JSON.decode!(File.read!(rearm_mark(dir)))["line"]
+    end
+
+    test "in a turn: the hook of its next tool call takes over and prints it into the turn" do
+      dir =
+        start_hook(["--as", "ii-c", "wait-hook", "--wait", "1", "--rearm"],
+          pair: ["--as", "ii-c" | @hook],
+          # that listener was armed inside the turn, by the hook that runs after a compaction
+          pair_input:
+            JSON.encode!(%{
+              "session_id" => "s-1",
+              "hook_event_name" => "SessionStart",
+              "source" => "compact"
+            }),
+          input: after_tool("Bash")
+        )
+
+      says(dir, "busy")
+      await_waiting("ii-c")
+      {out, 0} = if_idle("ii-c", "MAIN-MOVED")
+      assert %{"line" => true} = JSON.decode!(File.read!(rearm_mark(dir)))
+
+      go(dir)
+      assert {printed, 2} = await_run(dir)
+      assert printed =~ "MAIN-MOVED"
+      await_child(fn -> line_shown?(sent_id(out)) end)
+
+      assert debug(dir) =~
+               ~r/ended the listener \(pid \d+\) that waited while its session was in a turn/
+
+      assert File.read!(Path.join(dir, "out-first")) == ""
+      # a mark as after any delivery
+      mark = JSON.decode!(File.read!(rearm_mark(dir)))
+      assert mark["count"] == 1
+      refute mark["line"]
+    end
+
+    for {what, input} <- [
+          {"a tool whose hook text may be withheld", "Poll"},
+          {"a subagent's tool call", :subagent}
+        ] do
+      test "in a turn, #{what} takes nothing over: the mark and the listener stay" do
+        name = if unquote(input) == :subagent, do: "ii-d", else: "ii-e"
+
+        dir =
+          start_hook(["--as", name, "wait-hook", "--wait", "1", "--rearm"],
+            pair: ["--as", name | @hook],
+            input:
+              if(unquote(input) == :subagent,
+                do: after_subagent("Bash"),
+                else: after_tool(unquote(input))
+              )
+          )
+
+        says(dir, "busy")
+        await_waiting(name)
+        {out, 0} = if_idle(name, "MAIN-MOVED")
+
+        go(dir)
+        assert {"", 0} = await_run(dir)
+
+        assert debug(dir) =~
+                 "the mark of a listener that has a line for this turn stays for the main conversation's"
+
+        assert %{"line" => true} = JSON.decode!(File.read!(rearm_mark(dir)))
+        refute line_shown?(sent_id(out))
+
+        # the turn ends (its Stop hook finds the listener there): woken by the first one
+        says(dir, "idle")
+        await_child(fn -> File.read!(Path.join(dir, "out-first")) =~ "MAIN-MOVED" end)
+      end
+    end
+
+    test "a question open to the user, a shell command, a file that says nothing or of before the session: quiet, the sender told why" do
+      dir = start_hook(["--as", "ii-f" | @hook])
+      await_waiting("ii-f")
+      hour = 3_600_000
+
+      for {status, more, why} <- [
+            {"idle", %{"waitingFor" => "permission prompt"}, "has a question open to its user"},
+            {"busy", %{"waitingFor" => "permission prompt"}, "has a question open to its user"},
+            {"shell", %{}, "runs a shell command"},
+            {"idle", %{"sessionId" => "s-2"}, "cannot tell whether it sits idle"},
+            {"idle", %{"statusUpdatedAt" => System.os_time(:millisecond) - hour},
+             "cannot tell whether it sits idle"}
+          ] do
+        says(dir, status, more)
+        {out, 0} = if_idle("ii-f", "MAIN-MOVED")
+        assert out =~ why
+        refute File.exists?(rearm_mark(dir))
+      end
+
+      File.write!(Path.join([dir, "config", "sessions", "#{session_pid(dir)}.json"]), "{")
+      {out, 0} = if_idle("ii-f", "LAST-ONE")
+      assert out =~ "cannot tell whether it sits idle"
+
+      assert debug(dir) =~
+               "cannot tell whether the session sits idle, so a line said --if-idle waits: "
+
+      refute status?(dir)
+
+      # as quiet lines they go along
+      {_, 0} = hub(["--as", "caller", "say", "ii-f", "wake up"])
+      assert {printed, 2} = await_hook(dir)
+      assert printed =~ "wake up" and printed =~ "MAIN-MOVED" and printed =~ "LAST-ONE"
+    end
+
+    test "more than fit: what was not printed stays the hub's, not shown, nothing of it kept here" do
+      dir = start_hook(["--as", "ii-g" | @hook])
+      says(dir, "busy")
+      await_waiting("ii-g")
+
+      ids =
+        for n <- 11..26, into: %{} do
+          {out, 0} = if_idle("ii-g", "q#{n}: " <> String.duplicate("x", 2_600))
+          {"q#{n}:", sent_id(out)}
+        end
+
+      says(dir, "idle")
+      assert {printed, 2} = await_hook(dir)
+      {out, left} = ids |> Map.keys() |> Enum.split_with(&String.contains?(printed, &1))
+      assert out != [] and left != []
+      await_child(fn -> Enum.all?(out, &line_shown?(ids[&1])) end)
+      refute Enum.any?(left, &line_shown?(ids[&1]))
+      assert kept("ii-g") == []
+    end
+
+    # A hub beside the test's that this test plays, message by message: so the session changes
+    # exactly between the listener's look and its print.
+    defp played_hub(welcome) do
+      path = stand_in_path()
+
+      {:ok, listen} =
+        :gen_tcp.listen(0, [:binary, packet: :line, active: false, ifaddr: {:local, path}])
+
+      on_exit(fn -> :gen_tcp.close(listen) end)
+
+      accept = fn ->
+        {:ok, sock} = :gen_tcp.accept(listen, child_wait_ms())
+        %{"type" => "attach", "name" => name} = played(sock)
+
+        send_line(
+          sock,
+          Map.merge(%{"type" => "welcome", "name" => name, "kind" => "session"}, welcome)
+        )
+
+        sock
+      end
+
+      {path, accept}
+    end
+
+    # the re-arm mark of `dir`'s session, as its last listener left it (the stand-in hub's
+    # socket is beside the test's, so its marks are the same)
+    defp leave_mark(dir, text) do
+      mark = rearm_mark(dir)
+      File.mkdir_p!(Path.dirname(mark))
+      for d <- [Path.dirname(mark), Path.dirname(Path.dirname(mark))], do: File.chmod!(d, 0o700)
+      File.write!(mark, text)
+    end
+
+    defp played(sock) do
+      {:ok, line} = :gen_tcp.recv(sock, 0, child_wait_ms())
+      JSON.decode!(line)
+    end
+
+    # the listener's next inbox wait: what it says of its session, and its ref
+    defp played_wait(sock) do
+      assert %{"type" => "tool", "name" => "inbox", "args" => args, "ref" => ref} = played(sock)
+      {args["if_idle"], ref}
+    end
+
+    defp reply(sock, ref, text),
+      do: send_line(sock, %{"type" => "tool_result", "ref" => ref, "text" => text})
+
+    defp batch do
+      line = %{
+        "call_id" => 77,
+        "from" => "caller",
+        "text" => "MAIN-MOVED",
+        "quiet" => true,
+        "if_idle" => true
+      }
+
+      JSON.encode!(%{"lines" => [line], "note" => "data", "if_idle" => true})
+    end
+
+    @knows %{"numbers" => true, "quiet_lines" => true, "if_idle_lines" => true}
+
+    test "a turn that begins between the look and the print: not printed, given back, looked at again" do
+      {path, accept} = played_hub(@knows)
+      dir = start_hook(["--as", "ii-h" | @hook], socket: path)
+      says(dir, "idle")
+      sock = accept.()
+      assert {"ask", ref} = played_wait(sock)
+      reply(sock, ref, Hub.Tools.look_text())
+      assert {"idle", ref} = played_wait(sock)
+
+      says(dir, "busy")
+      reply(sock, ref, batch())
+      assert %{"type" => "ack", "ref" => ^ref, "shown" => []} = played(sock)
+      assert {"ask", ref} = played_wait(sock)
+      assert debug(dir) =~ "a line said --if-idle not given: the session changed (turn)"
+
+      # the same with `/clear` there: the process serves another session
+      says(dir, "idle")
+      reply(sock, ref, Hub.Tools.look_text())
+      assert {"idle", ref} = played_wait(sock)
+      says(dir, "idle", %{"sessionId" => "s-2"})
+      reply(sock, ref, batch())
+      assert %{"type" => "ack", "ref" => ^ref, "shown" => []} = played(sock)
+      assert {"ask", ref} = played_wait(sock)
+      assert debug(dir) =~ "the session changed (unknown)"
+      says(dir, "busy")
+
+      reply(sock, ref, Hub.Tools.look_text())
+      assert {"busy", ref} = played_wait(sock)
+      # each wait after that asks again, and the turn has ended
+      says(dir, "idle")
+      reply(sock, ref, "nothing new")
+      assert {"ask", ref} = played_wait(sock)
+      reply(sock, ref, Hub.Tools.look_text())
+      assert {"idle", ref} = played_wait(sock)
+      reply(sock, ref, batch())
+      assert %{"type" => "ack", "ref" => ^ref} = ack = played(sock)
+      refute Map.has_key?(ack, "shown")
+      assert {printed, 2} = await_hook(dir)
+      assert printed =~ "MAIN-MOVED"
+    end
+
+    test "a turn that ends between its tool call and the print: not printed as part of it" do
+      {path, accept} = played_hub(@knows)
+
+      dir =
+        start_hook(["--as", "ii-i", "wait-hook", "--wait", "1", "--rearm"],
+          socket: path,
+          # (no listener of this session: it would take the mark)
+          pair: ["--as", "ii-i-probe", "whoami"],
+          pair_socket: socket(),
+          input: after_tool("Bash")
+        )
+
+      says(dir, "busy")
+      leave_mark(dir, ~s({"count":0,"line":true}))
+      go(dir)
+      sock = accept.()
+      # armed by a tool call of the running turn: it says so at once
+      assert {"turn", ref} = played_wait(sock)
+
+      says(dir, "idle")
+      reply(sock, ref, batch())
+      assert %{"type" => "ack", "ref" => ^ref, "shown" => []} = played(sock)
+      # and only once
+      assert {"ask", ref} = played_wait(sock)
+      reply(sock, ref, Hub.Tools.look_text())
+      assert {"idle", ref} = played_wait(sock)
+      reply(sock, ref, batch())
+      assert %{"type" => "ack", "ref" => ^ref} = played(sock)
+      assert {printed, 2} = await_run(dir)
+      assert printed =~ "MAIN-MOVED"
+    end
+
+    test "long after its tool call it is not printed as part of the turn: a subagent keeps the file busy too" do
+      {path, accept} = played_hub(@knows)
+
+      dir =
+        start_hook(["--as", "ii-o", "wait-hook", "--wait", "1", "--rearm"],
+          socket: path,
+          pair: ["--as", "ii-o-probe", "whoami"],
+          pair_socket: socket(),
+          input: after_tool("Bash"),
+          env: [{"HUB_IN_TURN_MS", "5000"}]
+        )
+
+      says(dir, "busy")
+      leave_mark(dir, ~s({"count":0,"line":true}))
+      go(dir)
+      sock = accept.()
+      assert {"turn", ref} = played_wait(sock)
+
+      # at least that long, however fast the machine
+      Process.sleep(5_100)
+      reply(sock, ref, batch())
+      assert %{"type" => "ack", "ref" => ^ref, "shown" => []} = played(sock)
+      assert {"ask", ref} = played_wait(sock)
+      assert debug(dir) =~ "not given: its tool call was too long ago to be sure of the turn"
+
+      # the next tool call may still take it, and so does the end of what keeps the session busy
+      reply(sock, ref, Hub.Tools.look_text())
+      assert {"busy", _} = played_wait(sock)
+      assert %{"line" => true} = JSON.decode!(File.read!(rearm_mark(dir)))
+    end
+
+    test "quiet lines kept here, and a turn that begins before the print: they stay kept, and go out once with the next" do
+      {path, accept} = played_hub(@knows)
+      File.mkdir_p!(held_dir())
+      File.chmod!(held_dir(), 0o700)
+
+      dir =
+        start_hook(["--as", "ii-m" | @hook],
+          socket: path,
+          pair: ["--as", "ii-m-probe", "whoami"],
+          pair_socket: socket()
+        )
+
+      own = "ii-m@#{ps_key(session_pid(dir))}.#{tag("claude:s-1")}"
+      at = System.os_time(:millisecond) |> Integer.to_string() |> String.pad_leading(15, "0")
+      line = %{"call_id" => 9201, "from" => "far", "text" => "KEPT-QUIET", "quiet" => true}
+      File.write!(Path.join(held_dir(), "#{own}~#{at}-a"), JSON.encode!(%{"lines" => [line]}))
+      on_exit(fn -> Enum.each(kept("ii-m"), &File.rm/1) end)
+
+      says(dir, "idle")
+      go(dir)
+      sock = accept.()
+      assert {"ask", ref} = played_wait(sock)
+      reply(sock, ref, Hub.Tools.look_text())
+      assert {"idle", ref} = played_wait(sock)
+      says(dir, "busy")
+      reply(sock, ref, batch())
+      assert %{"type" => "ack", "ref" => ^ref, "shown" => []} = played(sock)
+      assert [_] = kept("ii-m")
+
+      assert {"ask", ref} = played_wait(sock)
+      says(dir, "idle")
+      reply(sock, ref, Hub.Tools.look_text())
+      assert {"idle", ref} = played_wait(sock)
+      reply(sock, ref, batch())
+      assert %{"type" => "ack", "ref" => ^ref} = ack = played(sock)
+      # confirmed: the hub's own line, not the kept one
+      assert ack["shown"] in [nil, [77]]
+      assert {printed, 2} = await_run(dir)
+      assert printed =~ "MAIN-MOVED"
+      assert [_, _] = String.split(printed, "KEPT-QUIET")
+      assert kept("ii-m") == []
+    end
+
+    test "a file that says idle since before the turn a Stop hook ended was not kept up: not woken" do
+      {path, accept} = played_hub(@knows)
+
+      dir =
+        start_hook(["--as", "ii-n" | @hook],
+          socket: path,
+          pair: ["--as", "ii-n-probe", "whoami"],
+          pair_socket: socket()
+        )
+
+      # after the session's start, and well before its Stop hook runs
+      says(dir, "idle")
+      Process.sleep(11_000)
+      go(dir)
+      sock = accept.()
+      assert {"ask", ref} = played_wait(sock)
+      reply(sock, ref, Hub.Tools.look_text())
+      assert {"unknown", _} = played_wait(sock)
+    end
+
+    test "its session gone before the print: nothing kept, nothing confirmed" do
+      {path, accept} = played_hub(@knows)
+      dir = start_hook(["--as", "ii-j" | @hook], socket: path)
+      says(dir, "idle")
+      sock = accept.()
+      assert {"ask", ref} = played_wait(sock)
+      reply(sock, ref, Hub.Tools.look_text())
+      assert {"idle", ref} = played_wait(sock)
+
+      pid = session_pid(dir)
+      System.cmd("kill", ["-9", "#{pid}"], stderr_to_stdout: true)
+      await_child(fn -> not alive?(pid) end)
+      reply(sock, ref, batch())
+      assert {:error, :closed} = :gen_tcp.recv(sock, 0, child_wait_ms())
+      assert debug(dir) =~ "a line said --if-idle not given, nothing confirmed"
+      assert Path.wildcard(Path.join([Path.dirname(path), "hub", "held", "ii-j*"])) == []
+    end
+
+    test "to a hub that does not know such lines the listener says nothing of its session" do
+      {path, accept} = played_hub(%{"numbers" => true, "quiet_lines" => true})
+      dir = start_hook(["--as", "ii-k" | @hook], socket: path)
+      says(dir, "idle")
+      sock = accept.()
+      assert {nil, _} = played_wait(sock)
+    end
+
+    test "a listener whose text may be withheld says so, and looks at nothing" do
+      {path, accept} = played_hub(@knows)
+
+      dir =
+        start_hook(["--as", "ii-l", "wait-hook", "--wait", "1", "--rearm"],
+          socket: path,
+          pair: ["--as", "ii-l-probe", "whoami"],
+          pair_socket: socket(),
+          input: after_tool("Poll")
+        )
+
+      leave_mark(dir, ~s({"count":0}))
+      # a look at this file would be noted in the log
+      says(dir, "idle")
+      File.write!(Path.join([dir, "config", "sessions", "#{session_pid(dir)}.json"]), "{")
+      go(dir)
+      sock = accept.()
+      assert {"withheld", ref} = played_wait(sock)
+      reply(sock, ref, "nothing new")
+      assert {"withheld", _} = played_wait(sock)
+      refute debug(dir) =~ "cannot tell whether the session sits idle"
     end
   end
 
@@ -3138,6 +3613,26 @@ defmodule Hub.WaitHookTest do
 
       assert "#{call}" == id
       assert Path.wildcard(Path.join(held_dir(), "stopped~*")) == []
+    end
+
+    test "a line said --if-idle that waits when listening is turned off is not given: it stays for the inbox",
+         %{proj: proj} do
+      dir =
+        start_hook(["--as", "idle-off", "wait-hook", "--wait", "1"], input: in_folder(proj))
+
+      says(dir, "busy")
+      await_waiting("idle-off")
+      {out, 0} = if_idle("idle-off", "MAIN-MOVED")
+      assert out =~ "idle-off is busy"
+      assert {_, 0} = hub(["listen", "off", proj])
+      # whatever look finds the session idle now, the list is read again before the next wait
+      says(dir, "idle")
+
+      assert {"", 0} = await_hook(dir, 40_000)
+      assert debug(dir) =~ "ended: listening was turned off: "
+      refute line_shown?(sent_id(out))
+      {box, 0} = hub(["--as", "idle-off", "inbox"])
+      assert box =~ "MAIN-MOVED"
     end
 
     test "an ask sent as `listen off` lands is either delivered by the listener or left in the inbox, never lost",

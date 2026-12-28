@@ -31,13 +31,16 @@
 #                         96 characters; it carries no approval: your user answers in your own
 #                         session, and your next progress or answer ends the hold)
 #   hub.exs [--as NAME] note CALL_ID "text"   (adds to your own open call; "-" reads stdin)
-#   hub.exs [--as NAME] say TO "text" [--quiet] [--re CALL_ID]   (a line that owes no
+#   hub.exs [--as NAME] say TO "text" [--quiet | --if-idle] [--re CALL_ID]   (a line that owes no
 #                         answer, to a live session; TO may be NAME,NAME,…; "-" reads stdin; it
 #                         is data to the receiver like any call, never its user's approval;
 #                         --re N: about call N, yours or one sent to you; TO may be left out
 #                         (N's other side);
 #                         --quiet: it wakes nobody and arrives with TO's next delivery or inbox
-#                         read, listed for a day; a hub without quiet lines refuses it here)
+#                         read, listed for a day; a hub without quiet lines refuses it here;
+#                         --if-idle: a Claude Code session that sits idle now is woken with it,
+#                         one in a turn gets it after a tool call or when the turn ends; for any
+#                         other, or in doubt, it is a quiet line, and the reply says why)
 #   hub.exs [--as NAME] post '#CHANNEL' "text"   (a post to a channel: it wakes nobody, owes no
 #                         answer and is read when a reader chooses; "-" reads stdin; at most 4,000
 #                         bytes; a mention in it is plain text)
@@ -204,6 +207,8 @@ defmodule HubCli do
     # `say`'s alone: any other command refuses it (`main/1`), `hub mcp` too. Not the
     # attach maps' `quiet` (no name warnings), which no command line sets
     quiet: :boolean,
+    # `say --if-idle`: a quiet line that may wake a session that sits idle; `say`'s alone too
+    if_idle: :boolean,
     overdue: :integer,
     # stats
     days: :integer, older: :integer, attempts: :integer, by: :string, share: :boolean,
@@ -298,6 +303,10 @@ defmodule HubCli do
       # `--quiet` is `say`'s alone: any other command would drop it and send what wakes
       opts[:quiet] != nil and not match?(["say" | _], args) ->
         bad_usage("--quiet is an option of say only (a line that wakes nobody)")
+      opts[:if_idle] != nil and not match?(["say" | _], args) ->
+        bad_usage("--if-idle is an option of say only (a line that wakes its receiver only when it sits idle)")
+      opts[:if_idle] == true and opts[:quiet] == true ->
+        bad_usage("say takes either --quiet (wakes nobody) or --if-idle (wakes its receiver only when it sits idle)")
       opts[:also] != nil and not match?(["answer" | _], args) ->
         bad_usage("--also is an option of answer only (other requests to you that the same text closes)")
       opts[:also] != nil and also_arg(opts[:also]) == :error ->
@@ -670,6 +679,8 @@ defmodule HubCli do
     if tool in ~w(agents whoami), do: stale_warning()
     if blocks != [], do: die(block_refusal(sock, name, blocks))
     if why = re_refusal(tool, targs), do: die(why)
+    {targs, only_quiet} = idle_args(tool, targs)
+    if only_quiet, do: warn(only_quiet)
     if tool == "status" and is_integer(opts[:wait]) and opts[:wait] > 600,
       do: warn("status --wait #{opts[:wait]} shortened to 600 seconds")
 
@@ -825,7 +836,20 @@ defmodule HubCli do
 
   def re_refusal("say", %{} = args) do
     cond do
+      # an older hub ignores what it does not know, and a line that wakes would go out
+      bad = Enum.find(~w(quiet if_idle), &(args[&1] not in [nil, true, false])) ->
+        "`#{bad}` must be true or false; nothing was sent"
+
+      args["quiet"] == true and args["if_idle"] == true ->
+        "a line is either quiet (it wakes nobody) or if_idle (it wakes its receiver only when it sits idle), " <>
+          "not both; nothing was sent"
+
       # an older hub ignores `quiet` and would send a line that wakes its receiver
+      args["if_idle"] == true and Process.get({__MODULE__, :hub_quiet}) != true ->
+        "the running hub is a build without quiet lines, so nothing was sent: it would send a line that " <>
+          "wakes its receiver, idle or not. Send it without --if-idle (if_idle) to wake it; restarting or " <>
+          "upgrading the hub is your user's step, not yours"
+
       args["quiet"] == true and Process.get({__MODULE__, :hub_quiet}) != true ->
         "the running hub is a build without quiet lines (--quiet), so nothing was sent: it would send " <>
           "a line that wakes its receiver. Send it without --quiet to wake it; restarting or upgrading the hub is your user's step, not yours"
@@ -911,9 +935,28 @@ defmodule HubCli do
 
   defp text(t), do: t
 
+  @doc """
+  The arguments of a `say` as sent, once `re_refusal/2` has let it through: one said `if_idle` says
+  `quiet` too, so that no hub makes it a line that wakes. With what to tell the sender when the hub
+  knows only quiet lines, else nil.
+  """
+  def idle_args("say", %{"if_idle" => true} = args) do
+    args = Map.put(args, "quiet", true)
+
+    if Process.get({__MODULE__, :hub_if_idle}) == true,
+      do: {args, nil},
+      else:
+        {Map.delete(args, "if_idle"),
+         "the running hub is a build without --if-idle (if_idle), so this went as a quiet line: it wakes nobody, " <>
+           "idle or not. Restarting or upgrading the hub is your user's step, not yours"}
+  end
+
+  def idle_args(_tool, args), do: {args, nil}
+
   defp say_args(args, opts) do
     args
     |> Map.merge(if(opts[:quiet] == true, do: %{"quiet" => true}, else: %{}))
+    |> Map.merge(if(opts[:if_idle] == true, do: %{"if_idle" => true}, else: %{}))
     |> Map.merge(if(opts[:re], do: %{"re" => opts[:re]}, else: %{}))
   end
 
@@ -1539,6 +1582,8 @@ defmodule HubCli do
         Process.put({__MODULE__, :hub_session}, w["session"] == true)
         # whether `say` takes `quiet` (`re_refusal/2`)
         Process.put({__MODULE__, :hub_quiet}, w["quiet_lines"] == true)
+        # whether it takes `if_idle` (`idle_args/2`), and a listener's waits say it (`WaitHook`)
+        Process.put({__MODULE__, :hub_if_idle}, w["if_idle_lines"] == true)
         # whether `say` takes `re`, and `answer` takes `also` (`re_refusal/2`)
         Process.put({__MODULE__, :hub_say_re}, w["say_re"] == true)
         Process.put({__MODULE__, :hub_answer_also}, w["answer_also"] == true)

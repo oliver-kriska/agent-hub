@@ -52,6 +52,8 @@ config :hub, :hub,
   max_wakes_per_hour: 0,
   # a test's reminder does not wait for the one of the test before
   idle_reminder_gap_ms: 0,
+  # a listener on a loaded machine still says what it saw before `say --if-idle` replies
+  idle_told_ms: 15_000,
   reconcile_on_boot: false,
   tail_poll_ms: 100,
   gone_check_ms: false
