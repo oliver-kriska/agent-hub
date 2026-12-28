@@ -1388,9 +1388,9 @@ defmodule HubStats do
   # full view.
   defp attention(s, full?, look) do
     where = if full?, do: nil, else: "--full"
-    {held, old} = s |> old_open(where) |> Enum.split_with(fn _ -> all_held?(s["open_old"]) end)
+    {old, working} = old_open(s, where)
     now = Enum.concat([old, silent_now(s), unheard_now(s["unheard"], where), reclaimed_now(s["reclaimed_often"], where), crashed(s["trouble"])])
-    over = Enum.concat([held, not_arrived(s["trouble"]), failed(s), not_shown(s["ignored"])])
+    over = Enum.concat([working, not_arrived(s["trouble"]), failed(s), not_shown(s["ignored"], where)])
 
     section("Needs Attention", look,
       case Enum.map(now, &{true, &1}) ++ Enum.map(over, &{false, &1}) do
@@ -1398,10 +1398,6 @@ defmodule HubStats do
         items -> Enum.flat_map(items, &item(&1, look))
       end)
   end
-
-  # each waits for a person, as its callee said (`hold`): nothing is stuck. Of the ones the hub
-  # does not list it is not known.
-  defp all_held?(list), do: (list["more"] || 0) == 0 and Enum.all?(list["calls"], &(&1["held"] == true))
 
   # the mark, the count and the space between them and the text
   @lead 9
@@ -1452,19 +1448,48 @@ defmodule HubStats do
 
   @shown 3
 
+  # Open for long, as `{marked, not marked}`: the silent ones apart from those in work (progress
+  # in that same time) or held for a person, where nothing is stuck. An older hub does not say
+  # which are silent: one row, marked unless it lists them all and each is held.
   defp old_open(%{"open_old" => %{"calls" => [_ | _] = calls} = list} = s, where) do
-    n = length(calls) + (list["more"] || 0)
+    all = length(calls) + (list["more"] || 0)
+    text = &"#{plural(&1, "request")} open for more than #{s["older_minutes"] || 60} min"
 
-    below =
-      for c <- calls |> Enum.sort_by(&(&1["held"] == true)) |> Enum.take(@shown) do
-        state = if c["held"] == true, do: "held for a person", else: if(c["status"] == "pending", do: "not taken yet", else: "taken, not answered")
-        {who(c), "#{state}, asked #{ago(c["age_s"] || 0)} ago"}
-      end
-
-    [{n, "#{plural(n, "request")} open for more than #{s["older_minutes"] || 60} min", and_more(below, n, length(calls), where)}]
+    if n = list["silent"] do
+      {silent, rest} = Enum.split_with(calls, &(&1["silent"] == true))
+      {old_row(n, "#{text.(n)}, no progress in that time", silent, where), old_row(all - n, text.(all - n) <> working(rest, all - n), rest, where)}
+    else
+      row = old_row(all, text.(all), Enum.sort_by(calls, &held?/1), where)
+      if all == length(calls) and Enum.all?(calls, &held?/1), do: {[], row}, else: {row, []}
+    end
   end
 
-  defp old_open(_, _where), do: []
+  defp old_open(_, _where), do: {[], []}
+
+  defp old_row(0, _text, _calls, _where), do: []
+
+  defp old_row(n, text, calls, where) do
+    below = for c <- Enum.take(calls, @shown), do: {who(c), "#{state(c)}, asked #{ago(c["age_s"] || 0)} ago"}
+    [{n, text, and_more(below, n, length(calls), where)}]
+  end
+
+  defp held?(c), do: c["held"] == true
+
+  # of the ones the hub does not list it is one or the other
+  defp working(calls, n) do
+    cond do
+      length(calls) < n -> ", in work or held"
+      Enum.all?(calls, &held?/1) -> ""
+      Enum.any?(calls, &held?/1) -> ", in work or held"
+      true -> ", in work"
+    end
+  end
+
+  defp state(%{"held" => true}), do: "held for a person"
+  defp state(%{"progress_age_s" => p, "silent" => true}) when is_integer(p), do: "last progress #{ago(p)} ago"
+  defp state(%{"progress_age_s" => p}) when is_integer(p), do: "progress #{ago(p)} ago"
+  defp state(%{"status" => "pending"}), do: "not taken yet"
+  defp state(_), do: "taken, not answered"
 
   defp who(c), do: [to_string(c["call_id"]), name(c["from"]), name(c["to"])]
 
@@ -1579,10 +1604,35 @@ defmodule HubStats do
         do: {n, text, []}
   end
 
-  defp not_shown(%{"lines_not_shown" => n, "after_minutes" => m}) when is_integer(n) and n > 0,
-    do: [{n, "#{plural(n, "line")} not shown after #{m} min or more", []}]
+  # an older hub counts them and lists none
+  defp not_shown(%{"lines_not_shown" => n, "after_minutes" => m} = i, where) when is_integer(n) and n > 0 do
+    calls = get_in(i, ["unshown", "calls"]) || []
+    below = for c <- Enum.take(calls, @shown), do: {who(c), "said #{ago(c["age_s"] || 0)} ago#{why_unshown(c["why"], "; ")}"}
+    [{n, "#{plural(n, "line")} not shown after #{m} min or more", and_more(below, n, length(calls), where)}]
+  end
 
-  defp not_shown(_), do: []
+  defp not_shown(_, _where), do: []
+
+  # "it": the line's receiver
+  @unshown %{
+    "offline" => "not connected now",
+    "if_idle" => "shown when it sits idle",
+    "quiet" => "quiet, shown with its next delivery",
+    "antigravity" => "not woken, shown at its next turn",
+    "wake_cap" => "over its wake cap",
+    "listener_ended" => "shown when it listens again",
+    "not_listening" => "nothing listens there now",
+    "listening" => "listens, and has not taken it",
+    "over" => "no longer offered"
+  }
+
+  # why a line is not shown, where the hub knows it; one a newer hub knows is left out
+  defp why_unshown(why, before) do
+    case @unshown[why] do
+      nil -> ""
+      text -> before <> text
+    end
+  end
 
   # -- every number: the full view's own sections
 
@@ -1601,6 +1651,7 @@ defmodule HubStats do
       section("Open And Waiting", look,
         [
           calls("Requests open for more than #{s["older_minutes"] || opts[:older] || 60} min", s["open_old"], look),
+          unshown(s["ignored"], look),
           calls("Requests with #{s["attempts"] || opts[:attempts] || 10} delivery attempts or more", s["retried"], look),
           unheard(s["unheard"], look),
           reclaimed(s["reclaimed_often"], look)
@@ -1851,14 +1902,27 @@ defmodule HubStats do
     rows =
       for c <- calls do
         held = if c["held"] == true, do: ", held", else: ""
-        age = if is_integer(c["age_s"]), do: "#{ago(c["age_s"])} ago", else: "-"
-        [to_string(c["call_id"]), name(c["from"]), name(c["to"]), "#{c["status"]}#{held}", num(c["attempts"]), age]
+        progress = if Map.has_key?(c, "progress_age_s"), do: [asked(c["progress_age_s"])], else: []
+        [to_string(c["call_id"]), name(c["from"]), name(c["to"]), "#{c["status"]}#{held}", num(c["attempts"]), asked(c["age_s"]) | progress]
       end
 
-    listed(title, rows, list["more"], ["Call", "From", "To", "State", "Attempts", "Asked"], 4, look)
+    # the open ones, of a hub that says it
+    last = if Enum.any?(calls, &Map.has_key?(&1, "progress_age_s")), do: ["Progress"], else: []
+    listed(title, rows, list["more"], ["Call", "From", "To", "State", "Attempts", "Asked" | last], 4, look)
   end
 
   defp calls(title, _, _look), do: ["#{title}: unknown"]
+
+  defp asked(s) when is_integer(s), do: "#{ago(s)} ago"
+  defp asked(_), do: "-"
+
+  # the lines not shown, with why (an older hub lists none)
+  defp unshown(%{"unshown" => %{"calls" => calls} = list, "after_minutes" => m}, look) when is_list(calls) do
+    rows = for c <- calls, do: [to_string(c["call_id"]), name(c["from"]), name(c["to"]), asked(c["age_s"]), why_unshown(c["why"], "")]
+    listed("Lines not shown after #{m} min or more", rows, list["more"], ["Line", "From", "To", "Said", "Why"], 3, look)
+  end
+
+  defp unshown(_, _look), do: []
 
   defp unheard(%{"names" => names} = list, look) when is_list(names) do
     rows = for n <- names, do: [name(n["name"]), num(n["waiting"])]

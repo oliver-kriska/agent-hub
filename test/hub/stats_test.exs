@@ -437,10 +437,154 @@ defmodule Hub.StatsTest do
       assert Hub.Stats.summary(%{attempts: 13}).retried.calls == []
     end
 
+    # a hub event of a call, as the hub logs it
+    defp event(call, kind, s_ago, meta \\ %{}) do
+      Hub.repo().insert!(%Event{
+        call_id: call.id,
+        kind: kind,
+        sender_kind: "session",
+        sender_principal: "test",
+        body: @body,
+        meta: meta,
+        inserted_at: ago(s_ago)
+      })
+    end
+
+    test "an open call's last progress: its age and never its text, and which ones are silent" do
+      taken = fn attrs ->
+        row([status: "delivered", inserted_at: ago(9000), delivered_at: ago(8900)] ++ attrs)
+      end
+
+      [works, stopped, mute] = for _ <- 1..3, do: taken.([])
+      held = taken.(held_at: ago(8000))
+      waits = row(inserted_at: ago(9000))
+      event(works, "progress", 8000)
+      event(works, "progress", 600)
+      event(stopped, "progress", 5400)
+      # a note is the caller's: no sign of work
+      event(mute, "note", 60)
+
+      s = Hub.Stats.summary()
+      calls = Map.new(s.open_old.calls, &{&1.call_id, &1})
+
+      assert %{silent: false, progress_age_s: age} = calls[works.id]
+      assert age in 600..660
+      assert %{silent: true, progress_age_s: age} = calls[stopped.id]
+      assert age in 5400..5460
+      assert %{silent: true, progress_age_s: nil} = calls[mute.id]
+      assert %{silent: false, held: true, progress_age_s: nil} = calls[held.id]
+      assert %{silent: true, progress_age_s: nil} = calls[waits.id]
+      assert s.open_old.silent == 3
+      refute inspect(s) =~ @body
+
+      # the same time as for "open for long": the question's
+      assert Hub.Stats.summary(%{older_minutes: 100}).open_old.silent == 2
+    end
+
+    test "the lines not shown: why, those that can still be shown first" do
+      old = Application.get_env(:hub, :hub)
+      Application.put_env(:hub, :hub, Keyword.put(old, :max_wakes_per_hour, 1))
+      on_exit(fn -> Application.put_env(:hub, :hub, old) end)
+      marks = %{"ls-quiet" => ["quiet"], "ls-later" => ["quiet", "if_idle"]}
+
+      line = fn to, attrs ->
+        said = row([status: "said", to_name: to, inserted_at: ago(3600)] ++ attrs)
+        event(said, "line", 3600, Map.new(marks[to] || [], &{&1, true}))
+        said.id
+      end
+
+      # its wakes are counted by name for an hour, and outlive this test
+      capped = "ls-capped-#{System.unique_integer([:positive])}"
+      expired = line.("ls-idle", deadline_at: ago(60))
+      dropped = row(status: "said", to_name: "ls-idle", inserted_at: ago(3500))
+      event(dropped, "line_dropped", 3000)
+      gone = line.("ls-gone", [])
+
+      for {name, opts} <- [
+            {"ls-quiet", []},
+            {"ls-later", []},
+            {"ls-idle", []},
+            {"ls-agy", [harness: "antigravity"]},
+            # a client older than lines takes requests only
+            {"ls-old", [push: true, push_kinds: ["request"]]},
+            {"ls-takes", [push: true, push_kinds: ["request", "line"]]},
+            {capped, [push: true, push_kinds: ["request", "line"]]},
+            {"ls-ended", []}
+          ],
+          do: attach(name, opts)
+
+      assert {:ok, _, _} = Hub.WakeCap.take({:name, capped}, capped)
+
+      # two sessions of one name: a line for one of them, which takes it
+      for {number, pid} <- [{"claude:ls-1", 4_300_501}, {"claude:ls-2", 4_300_502}] do
+        attach("ls-bound",
+          push: number == "claude:ls-1",
+          push_kinds: ["request", "line"],
+          session: number,
+          session_from: "hook",
+          session_agent: %{"pid" => pid, "started" => "Mon Dec 28 10:00:00 2026"}
+        )
+      end
+
+      # a listener that went while it waited, as one whose turn began
+      hook = attach("ls-ended")
+      tool(hook, "inbox", %{"wait_seconds" => 30})
+      eventually(fn -> Registry.lookup(Hub.Presence, {:waiting, "ls-ended"}) != [] end)
+      :gen_tcp.close(hook)
+      eventually(fn -> Hub.Presence.listened("ls-ended", nil)[:ended] == "closed" end)
+
+      waiting =
+        for {to, why} <- [
+              {"ls-quiet", "quiet"},
+              {"ls-later", "if_idle"},
+              {"ls-idle", "not_listening"},
+              {"ls-agy", "antigravity"},
+              {"ls-old", "not_listening"},
+              {"ls-takes", "listening"},
+              {capped, "wake_cap"},
+              {"ls-ended", "listener_ended"}
+            ],
+            do: {line.(to, []), to, why}
+
+      bound =
+        for {number, why} <- [{"claude:ls-1", "listening"}, {"claude:ls-2", "not_listening"}],
+            do: {line.("ls-bound", to_session: number), "ls-bound", why}
+
+      # shown, and said a moment ago: neither is one of them
+      shown(row(status: "said", inserted_at: ago(3600)), 5)
+      row(status: "said", inserted_at: ago(100))
+
+      s = Hub.Stats.summary()
+      assert s.ignored.lines_not_shown == 13
+      assert %{calls: calls, more: 0} = s.ignored.unshown
+
+      assert Enum.map(calls, &{&1.call_id, &1.to, &1.why}) ==
+               [{gone, "ls-gone", "offline"}] ++
+                 waiting ++
+                 bound ++ [{expired, "ls-idle", "over"}, {dropped.id, "ls-idle", "over"}]
+
+      assert Enum.all?(calls, &(&1.from == "boss" and &1.age_s in 3500..3700))
+      refute inspect(s) =~ @body
+      # an answer a program can read, as the client's --json prints it
+      assert %{"calls" => [%{"why" => "offline"} | _]} =
+               s |> JSON.encode!() |> JSON.decode!() |> get_in(["ignored", "unshown"])
+    end
+
     test "a list is cut at 50, with how many more" do
       for _ <- 1..53, do: row(inserted_at: ago(7200), attempts: 20)
+      for _ <- 1..52, do: row(status: "said", inserted_at: ago(7200))
       s = Hub.Stats.summary()
       assert length(s.open_old.calls) == 50 and s.open_old.more == 3
+      # over all of them, not only the ones listed
+      assert s.open_old.silent == 53
+      # the ones that are silent are listed first, however old the others are
+      last = Hub.repo().one(from c in Call, where: c.status == "pending", select: max(c.id))
+      others = from c in Call, where: c.id != ^last and c.status == "pending"
+      Hub.repo().update_all(others, set: [held_at: ago(60)])
+      s = Hub.Stats.summary()
+      assert %{silent: 1, more: 3} = s.open_old
+      assert %{call_id: ^last, silent: true} = List.last(s.open_old.calls)
+      assert length(s.ignored.unshown.calls) == 50 and s.ignored.unshown.more == 2
       assert length(s.retried.calls) == 50 and s.retried.more == 3
     end
 
@@ -862,7 +1006,7 @@ defmodule Hub.StatsTest do
       assert out =~ ~r/\nAmp +1 +0 \(0%\) +0 +0 +-\n/
 
       assert out =~
-               ~r/\n!     1  request open for more than 60 min:\n         \d+  boss -> w  taken, not answered, asked 2 h 0 min ago\n/
+               ~r/\n!     1  request open for more than 60 min, no progress in that time:\n         \d+  boss -> w  taken, not answered, asked 2 h 0 min ago\n/
 
       assert out =~ "\n      1  request expired without an answer (1 never taken)\n"
       refute out =~ @body
@@ -889,7 +1033,7 @@ defmodule Hub.StatsTest do
 
       # the thresholds printed are the hub's, as it used them
       {out, 0} = hub(["stats", "--older", "30"])
-      assert out =~ "\n!     2  requests open for more than 30 min:\n"
+      assert out =~ "\n!     2  requests open for more than 30 min, no progress in that time:\n"
 
       {json, 0} = hub(["stats", "--json", "--days", "4", "--attempts", "13"])
       s = JSON.decode!(json)

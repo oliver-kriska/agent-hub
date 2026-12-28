@@ -2393,11 +2393,14 @@ Needs Attention
 !     1  request taken, no recorded progress for 30 min or more:
          1431  manager -> worker-5  silent for 35 min 0 s
 !     1  name with mail and nothing listening: repo-antigravity  1 waiting
-      1  request open for more than 60 min:
+      2  requests open for more than 60 min, in work or held:
+         1402  manager -> worker-2  progress 3 min ago, asked 2 h 35 min ago
          1418  manager -> worker-3  held for a person, asked 1 h 5 min ago
       2  requests still undelivered, there or back: the callee was not there (2)
       2  requests expired without an answer (1 never taken)
-      1  line not shown after 30 min or more
+      1  line not shown after 30 min or more:
+         1425  manager -> repo-antigravity
+           said 1 h 10 min ago; not woken, shown at its next turn
 
 More: hub stats --full | --by day | --by name | --by problem | --share
 ```
@@ -2459,9 +2462,12 @@ if it got a reply, so the column can add up to less than `Requests` says are ans
 **Needs Attention** lists only what there is, how many first, or says that there is nothing. A
 `!` marks what is stuck now, starts again and again, or broke in the hub itself:
 
-- requests open for more than an hour (`--older MIN`), whatever the window. When each of them
-  waits for a person, as its callee said with `hold`, there is no mark. The hub lists 50 of
-  them; with more than that open for long, the mark stays;
+- requests open for more than an hour (`--older MIN`), whatever the window, that got no
+  `progress` in that time either. The others that are open for long are in work, or wait for a
+  person, as their callee said with `hold`: they are listed apart, without a mark. Each has the
+  age of its last progress; the text is for the two it concerns (`hub status ID`). A hub before
+  0.1.17 does not say which are which: then one entry has them all, and has no mark only when each
+  is held;
 - requests taken with no recorded progress for 30 min or more (`--overdue MIN`). The clock
   starts at pickup and stops at the first answer (including failure), `progress`, `hold` or
   child request (an `ask` with this call as its parent, chosen by the hub or with `--parent`).
@@ -2487,7 +2493,20 @@ if it got a reply, so the column can add up to less than `Requests` says are ans
 
 Without a mark: what went wrong in the window, such as requests that failed or expired, asks
 refused at a limit, lines not shown, and requests still undelivered: they met a problem on their
-way and are not taken yet, or are closed and their asker has not got the answer or failure.
+way and are not taken yet, or are closed and their asker has not got the answer or failure. A line
+not shown is named with what the hub knows of its receiver now:
+
+| It says | Why, and what becomes of it |
+|---|---|
+| `not woken, shown at its next turn` | an Antigravity conversation that does not wait in `listen`: nothing wakes it while it is idle |
+| `quiet, shown with its next delivery` | said with `--quiet`: it wakes nobody |
+| `shown when it sits idle` | said with `--if-idle` |
+| `shown when it listens again` | its last wait ended, as in a long turn |
+| `over its wake cap` | held until a wake is free |
+| `nothing listens there now` | connected, and nothing there takes a line: it sees it at its next `inbox` read. A folder with listening off looks the same to the hub |
+| `not connected now` | it sees it when it connects and looks |
+| `listens, and has not taken it` | the one that is stuck: it should have been shown at once |
+| `no longer offered` | a day old, or its receiver's name went to another session |
 
 Up to three of a kind are named, with how many more there are and which page lists them. The hub
 sends 50 rows of a list at most, so that page can have fewer of them: then it says how many, and
@@ -2517,7 +2536,9 @@ The same page, then:
   waking line is shown at once to a receiver that listens; a quiet one wakes nobody and goes
   along with the receiver's next delivery or `inbox` read, so minutes are its usual time. Lines
   said `--if-idle` count as quiet ones.
-- `Open And Waiting`: the lists behind "Needs Attention", 50 rows each with how many more, and
+- `Open And Waiting`: the lists behind "Needs Attention", 50 rows each with how many more (in the
+  JSON: `open_old`, the silent ones first when it is cut, each with `progress_age_s` and
+  `silent`, which is also counted over all of them, and `ignored.unshown`, each with `why`), and
   the requests with ten delivery attempts or more (`--attempts N`), open now or made in the
   window. The asker is warned once when a request goes to a name with nothing listening; a name
   that never takes it is still tried again and again, and this is where that shows.

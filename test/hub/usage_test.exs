@@ -426,7 +426,7 @@ defmodule Hub.UsageTest do
       assert out =~ ~r/\nActive: +1 name, 0 sessions\n/
       # the one open for long is listed as that, not once more as silent
       assert out =~
-               ~r/\n!     1  request open for more than 60 min:\n         \d+  boss -> w  taken, not answered, asked 1 h 30 min ago\n/
+               ~r/\n!     1  request open for more than 60 min, no progress in that time:\n         \d+  boss -> w  taken, not answered, asked 1 h 30 min ago\n/
 
       refute out =~ "no recorded progress"
 

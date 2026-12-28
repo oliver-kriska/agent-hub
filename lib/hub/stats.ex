@@ -18,7 +18,9 @@ defmodule Hub.Stats do
     (`taken_kind/2`), and of the late ones how many had the callee active on the hub in
     between (it asked, answered or said something: a long turn, not an absent session);
   and, whatever their age:
-  - `open_old`: open calls asked more than `older_minutes` ago;
+  - `open_old`: open calls asked more than `older_minutes` ago, each with the age of its last
+    `progress` line, and how many of all of them are `silent`: not held for a person, and no
+    progress in the last `older_minutes`;
   - `retried`: requests with at least `attempts` delivery attempts, open now or asked in the
     window;
   - `unheard`: names online with nothing listening and something waiting
@@ -29,6 +31,8 @@ defmodule Hub.Stats do
   - `all_time`: how much the hub was used since its first message (`all_time/1`);
   and how the hub is used, from `Hub.Usage`: `used` (how often, per day and name), `ignored`
   (what got no reaction within `overdue_minutes`) and `trouble` (failed, refused, crashed).
+  `ignored.unshown` lists the lines not shown, each with why where the hub knows it
+  (`why_unshown/1`).
 
   Each list is cut at 50, with how many more. Nothing is written or marked.
   """
@@ -185,6 +189,7 @@ defmodule Hub.Stats do
   def summary(opts \\ %{}) do
     %{opts: o, now: now, since: since, requests: requests, lines: lines} = read = read(opts)
     %{shown: shown, how: how, harness: harness, usage: usage} = read
+    unshown = unshown(lines, shown, o.overdue_minutes, now)
     by_harness = Enum.group_by(requests, &(harness[&1.to_name] || &1.to_kind || "unknown"))
 
     %{
@@ -224,6 +229,7 @@ defmodule Hub.Stats do
       all_time: all_time(now)
     }
     |> Map.merge(usage)
+    |> put_in([:ignored, :unshown], unshown)
   end
 
   @doc """
@@ -900,6 +906,8 @@ defmodule Hub.Stats do
   # an open request asked before this is one of `open_old`
   defp old_before(now, minutes), do: DateTime.add(now, -minutes * 60, :second)
 
+  # Counted over all of them. The list takes the silent ones first when it is cut: they are the
+  # ones a page marks.
   defp open_old(now, minutes) do
     before = old_before(now, minutes)
 
@@ -907,8 +915,109 @@ defmodule Hub.Stats do
       from c in Call,
         where: c.status in ^Call.open_statuses() and c.inserted_at < ^before
 
-    listed(query, now, asc: :id)
+    progress = last_progress(query)
+
+    {silent, rest} =
+      from(c in query, order_by: c.id, select: {c.id, c.held_at})
+      |> repo().all()
+      |> Enum.split_with(fn {id, held_at} ->
+        at = progress[id]
+        is_nil(held_at) and (is_nil(at) or DateTime.compare(at, before) == :lt)
+      end)
+
+    ids = for {id, _} <- Enum.take(silent ++ rest, @listed), do: id
+    silent = MapSet.new(silent, &elem(&1, 0))
+    %{calls: calls} = listed(from(c in Call, where: c.id in ^ids), now, asc: :id)
+
+    calls =
+      for c <- calls do
+        at = progress[c.call_id]
+
+        Map.merge(c, %{
+          progress_age_s: at && age(at, now),
+          silent: MapSet.member?(silent, c.call_id)
+        })
+      end
+
+    all = MapSet.size(silent) + length(rest)
+    %{calls: calls, more: all - length(ids), silent: MapSet.size(silent)}
   end
+
+  # when each of these calls last got a `progress` line; its text stays with the two it concerns
+  # (`status`). By the call's index: SQLite may otherwise read every progress event.
+  defp last_progress(calls) do
+    repo().all(
+      from e in Event,
+        hints: ["INDEXED BY hub_events_call_id_index"],
+        where: e.call_id in subquery(from c in calls, select: c.id) and e.kind == "progress",
+        group_by: e.call_id,
+        select: {e.call_id, max(e.inserted_at)}
+    )
+    |> Map.new(fn {id, at} -> {id, to_datetime(at)} end)
+  end
+
+  # The lines behind `ignored.lines_not_shown`: those that can still be shown first, then the
+  # oldest first.
+  defp unshown(lines, shown, minutes, now) do
+    late =
+      for l <- lines,
+          not Map.has_key?(shown, l.id),
+          span(l.inserted_at, now) >= minutes * 60,
+          do: l.id
+
+    waiting = if late == [], do: MapSet.new(), else: still_offered(now)
+    {first, over} = late |> Enum.sort() |> Enum.split_with(&MapSet.member?(waiting, &1))
+    listed = Enum.take(first ++ over, @listed)
+    rows = repo().all(from c in Call, where: c.id in ^listed) |> Map.new(&{&1.id, &1})
+
+    calls =
+      for id <- listed, c = rows[id] do
+        %{
+          call_id: id,
+          from: c.from_name,
+          to: c.to_name,
+          age_s: age(c.inserted_at, now),
+          why: if(MapSet.member?(waiting, id), do: why_unshown(c), else: "over")
+        }
+      end
+
+    %{calls: calls, more: length(late) - length(listed)}
+  end
+
+  defp still_offered(now),
+    do: from(c in Hub.unseen_lines_query(now), select: c.id) |> repo().all() |> MapSet.new()
+
+  # Why a line its receiver can still get is not shown yet, from how its receiver stands now
+  # (`Hub.Tools.callee/2`):
+  # - "offline": no connection to the hub;
+  # - "if_idle": it wakes its receiver once that one sits idle, and goes along as a quiet one;
+  # - "quiet": it wakes nobody and goes along with what reaches its receiver next;
+  # - "antigravity": a conversation that does not wait in `listen`: it is told at its next turn;
+  # - "wake_cap": held until its receiver may be woken again;
+  # - "listener_ended": its last wait ended, and it gets the line when it waits again;
+  # - "not_listening": connected, and nothing there takes a line now;
+  # - "listening": something there takes lines and has not taken this one: the one that is stuck.
+  # "over", above: a day old, or dropped when another session took the name.
+  defp why_unshown(%Call{} = line) do
+    marks = Hub.line_marks(line)
+
+    case Hub.Tools.callee(line, :status) do
+      %{state: "offline"} -> "offline"
+      _ when marks.if_idle -> "if_idle"
+      _ when marks.quiet -> "quiet"
+      %{state: state} when state in ["antigravity", "wake_cap", "listener_ended"] -> state
+      %{state: state} when state in ["waiting", "push"] -> takes_lines(line)
+      _ -> "not_listening"
+    end
+  end
+
+  # a push connection can take requests and no lines (a client older than lines): known of a
+  # name, not of one session of it
+  defp takes_lines(%Call{to_name: name, to_session: nil}) do
+    if Hub.Presence.listening(name, "line") == "none", do: "not_listening", else: "listening"
+  end
+
+  defp takes_lines(_bound), do: "listening"
 
   defp retried(since, attempts, now) do
     query =

@@ -401,6 +401,81 @@ defmodule Hub.StatsPageTest do
     assert HubStats.text(s, [full: true], @look) =~ "\n         and 4 more (listed below)\n"
   end
 
+  test "open for long: the silent ones marked, apart from those in work or held" do
+    taken = &Map.merge(call(&1, "boss", "w"), Map.merge(%{"status" => "delivered"}, &2))
+    works = taken.(1, %{"silent" => false, "progress_age_s" => 180})
+    held = taken.(2, %{"silent" => false, "progress_age_s" => nil, "held" => true})
+    mute = taken.(3, %{"silent" => true, "progress_age_s" => nil})
+    stopped = taken.(4, %{"silent" => true, "progress_age_s" => 7200})
+
+    rows = fn calls, more, silent ->
+      quiet()
+      |> Map.put("open_old", %{"calls" => calls, "more" => more, "silent" => silent})
+      |> HubStats.text([], @look)
+      |> part("Needs Attention")
+    end
+
+    assert rows.([works, mute, stopped], 0, 2) == [
+             "!     2  requests open for more than 6101 min, no progress in that time:",
+             "         3  boss -> w  taken, not answered, asked 4 min ago",
+             "         4  boss -> w  last progress 2 h 0 min ago, asked 4 min ago",
+             "      1  request open for more than 6101 min, in work:",
+             "         1  boss -> w  progress 3 min ago, asked 4 min ago"
+           ]
+
+    assert ["      2  requests open for more than 6101 min, in work or held:", _, held_row] =
+             rows.([works, held], 0, 0)
+
+    assert held_row == "         2  boss -> w  held for a person, asked 4 min ago"
+    assert ["      1  request open for more than 6101 min:" <> _ | _] = rows.([held], 0, 0)
+
+    # of the ones the hub does not list it counts the silent ones
+    assert rows.([works], 5, 4) == [
+             "!     4  requests open for more than 6101 min, no progress in that time",
+             "      2  requests open for more than 6101 min, in work or held:",
+             "         1  boss -> w  progress 3 min ago, asked 4 min ago",
+             "         and 1 more"
+           ]
+
+    full =
+      quiet()
+      |> Map.put("open_old", %{"calls" => [works, mute], "more" => 0, "silent" => 1})
+      |> HubStats.text([full: true], @look)
+
+    assert full =~ ~r/\nCall +From +To +State +Attempts +Asked +Progress\n/
+    assert full =~ ~r/\n1 +boss +w +delivered +101 +4 min ago +3 min ago\n/
+    assert full =~ ~r/\n3 +boss +w +delivered +103 +4 min ago +-\n/
+  end
+
+  test "lines not shown: which, and why where the hub knows it" do
+    whys =
+      ~w(antigravity listening offline quiet if_idle wake_cap listener_ended not_listening over new)
+
+    calls =
+      for {why, i} <- Enum.with_index(whys, 1), do: Map.put(call(i, "boss", "w"), "why", why)
+
+    page = fn n, opts ->
+      s = put_in(quiet()["ignored"]["lines_not_shown"], n)
+      s = put_in(s["ignored"]["unshown"], %{"calls" => calls, "more" => n - length(calls)})
+      HubStats.text(s, opts, @look)
+    end
+
+    assert part(page.(60, []), "Needs Attention") == [
+             "     60  lines not shown after 1161 min or more:",
+             "         1  boss -> w  said 4 min ago; not woken, shown at its next turn",
+             "         2  boss -> w  said 4 min ago; listens, and has not taken it",
+             "         3  boss -> w  said 4 min ago; not connected now",
+             "         and 57 more (--full lists 7 of them)"
+           ]
+
+    text = page.(10, full: true)
+    assert text =~ "\nLines not shown after 1161 min or more: 10\n"
+    assert text =~ ~r/\nLine +From +To +Said +Why\n/
+    assert text =~ ~r/\n9 +boss +w +4 min ago +no longer offered\n/
+    # one that only a newer hub knows
+    assert text =~ ~r/\n10 +boss +w +4 min ago\n/
+  end
+
   test "folder names taken again are marked only when something was closed, or that is not known" do
     page = fn closed ->
       names =
