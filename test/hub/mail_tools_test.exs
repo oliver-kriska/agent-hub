@@ -104,6 +104,18 @@ defmodule Hub.MailToolsTest do
   end
 
   describe "a line about a call (say with re)" do
+    test "a name alone needs an explicit recipient" do
+      a = attach("alice")
+      b = attach("bob")
+      id = ask!(a, "bob")
+      args = %{"re" => id, "text" => "bob"}
+      assert {reply, true} = call_tool(a, "say", args)
+      assert reply =~ "say --re #{id} bob bob"
+      assert reply =~ "nothing was sent"
+      assert {_, false} = call_tool(a, "say", Map.put(args, "to", "bob"))
+      assert [%{"re" => ^id, "text" => "bob"}] = inbox(b)["lines"]
+    end
+
     test "either side says it, with the name left out" do
       a = attach("alice")
       b = attach("bob")

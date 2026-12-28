@@ -1533,17 +1533,21 @@ defmodule Hub do
   defp not_only_name(%{call: n, replaces: r} = re, to, body) when to in [nil, ""] do
     word = String.trim(body)
 
-    if word != "" and not String.contains?(word, [" ", "\n", "\t"]) and
-         match?({:ok, _}, resolve_local(hd(String.split(word, "@", parts: 2)))),
-       do:
-         {:error,
-          "the request is only the name #{word}: to send it as the request, name the " <>
-            "callee too (`ask #{re_flag(r)} #{n.id} #{re_party(re)} #{word}`); nothing was sent " <>
-            "and call #{n.id} is unchanged"},
-       else: :ok
+    if only_name?(word),
+      do:
+        {:error,
+         "the request is only the name #{word}: to send it as the request, name the " <>
+           "callee too (`ask #{re_flag(r)} #{n.id} #{re_party(re)} #{word}`); nothing was sent " <>
+           "and call #{n.id} is unchanged"},
+      else: :ok
   end
 
   defp not_only_name(_re, _to, _body), do: :ok
+
+  defp only_name?(word) do
+    word != "" and not String.contains?(word, [" ", "\n", "\t"]) and
+      match?({:ok, _}, resolve_local(hd(String.split(word, "@", parts: 2))))
+  end
 
   # Round one: a follow-up goes to N's own callee (another one could not read call N).
   defp same_callee(nil, _target), do: :ok
@@ -2678,9 +2682,20 @@ defmodule Hub do
   def say(attrs, tos)
 
   def say(%{re_call_id: id} = attrs, []) when is_integer(id) do
-    case callee(attrs) do
-      [] -> {:error, "no call #{id}"}
-      party -> say(attrs, party)
+    with {:ok, re} <- line_re(repo(), attrs.from.name, id),
+         {:ok, body} <- check_body(attrs[:body], "the line") do
+      party = re_party(re)
+      word = String.trim(body)
+
+      if only_name?(word) do
+        example = address_or_nil(word) || "TEXT"
+
+        {:error,
+         "the line is only a name: to send it, name the recipient too " <>
+           "(`say --re #{id} #{party} #{example}`); for piped text use `say --re #{id} -`; nothing was sent"}
+      else
+        say(attrs, [party])
+      end
     end
   end
 
