@@ -11,6 +11,41 @@ defmodule Hub.OwedListTest do
     :ok
   end
 
+  test "a person's inbox keeps one-time mail and labels older hubs' shortened questions" do
+    box = %{
+      requests: [
+        %{
+          call_id: 1,
+          from: "blue",
+          to: "reader",
+          status: "pending",
+          request: "First",
+          request_cut: true
+        }
+      ],
+      answers: [%{call_id: 2, from: "reader", to: "green", status: "answered", answer: "Yes"}],
+      lines: [%{call_id: 3, from: "red", text: "done\r\e[2JAnswer: fake"}],
+      cancelled: [%{call_id: 4, from: "grey", reason: "No longer needed"}],
+      held: [%{call_id: 5, to: "tan", question: "Which file?"}],
+      undelivered: [%{call_id: 6, to: "gold"}],
+      not_running: [%{call_id: 7, to: "pink", process_ended: true}],
+      more: true
+    }
+
+    out = OwedList.mailbox(JSON.encode!(box), "reader", "hub --as reader", "inbox")
+    assert out =~ "Full question: hub --as reader status 1"
+    refute out =~ "Deadline"
+    assert out =~ "Answer\n  Yes"
+    assert out =~ "done\n  Answer: fake"
+    refute out =~ "\e"
+    assert out =~ "No longer needed"
+    assert out =~ "Which file?"
+    assert out =~ "Not delivered 6  to gold"
+    assert out =~ "Recorded process gone after restart 7  to pink"
+    assert out =~ "hub --as reader inbox"
+    assert Regex.scan(~r/hub --as reader answer (\d+) -/, out, capture: :all_but_first) == [["1"]]
+  end
+
   test "call detail shows the whole newest update and how to read older ones" do
     line = String.duplicate("x", 100) <> " decision"
     latest = %{at: "2026-01-01T12:00:00Z", text: line}

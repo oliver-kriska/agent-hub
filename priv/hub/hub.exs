@@ -50,7 +50,8 @@
 #   hub.exs channels [--json]   (for people: every channel with a post, its last post and posts
 #                         in the last day; read-only, takes no name)
 #   hub.exs [--as NAME] cancel CALL_ID | status CALL_ID [--wait SECONDS | --timeline] [--json]
-#                         (--json shows the last 20 progress lines; a terminal shows the latest)
+#                         (--json shows the last 20 progress lines; a terminal shows the latest,
+#                         or all 20 on a person's page. A pipe gives JSON.)
 #                         (--wait: 1 to 600 seconds for an outcome, a hold starting or ending,
 #                         a delivery notice or other mail; 0 is plain status. For this call,
 #                         notice is "undelivered" if it hasn't arrived or "not_running" if
@@ -66,7 +67,8 @@
 #   hub.exs [--as NAME] asked [--json]   (open questions to NAME, even unseen, oldest first;
 #                         use --as or HUB_NAME. Read-only: registers nothing, takes no mail.)
 #   hub.exs person add NAME [--dry-run]   (claim a fresh local name for a person, from a plain
-#                         terminal. --dry-run checks the name without writing or attaching.)
+#                         terminal. --dry-run checks the name without writing or attaching.
+#                         At a terminal, inbox and status ID show pages; --json for scripts.)
 #   hub.exs mcp [--as NAME] [--harness claude|amp|codex|…] [--push] [--description TEXT]
 #   hub.exs tail ['#CHANNEL'] [-n N] [--after EVENT_ID] [--no-follow] [--name NAME] [--call ID]
 #                         [--channel CHANNEL] [--full] [--json]
@@ -302,7 +304,7 @@ defmodule HubCli do
       match?(["person", "add", _], args) ->
         if Keyword.drop(opts, [:socket, :dry_run]) != [] or opts[:dry_run] == false,
           do: bad_usage("person add takes only NAME and an optional --dry-run")
-        add_person(socket, List.last(args), opts[:dry_run] == true)
+        add_person(socket, List.last(args), opts)
       opts[:dry_run] != nil -> bad_usage("--dry-run is for person add only")
       args == ["asked"] and is_nil(explicit) -> bad_usage("asked needs --as NAME or HUB_NAME")
       args == ["asked"] and opts[:takeover] == true -> bad_usage("asked is read-only; it cannot take over a name")
@@ -692,7 +694,7 @@ defmodule HubCli do
   @ps_failed "could not verify a plain terminal: `ps` failed to list parent processes"
   defp plain_terminal, do: is_nil(HubNumber.antigravity_env()) and HubNumber.agentless_status()
 
-  defp add_person(socket, name, dry?) do
+  defp add_person(socket, name, opts) do
     case plain_terminal() do
       true -> :ok
       false -> die("run person add in a plain terminal outside an agent session")
@@ -711,7 +713,7 @@ defmodule HubCli do
     end
     unless File.lstat(path) == {:error, :enoent}, do: die(cannot_claim(path))
 
-    if dry? do
+    if opts[:dry_run] do
       print("Would register #{name} as a local person and save a new secret in #{path}. Nothing written.")
     else
       # No takeover can recover a lost person secret. Save it before registering and
@@ -720,7 +722,9 @@ defmodule HubCli do
       case write_secret(path, name, secret, :fresh) do
         {:ok, saved} ->
           person_request(socket, Map.merge(msg, %{dry_run: false, secret: secret}), saved)
-          print("Registered #{name} as a local person. Read questions with `hub --as #{name} asked`.")
+          if Tail.tty?(),
+            do: print("Registered #{name} as a local person. Next: #{mail_command(name, opts)} asked"),
+            else: print("Registered #{name} as a local person. Read questions with `hub --as #{name} asked`.")
 
         {:error, why} -> die(why)
       end
@@ -873,6 +877,11 @@ defmodule HubCli do
               a: Map.merge(a, %{takeover: false, quiet: true, bound_only: true}),
               until: System.monotonic_time(:millisecond) + min(opts[:wait], 600) * 1000}
 
+    page? = opts[:json] != true and opts[:timeline] != true and
+              (tool in ~w(inbox answer) or (tool == "status" and is_binary(targs["call_id"]))) and Tail.tty?()
+    person = Process.get({__MODULE__, :person})
+    targs = if page? and person == true and tool != "answer", do: Map.put(targs, "mailbox", true), else: targs
+
     {text, error?, status} =
       case send_line(sock, %{"type" => "tool", "ref" => "1", "name" => tool, "args" => Map.reject(targs, fn {_, v} -> is_nil(v) end), "hears" => ["not_running", "held"], "ack" => is_map(again), "front" => front?}) do
         :ok -> await_result(sock, "1", name, if(tool == "status", do: :status), again)
@@ -901,16 +910,15 @@ defmodule HubCli do
         else: text
 
     text =
-      if tool == "status" and opts[:timeline] != true and not error? and opts[:json] != true and Tail.tty?(),
-        do: OwedList.text(text) || text,
-        else: text
-
-    text =
-      if tool == "asked" and not error? and opts[:json] != true and Tail.tty?() do
-        command = if opts[:socket], do: own_command(name, opts), else: "hub --as #{sh_quote(name)}"
-        OwedList.asked(text, command)
-      else
-        text
+      cond do
+        page? and not error? and (person == true or (is_nil(person) and older_person?(sock, name))) ->
+          OwedList.mailbox(text, name, mail_command(name, opts), tool)
+        tool == "status" and opts[:timeline] != true and not error? and opts[:json] != true and Tail.tty?() ->
+          OwedList.text(text) || text
+        tool == "asked" and not error? and opts[:json] != true and Tail.tty?() ->
+          OwedList.asked(text, mail_command(name, opts))
+        tool == "inbox" -> with_answer_commands(text, name, opts)
+        true -> text
       end
 
     text = if tool == "ask" and not error? and is_nil(again), do: text <> unheard(name), else: text
@@ -918,10 +926,25 @@ defmodule HubCli do
     # this client's Rex pane block, as its attach sent it: none for a CLI plan (`HubName.plan/3`)
     text = if tool == "whoami" and not error?, do: HubBlock.whoami(text, pane_block(plan, nil)), else: text
 
-    print(if tool == "inbox", do: with_answer_commands(text, name, opts), else: text)
+    print(text)
     # an answer this waited for is confirmed once printed: a closed stdout raises above, and the hub keeps it
     Next.ack()
     System.halt(exit_code(error?, status))
+  end
+
+  defp mail_command(name, opts), do: if(opts[:socket], do: own_command(name, opts), else: "hub --as #{sh_quote(name)}")
+
+  # During handover an older hub can know people only in its directory. Look up the name
+  # after the result, so a failed lookup can never lose mail or resend an answer.
+  defp older_person?(sock, name) do
+    args = %{"harness" => "person", "full" => true}
+    with :ok <- send_line(sock, %{"type" => "tool", "ref" => "p", "name" => "agents", "args" => args}),
+         {:ok, %{"ref" => "p", "text" => text}} when is_binary(text) <- recv(sock, 2_000),
+         {:ok, %{"endpoints" => rows}} when is_list(rows) <- JSON.decode(text) do
+      Enum.any?(rows, &match?(%{"name" => ^name, "person" => true}, &1))
+    else
+      _ -> false
+    end
   end
 
   # Older hubs ignore an unknown argument and send the whole call, including its text.
@@ -1754,6 +1777,7 @@ defmodule HubCli do
     case recv(sock, Map.get(a, :attach_ms, 60_000)) do
       {:ok, %{"type" => "welcome"} = w} ->
         Process.put({__MODULE__, :hub_build}, w["build"])
+        Process.put({__MODULE__, :person}, if(terminal == true, do: w["person"], else: false))
         # whether the hub routes by session number (`WaitHook` keeps the name lock otherwise)
         Process.put({__MODULE__, :hub_numbers}, w["numbers"] == true)
         # whether `ask` takes `re` and `replaces` (`re_refusal/2`)

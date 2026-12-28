@@ -189,6 +189,67 @@ defmodule Hub.CliAutoNameTest do
     assert JSON.decode!(reply)["answer"] == "Tuesday"
   end
 
+  test "person pages show whole relisted mail; status takes nothing and pipes keep JSON", ctx do
+    name = "reader-page"
+    as = ["--as", name]
+    env = [{"ANTIGRAVITY_CONVERSATION_ID", nil}]
+    tty = [{"HUB_TAIL_COLUMNS", "80"} | env]
+    assert {registered, 0} = run(ctx, [], ["person", "add", name], tty)
+    assert registered =~ "Next: "
+    assert registered =~ "--socket #{Hub.Socket.socket_path()} --as #{name} asked"
+    caller = attach("page-asker")
+    question = "Which day?\n" <> String.duplicate("choice ", 320) <> "\nLast option"
+
+    {sent, false} =
+      Hub.Test.Helpers.call_tool(caller, "ask", %{"to" => name, "request" => question})
+
+    [_, id] = Regex.run(~r/call (\d+)/, sent)
+    args = %{"call_id" => id}
+    {_, false} = Hub.Test.Helpers.call_tool(caller, "note", Map.put(args, "text", "Before lunch"))
+    assert {page, 0} = run(ctx, [], as ++ ["status", id], tty)
+    assert page =~ "Call #{id}  from page-asker"
+    assert page =~ "Asked  "
+    assert page =~ "Deadline  "
+    assert page =~ "Last option"
+    assert page =~ "Before lunch"
+    assert page =~ "--socket #{Hub.Socket.socket_path()} --as #{name} answer #{id} -"
+    assert {raw, 0} = run(ctx, [], as ++ ["status", id, "--json"], tty)
+    assert %{"status" => "pending", "notes" => [%{"shown" => false}]} = JSON.decode!(raw)
+    refute Map.has_key?(JSON.decode!(raw), "asked_at")
+    assert {box, 0} = run(ctx, [], as ++ ["inbox"], tty)
+    assert box =~ "Inbox for #{name}"
+    assert box =~ "New note"
+    assert box =~ "Before lunch"
+    {raw, false} = Hub.Test.Helpers.call_tool(caller, "status", args)
+    assert %{"status" => "delivered", "notes" => [%{"shown" => true}]} = JSON.decode!(raw)
+
+    call = Hub.repo().get!(Hub.Call, String.to_integer(id))
+
+    Hub.repo().update!(
+      Ecto.Changeset.change(call, delivered_at: DateTime.add(call.delivered_at, -601))
+    )
+
+    update = String.duplicate("Checking ", 15) <> "the last option"
+    assert {_, 0} = run(ctx, [], as ++ ["progress", id, update], env)
+    assert {pipe, 0} = run(ctx, [], as ++ ["inbox"], env)
+    assert {^pipe, 0} = run(ctx, [], as ++ ["inbox", "--json"], tty)
+    assert [%{"request_cut" => true, "answer_with" => _} = item] = JSON.decode!(pipe)["requests"]
+    refute Map.has_key?(item, "progress")
+    assert {again, 0} = run(ctx, [], as ++ ["inbox"], tty)
+    assert again =~ "Last option"
+    assert again =~ "the last option"
+    assert again =~ "--as #{name} answer #{id} -"
+    assert {receipt, 0} = run(ctx, [], as ++ ["answer", id, "Tuesday"], tty)
+    assert receipt =~ "recorded"
+    assert receipt =~ "--as #{name} asked"
+    assert {closed, 0} = run(ctx, [], as ++ ["status", id, "--wait", "1"], tty)
+    assert closed =~ "Asked  "
+    assert closed =~ "Tuesday"
+    refute closed =~ "answer #{id} -"
+    assert {ordinary, 0} = run(ctx, [], ["--as", "other-reader", "inbox"], tty)
+    assert JSON.decode!(ordinary)["requests"] == []
+  end
+
   test "ordinary names that differ only in case keep the last welcome usable", ctx do
     dir = Path.join([Path.dirname(Hub.Socket.socket_path()), "hub", "names"])
     first = ["--as", "Atlas-case"]

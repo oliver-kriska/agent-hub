@@ -1136,8 +1136,10 @@ defmodule HubStats do
 
   # -- drawing
 
-  defp title(text, look), do: [sgr(text, "1", look), rule("═", "=", look)]
-  defp section(text, look, rows), do: Enum.map(wrap(text, look.width), &sgr(&1, "1", look)) ++ [rule("─", "-", look) | rows]
+  @doc false
+  def title(text, look), do: [sgr(text, "1", look), rule("═", "=", look)]
+  @doc false
+  def section(text, look, rows), do: Enum.map(wrap(text, look.width), &sgr(&1, "1", look)) ++ [rule("─", "-", look) | rows]
 
   defp rule(line, ascii, look), do: sgr(String.duplicate(if(look.utf8, do: line, else: ascii), look.width), "2", look)
 
@@ -1161,7 +1163,8 @@ defmodule HubStats do
   end
 
   # at its spaces; a run of them inside a line stays, a single word too long is not broken
-  defp wrap(text, room) do
+  @doc false
+  def wrap(text, room) do
     ~r/ +|[^ ]+/
     |> Regex.scan(text)
     |> Enum.map(&hd/1)
@@ -2783,6 +2786,88 @@ defmodule OwedList do
 
       _ -> json
     end
+  end
+
+  @doc "A registered person's terminal. Keep one-time mail visible, even from a different build."
+  def mailbox(receipt, _name, command, "answer") do
+    [first | rest] = String.split(Tail.clean(receipt), "\n", parts: 2)
+    # Keep the hub's suffix for a late answer, --also or a note the answer crossed.
+    first = Regex.replace(~r/^answer to call (\d+) recorded; the hub hands it back to /, first, "Answer \\1 recorded for ")
+    Enum.join([String.trim_trailing(first, ".") <> ". Next: #{command} asked" | rest], "\n")
+  end
+
+  def mailbox(json, name, command, tool) do
+    look = %{HubStats.look() | color: false}
+    case JSON.decode(json) do
+      {:ok, %{"requests" => _, "answers" => _} = box} when tool == "inbox" ->
+        items = for key <- ~w(requests answers lines cancelled held undelivered not_running),
+                    item <- List.wrap(box[key]), do: mail_item(key, item, name, command, look)
+        notices = for key <- ~w(previous_session wake_cap), box[key], do: Tail.clean(box[key])
+        more = if box["more"], do: ["More mail waits. Run #{command} inbox again."], else: []
+        parts = items ++ notices ++ more
+        title = HubStats.title("Inbox for #{name}", look) |> Enum.join("\n")
+        Enum.join([title | if(parts == [], do: ["No mail."], else: parts)], "\n\n")
+
+      {:ok, %{"call_id" => _} = c} when tool == "status" ->
+        mail_item("status", c, name, command, look)
+
+      _ -> json
+    end
+  rescue
+    # Do not discard a delivery when a newer server changes a field's shape.
+    _ -> json
+  end
+
+  defp mail_item(kind, %{"call_id" => id} = c, me, command, look) when is_integer(id) do
+    line? = kind == "lines" or c["kind"] == "line"
+    inbound? = c["to"] == me
+    party = if inbound? or is_nil(c["to"]), do: "from #{name(c["from"])}", else: "to #{name(c["to"])}"
+    label = case kind do
+      "lines" -> "Message"
+      "cancelled" -> "Withdrawn"
+      "held" -> "On hold"
+      "undelivered" -> "Not delivered"
+      "not_running" -> if c["process_ended"], do: "Recorded process gone after restart", else: "Session not running"
+      _ -> if line?, do: "Message", else: "Call"
+    end
+    state = if kind in ~w(status answers) and not line?, do: "  /  #{cell(c["status"])}", else: ""
+    head = "#{label} #{id}  #{party}#{state}"
+    title = if kind == "status", do: HubStats.title(head, look), else: HubStats.section(head, look, [])
+    times = for {key, label} <- [{"asked_at", "Asked"}, {"said_at", "Sent"}, {"sent_at", "Sent"},
+             {"deadline_at", "Deadline"}, {"expires_at", "Expires"}, {"held_at", "Held"},
+             {"shown_at", "Read"}, {"offered_until", "Offered until"}, {"listed_until", "Listed until"}],
+             c[key], do: "#{label}  #{Tail.time(c[key])}"
+    info = for key <- ~w(waiting delivery not_running wake_cap reminded not_shown waits why hint),
+               c[key], line <- HubStats.wrap(cell(c[key]), look.width), do: line
+    notes = for n <- List.wrap(c["notes"]), do: body(if(n["new"], do: "New note", else: "Note"), n["text"], n["at"], look)
+    progress = for p <- Enum.reverse(c["progress_history"] || List.wrap(c["progress"])),
+                   do: body("Progress", p["text"], p["at"], look)
+    rows = [
+      Enum.join(title, "\n"),
+      if(times != [], do: Enum.join(times, if(look.width < 58, do: "\n", else: "    "))),
+      if(c["re"], do: "#{if c["replaces"], do: "Replaces", else: "About"} call #{cell(c["re"])}"),
+      if(c["quiet"], do: "Quiet message"),
+      if(c["timed_out"], do: "Wait timed out."),
+      if(c["other_mail"], do: "Other mail waits: #{command} inbox"),
+      if(c["notice"], do: "Notice: #{cell(c["notice"])}"),
+      info,
+      body(if(line?, do: "Message", else: "Question"), c["request"] || c["text"], nil, look),
+      if(c["request_cut"], do: "Full question: #{command} status #{id}"),
+      notes, progress,
+      body("Hold", c["question"] || c["held"]["question"], c["held"]["since"], look),
+      body("Reason", c["reason"], nil, look),
+      body(if(c["status"] == "answered", do: "Answer", else: "Outcome"), c["answer"], nil, look),
+      if(inbound? and c["status"] in ~w(pending delivered) and not line?,
+        do: "\nAnswer: #{command} answer #{id} -")
+    ]
+    rows |> List.flatten() |> Enum.reject(&is_nil/1) |> Enum.join("\n")
+  end
+
+  defp body(_, nil, _, _), do: nil
+  defp body(label, text, at, look) do
+    heading = if at, do: "#{label}  #{Tail.time(at)}", else: label
+    lines = text |> Tail.clean() |> String.split("\n") |> Enum.flat_map(&HubStats.wrap(&1, look.width - 2))
+    "\n#{heading}\n" <> Enum.map_join(lines, "\n", &"  #{&1}")
   end
 
   @doc "The text for the `status` tool's JSON text, or nil when the text is not that view."

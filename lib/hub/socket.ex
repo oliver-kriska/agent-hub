@@ -1726,11 +1726,12 @@ defmodule Hub.Conn do
         owner = self()
         ep = state.ep
         read_only? = state.read_only
+        mailbox? = msg["args"]["mailbox"] == true
 
         case Task.Supervisor.start_child(Hub.TaskSup, fn ->
                reply =
                  db_safely("status", fn ->
-                   reply = Hub.Tools.wait_status(id, ms, ep, owner)
+                   reply = Hub.Tools.wait_status(id, ms, ep, owner, mailbox?)
                    # Read-only connections are outside presence: no `:taken_over` reaches them.
                    if read_only? and not is_nil(reply) and
                         not Hub.Tools.holds?(ep.name, ep.secret_hash),
@@ -2516,6 +2517,7 @@ defmodule Hub.Conn do
         "type" => "welcome",
         "name" => ep.name,
         "kind" => ep.kind,
+        "person" => ep.harness == "person",
         "host" => Hub.host(),
         "build" => Hub.Build.current(),
         # this hub routes by session number: a client's hook listeners may then listen per

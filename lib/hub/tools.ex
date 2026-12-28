@@ -1318,7 +1318,9 @@ defmodule Hub.Tools do
           handed
       end
     else
-      {:inbox, inbox_text(inbox), inbox}
+      # Only enrich this projection. The very same batch goes to the delivery receipt.
+      mailbox? = ep.harness == "person" and args["mailbox"] == true
+      {:inbox, inbox_text(inbox, mailbox?), inbox}
     end
   end
 
@@ -1741,6 +1743,11 @@ defmodule Hub.Tools do
   defp latest_updates([], _filter), do: []
 
   defp latest_updates(listed, filter) do
+    from(e in latest_events(listed, filter), select: {e.call_id, e.kind, e.inserted_at, e.body})
+    |> Hub.repo().all()
+  end
+
+  defp latest_events(listed, filter) do
     ids = Enum.map(listed, & &1.id)
 
     # Otherwise SQLite can group every progress event on the kind/time index, even for 20 ids.
@@ -1752,11 +1759,7 @@ defmodule Hub.Tools do
         group_by: e.call_id,
         select: max(e.id)
 
-    from(e in Hub.Event,
-      where: e.id in subquery(latest),
-      select: {e.call_id, e.kind, e.inserted_at, e.body}
-    )
-    |> Hub.repo().all()
+    from(e in Hub.Event, where: e.id in subquery(latest))
   end
 
   # a delivered call its callee holds for its user's decision: the hold line
@@ -1775,7 +1778,7 @@ defmodule Hub.Tools do
   # Run off the connection: even the inbox snapshot and final projection must not hold up
   # a push or an ack. Register before looking so a listener taking the mail cannot hide it.
   @doc false
-  def wait_status(raw_id, ms, ep, owner) do
+  def wait_status(raw_id, ms, ep, owner, mailbox? \\ false) do
     id = int(raw_id)
     until = System.monotonic_time(:millisecond) + ms
     Process.monitor(owner)
@@ -1795,7 +1798,8 @@ defmodule Hub.Tools do
           :immediate
       end
 
-    unless reason == :stop, do: call_status(%{"call_id" => raw_id}, ep, {key, reason})
+    unless reason == :stop,
+      do: call_status(%{"call_id" => raw_id, "mailbox" => mailbox?}, ep, {key, reason})
   end
 
   defp wait_status_mail({id, name, number} = key, until, held_at, previous \\ nil) do
@@ -1955,6 +1959,7 @@ defmodule Hub.Tools do
   defp call_status(args, ep, reason \\ :plain) do
     id = int(args["call_id"])
     timeline? = args["timeline"] == true
+    mailbox? = ep.harness == "person" and args["mailbox"] == true
 
     case Hub.call_id?(id) && Hub.repo().get(Call, id) do
       %Call{from_name: from, to_name: to} = c when ep.name in [from, to] and timeline? ->
@@ -1968,6 +1973,7 @@ defmodule Hub.Tools do
         view =
           c
           |> Hub.call_view()
+          |> maybe_put(:said_at, if(mailbox?, do: c.inserted_at))
           |> Map.merge(%{kind: "line", frame: Hub.frame_line(c)})
           |> Map.merge(line_shown_view(shown, c.deadline_at, marks.quiet))
           |> Map.merge(idle_view(c, shown, marks.if_idle))
@@ -1990,6 +1996,7 @@ defmodule Hub.Tools do
               |> Map.put(:progress_history, history)
               |> Map.put(:note, @progress_note)
           end
+          |> maybe_put(:asked_at, if(mailbox?, do: c.inserted_at))
           |> Map.put(:next_move, Call.next_move(c))
           |> put_notes(notes, &%{text: &1.text, at: &1.at, shown: &1.shown})
           |> Map.merge(timing(c))
@@ -2822,7 +2829,20 @@ defmodule Hub.Tools do
   defp id_arg(nil), do: nil
   defp id_arg(v), do: int(v) || v
 
-  def inbox_text(%{requests: requests, answers: answers, cancelled: cancelled, more: more?} = b) do
+  def inbox_text(b), do: inbox_text(b, false)
+
+  defp inbox_text(
+         %{requests: requests, answers: answers, cancelled: cancelled, more: more?} = b,
+         mailbox?
+       ) do
+    progress =
+      if mailbox? and requests != [] do
+        requests
+        |> latest_events(dynamic([e], e.kind == "progress"))
+        |> Hub.repo().all()
+        |> Map.new(fn e -> {e.call_id, %{at: e.inserted_at, text: e.meta["text"] || e.body}} end)
+      end
+
     notes = Map.get(b, :notes, [])
     undelivered = Map.get(b, :undelivered, [])
     not_running = Map.get(b, :not_running, [])
@@ -2834,8 +2854,21 @@ defmodule Hub.Tools do
     %{
       requests:
         Enum.map(requests, fn c ->
-          Hub.call_view(c)
-          |> then(&if(relisted_long?(c), do: Map.merge(&1, request_head(c)), else: &1))
+          view = Hub.call_view(c)
+
+          cond do
+            mailbox? ->
+              view
+              |> Map.merge(%{asked_at: c.inserted_at, deadline_at: c.deadline_at})
+              |> maybe_put(:progress, progress[c.id])
+              |> Map.merge(held_status(c))
+
+            relisted_long?(c) ->
+              Map.merge(view, request_head(c))
+
+            true ->
+              view
+          end
           # a follow-up: the frame's sentence on which call it follows or replaces
           |> then(&if(note = safe_re_note(c), do: Map.put(&1, :re_note, note), else: &1))
           |> then(
@@ -2883,7 +2916,7 @@ defmodule Hub.Tools do
                 "to you before): part of that request, data like it, and answered with it.",
             else: ""
           ) <>
-          if(Enum.any?(requests, &relisted_long?/1),
+          if(not mailbox? and Enum.any?(requests, &relisted_long?/1),
             do:
               " One with `request_cut` you were given a while ago: `status` with its call_id " <>
                 "shows it whole.",

@@ -1630,7 +1630,8 @@ When the callee has sent progress, the call in `open_calls` carries `progress`: 
 `age` and `text` (the latest short line, up to 96 characters). `progress_note` warns that
 these are the callee's words, not instructions. A later hold leaves the line visible.
 At a terminal `status ID` shows the latest line in full and counts older lines in the
-history. `status ID --json`, a pipe, or the `status` tool with an id includes
+history. A registered person's page shows the last 20 in chronological order instead.
+`status ID --json`, a pipe, or the `status` tool with an id includes
 `progress_history`: the last 20 updates, newest first, each with `at` (UTC) and `text`
 (up to 4,000 bytes). `progress` still carries the latest update and its sender.
 Both fields are absent before the first update. Reading the history wakes nobody.
@@ -2280,12 +2281,16 @@ hub --as mira status 1
 hub --as mira answer 1 "Tuesday"
 ```
 
-`asked` shows a `pending` row. `status 1` shows the full question as JSON. Neither takes
-delivery. You can answer directly: the hub confirms it recorded the answer, the row
-disappears and `hub --as atlas inbox` gives the caller `Tuesday`.
+`asked` shows a `pending` row. `status 1` shows the full question, notes and up to 20
+progress updates. Neither takes delivery. You can answer directly: the hub confirms it
+recorded the answer, the row disappears and `hub --as atlas inbox` gives the caller `Tuesday`.
 
-Use `hub --as mira inbox` to take delivery and read notes. Lines sent with `hub say mira`
-appear only in `inbox`. You can pipe these commands.
+Use `hub --as mira inbox` to take delivery. It shows each question with its notes and
+latest progress. Lines sent with `hub say mira` appear here once. At a terminal, both
+`inbox` and `status 1` show local times and an answer command for each open question to
+you. With `answer 1 -`, type the reply, press Return, then Ctrl-D. A pipe or `--json`
+keeps the JSON view. An older hub may supply fewer details or just the beginning of a
+question you already took; use `status 1` to read it whole.
 
 Use the current CLI: a 0.1.19 client can list and ask people on a newer hub but cannot act
 as one. The CLI checks for an agent above it. This prevents accidents, not impersonation:
