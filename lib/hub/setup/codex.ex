@@ -33,11 +33,12 @@ defmodule Hub.Setup.Codex do
   - `:none`: a plain run and no Codex home, so nothing to say;
   - `{:status, config, hooks}`: a plain run; `config` is `CodexConfig.status/3`'s result
     (`{:older, what}` included),
-    with `{:same, n}` for `:same` (n: the tool approvals Codex holds for the server), `hooks`
-    the events with a hub hook (or `{:error, why}`);
+    with `{:same, n}` for `:same` (n: the tool approvals Codex holds for the server). `hooks`
+    is `{:ok, events}`, `{:problem, events, {severity, found, fix}}` for a stale hook client,
+    or `{:error, why}`;
   - `{:change, [change]}`: an add or a removal; a change is
-    `%{path, old, new, action: :write | :delete, shown, events}`, only for files that change,
-    plus `notes` (lines to print);
+    `%{path, old, new, action: :write | :delete | :none, shown, notes}`, only for files that
+    change or have `notes` (lines to print without writing when the action is `:none`);
   - `{:refused, reasons, previews}`: all refusals, each naming its file, and a short
     preview for each file that did not refuse. There is no writable plan in this case.
   """
@@ -51,7 +52,12 @@ defmodule Hub.Setup.Codex do
 
       hooks =
         with {:ok, text} <- Hub.Setup.Hooks.read(hooks_path(opts)),
-             do: Hub.Setup.Hooks.installed(text, :codex)
+             {:ok, events} <- Hub.Setup.Hooks.installed(text, :codex) do
+          case hook_problem(opts, text) do
+            nil -> {:ok, events}
+            problem -> {:problem, events, problem}
+          end
+        end
 
       {:status, config, hooks}
     else
@@ -67,7 +73,19 @@ defmodule Hub.Setup.Codex do
            do: {:ok, new, shown(added, opts.client)}
     end
 
-    plan_files(opts, config, &Hub.Setup.Hooks.add(&1, command, :codex))
+    hooks = fn text ->
+      with {:ok, new, added} <- Hub.Setup.Hooks.add(text, command, :codex) do
+        notes =
+          case hook_problem(opts, new) do
+            nil -> []
+            {_status, found, fix} -> [found, fix]
+          end
+
+        {:ok, new, added, notes}
+      end
+    end
+
+    plan_files(opts, config, hooks)
   end
 
   def plan(%{codex: :remove} = opts), do: plan_files(opts, &remove_config/1, &remove_hooks/1)
@@ -294,7 +312,7 @@ defmodule Hub.Setup.Codex do
 
       {:add, {:change, changes}} ->
         lines =
-          for change <- changes do
+          for change <- changes, change.action != :none do
             where = Hub.CLI.home(change.path)
 
             if Path.basename(change.path) == "hooks.json" do
@@ -325,8 +343,11 @@ defmodule Hub.Setup.Codex do
               not Enum.any?(changes, &(&1.path == path)),
               do: "#{pad}#{where}: the hub's part is there already"
 
+        notes = for change <- changes, note <- change.notes, do: pad <> note
+
         lines ++
           untouched ++
+          notes ++
           [
             pad <>
               "the hooks do nothing until you trust them, once: in Codex, /hooks, then t on the " <>
@@ -334,7 +355,8 @@ defmodule Hub.Setup.Codex do
               "not ask when it still holds your trust for hooks at the same place in " <>
               "hooks.json from an earlier setup). This " <>
               "command does not do that, and cannot. Restart Codex to pick up the MCP server; " <>
-              "an upgrade keeps both, and the trust, as they name #{opts.client}.",
+              "an upgrade behind an unchanged client path keeps the hook definition and trust. " <>
+              "Existing hook commands are left unchanged by --codex.",
             pad <>
               "a plain `codex` runs its thread in Codex's shared background server: it is on " <>
               "the hub under the thread's folder name, without push. `codex --no-daemon` gives " <>
@@ -401,6 +423,27 @@ defmodule Hub.Setup.Codex do
 
   defp done(opts), do: if(opts.dry_run, do: "dry run: nothing changed", else: "done")
 
+  # Work only from the validated snapshot being planned, never another read during reporting.
+  defp hook_problem(opts, text) do
+    fix =
+      "edit #{hooks_path(opts)} to run #{Hub.Setup.Hooks.command(opts.client, :codex)}; " <>
+        "restart Codex, then review the changed hooks in /hooks. " <>
+        "Setup does not rewrite existing hook commands or grant trust"
+
+    case Hub.Setup.Hooks.client_path_problem(text, opts.client, :codex) do
+      {:missing, event, path} ->
+        {:fail,
+         "#{hooks_path(opts)}: #{event} runs #{path}, which is not there: " <>
+           "the hook cannot record its session for push", fix}
+
+      {:other, event, path} ->
+        {:warn, "#{hooks_path(opts)}: #{event} runs #{path}, another install's client", fix}
+
+      nil ->
+        nil
+    end
+  end
+
   defp status_line(config, config_status, hooks, hooks_status, _opts) do
     c =
       case config_status do
@@ -434,10 +477,17 @@ defmodule Hub.Setup.Codex do
       case hooks_status do
         {:ok, []} -> "#{hooks}: no hub hooks"
         {:ok, events} -> "#{hooks}: the hub hooks are there (#{Enum.join(events, ", ")})"
+        {:problem, _events, {_status, found, _fix}} -> found
         {:error, why} -> "#{hooks}: cannot tell (#{why})"
       end
 
     c <> "; " <> h <> "."
+  end
+
+  defp codex_hint(config_status, {:problem, events, {_status, _found, fix}}, opts) do
+    if match?({:ok, {:same, _}}, config_status),
+      do: fix,
+      else: codex_hint(config_status, {:ok, events}, opts) <> " " <> fix
   end
 
   defp codex_hint({:ok, {:older, _}}, _hooks_status, opts) do

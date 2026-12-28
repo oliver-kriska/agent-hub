@@ -96,6 +96,54 @@ defmodule Hub.Setup.CodexTest do
 
   defp table, do: Hub.Setup.CodexConfig.table(@client)
 
+  test "a moved MCP client does not conceal stale hook commands in status or --codex", ctx do
+    client = Path.join(ctx.tmp_dir, "current/bin/hub")
+    gone = Path.join(ctx.tmp_dir, "gone tools/bin/hub")
+    put(client, "")
+    trust = "\n[hooks.state.manual]\ntrusted_hash = \"leave-this-record-alone\"\n"
+    original_config = Hub.Setup.CodexConfig.table(client) <> trust
+    put(config(ctx), original_config)
+
+    {:ok, original_hooks, _} =
+      Hub.Setup.Hooks.add(nil, Hub.Setup.Hooks.command(gone, :codex), :codex)
+
+    put(hooks(ctx), original_hooks)
+
+    for flags <- [
+          %{codex: nil},
+          %{codex: :add, dry_run: true},
+          %{codex: :add, dry_run: false}
+        ] do
+      out = run(opts(ctx, Map.put(flags, :client, client)))
+      assert out =~ "SessionStart runs #{gone}, which is not there"
+      assert out =~ "edit #{hooks(ctx)} to run #{Hub.Setup.Hooks.command(client, :codex)}"
+      assert out =~ "review the changed hooks in /hooks"
+      assert out =~ "does not rewrite existing hook commands or grant trust"
+      refute out =~ "hooks.json: the hub's part is there already"
+      assert File.read!(config(ctx)) == original_config
+      assert File.read!(hooks(ctx)) == original_hooks
+    end
+  end
+
+  test "a partial Codex hook add diagnoses the retained stale command in the dry-run plan", ctx do
+    client = Path.join(ctx.tmp_dir, "current/bin/hub")
+    gone = Path.join(ctx.tmp_dir, "removed/bin/hub")
+    put(client, "")
+    put(config(ctx), Hub.Setup.CodexConfig.table(client))
+
+    {:ok, original, _} =
+      Hub.Setup.Hooks.add(nil, Hub.Setup.Hooks.command(gone, :codex), :codex, ["SessionStart"])
+
+    put(hooks(ctx), original)
+    o = opts(ctx, %{codex: :add, client: client, dry_run: true})
+    plan = Hub.Setup.Codex.plan(o)
+    put(hooks(ctx), "{changed after planning")
+    out = Hub.Setup.Codex.report(o, plan) |> Enum.join("\n")
+    assert out =~ "would add to UserPromptSubmit"
+    assert out =~ "SessionStart runs #{gone}, which is not there"
+    assert out =~ Hub.Setup.Hooks.command(client, :codex)
+  end
+
   # every path under tmp_dir: its type, mode, and content or link target
   defp tree(ctx) do
     for path <- Path.wildcard(Path.join(ctx.tmp_dir, "**"), match_dot: true), into: %{} do

@@ -293,24 +293,46 @@ defmodule Hub.Setup.Hooks do
   end
 
   # Only a literal shell word: bare safe characters, or single quotes with escaped apostrophes.
-  @literal ~r{\A[ \t]*('/(?:[^']|'\\'')*'|/[A-Za-z0-9_./@%+:=-]*)[ \t]+wait-hook[ \t]*\z}
-  @doc "Direct absolute client paths by event in already validated Claude settings."
-  def literal_paths(text) do
-    {:ok, hooks} = matches(text, :claude)
+  # Keep Claude's conservative subset for Codex too; never interpret shell syntax.
+  @literal_word ~S{('/(?:[^']|'\\'')*'|/[A-Za-z0-9_./@%+:=-]*)}
+  @doc "Direct absolute client paths by event in already validated hook settings."
+  def literal_paths(text, kind \\ :claude) do
+    {:ok, hooks} = matches(text, kind)
+    tool = Regex.escape(Map.fetch!(@tool, kind))
+    literal = ~r/\A[ \t]*#{@literal_word}[ \t]+#{tool}[ \t]*\z/
 
     for {event, %{"type" => "command", "command" => cmd} = hook} <- hooks,
-        path <- literal_path(hook, cmd),
+        path <- literal_path(hook, cmd, literal),
         uniq: true,
         do: {event, path}
   end
 
   # exec form: the command is the path itself
-  defp literal_path(%{"args" => _}, "/" <> _ = path), do: [path]
-  defp literal_path(%{"args" => _}, _cmd), do: []
+  defp literal_path(%{"args" => _}, "/" <> _ = path, _literal), do: [path]
+  defp literal_path(%{"args" => _}, _cmd, _literal), do: []
 
-  defp literal_path(_hook, cmd) do
-    for [word] <- Regex.scan(@literal, cmd, capture: :all_but_first),
+  defp literal_path(_hook, cmd, literal) do
+    for [word] <- Regex.scan(literal, cmd, capture: :all_but_first),
         do: word |> String.trim("'") |> String.replace(~S('\''), "'")
+  end
+
+  @doc "A missing or different literal client in validated hooks; same-file aliases count as current."
+  def client_path_problem(text, client, kind \\ :claude) do
+    others =
+      for {event, path} <- literal_paths(text, kind),
+          path != client and not Hub.Setup.same_file?(path, client),
+          do: {event, path}
+
+    case Enum.find(others, fn {_, path} -> not File.exists?(path) end) do
+      {event, path} ->
+        {:missing, event, path}
+
+      nil ->
+        case others do
+          [{event, path} | _] -> {:other, event, path}
+          [] -> nil
+        end
+    end
   end
 
   @doc """

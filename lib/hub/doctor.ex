@@ -1263,13 +1263,8 @@ defmodule Hub.Doctor do
 
   # the client each hook runs, against this install's
   defp hook_paths(text, opts) do
-    others =
-      for {event, path} <- Hub.Setup.Hooks.literal_paths(text),
-          path != opts.client and not Hub.Setup.same_file?(path, opts.client),
-          do: {event, path}
-
-    case Enum.find(others, fn {_, path} -> not File.exists?(path) end) do
-      {event, path} ->
+    case Hub.Setup.Hooks.client_path_problem(text, opts.client) do
+      {:missing, event, path} ->
         check(
           "claude.hooks",
           :fail,
@@ -1277,24 +1272,21 @@ defmodule Hub.Doctor do
           hook_path_fix(opts)
         )
 
-      nil ->
-        case others do
-          [{event, path} | _] ->
-            check(
-              "claude.hooks",
-              :warn,
-              "#{event} runs #{path}, another install's client",
-              hook_path_fix(opts)
-            )
+      {:other, event, path} ->
+        check(
+          "claude.hooks",
+          :warn,
+          "#{event} runs #{path}, another install's client",
+          hook_path_fix(opts)
+        )
 
-          [] ->
-            check(
-              "claude.hooks",
-              :ok,
-              "#{opts.settings}: hub hooks on #{Enum.join(Hub.Setup.Hooks.events(:claude), ", ")}",
-              nil
-            )
-        end
+      nil ->
+        check(
+          "claude.hooks",
+          :ok,
+          "#{opts.settings}: hub hooks on #{Enum.join(Hub.Setup.Hooks.events(:claude), ", ")}",
+          nil
+        )
     end
   end
 
@@ -1574,6 +1566,9 @@ defmodule Hub.Doctor do
     file = Hub.Setup.Codex.hooks_path(opts)
 
     case hooks do
+      {:problem, _events, {status, found, fix}} ->
+        check("codex.hooks", status, found, fix)
+
       {:ok, events} ->
         hook_events(
           "codex.hooks",
@@ -1593,6 +1588,8 @@ defmodule Hub.Doctor do
   # Codex skips an untrusted hook without a word, so a hook that is there may do nothing.
   defp codex_trust(_opts, {:ok, []}), do: []
   defp codex_trust(_opts, {:error, _}), do: []
+
+  defp codex_trust(opts, {:problem, events, _problem}), do: codex_trust(opts, {:ok, events})
 
   defp codex_trust(opts, {:ok, _events}) do
     config = Hub.Setup.Codex.config_path(opts)

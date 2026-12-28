@@ -282,6 +282,61 @@ defmodule Hub.DoctorTest do
     assert fix == "hubctl hub.setup --codex"
   end
 
+  test "codex.hooks: a gone client fails even when MCP points at this install", ctx do
+    client = Path.join(ctx.tmp_dir, "current/bin/hub")
+    gone = Path.join(ctx.tmp_dir, "gone tools/bin/hub")
+    write!(client, "")
+    config = Hub.Setup.CodexConfig.table(client)
+    config_path = Path.join(ctx.home, ".codex/config.toml")
+    hooks_path = Path.join(ctx.home, ".codex/hooks.json")
+    write!(config_path, config)
+
+    for events <- [nil, ["SessionStart"]] do
+      {:ok, text, _} =
+        Hub.Setup.Hooks.add(nil, Hub.Setup.Hooks.command(gone, :codex), :codex, events)
+
+      write!(hooks_path, text)
+      checks = Hub.Doctor.checks(opts(ctx, %{client: client}))
+      assert %{status: :ok} = by_id(checks, "codex.mcp")
+      assert %{status: :fail, found: found, fix: fix} = by_id(checks, "codex.hooks")
+      assert found =~ "SessionStart runs #{gone}, which is not there"
+      assert fix =~ "edit ~/.codex/hooks.json to run"
+      assert fix =~ Hub.Setup.Hooks.command(client, :codex)
+      assert fix =~ "review the changed hooks in /hooks"
+      assert fix =~ "does not rewrite existing hook commands or grant trust"
+      assert File.read!(config_path) == config
+      assert File.read!(hooks_path) == text
+    end
+  end
+
+  test "codex.hooks: another client warns, a same-file alias is ok, a dangling alias fails",
+       ctx do
+    client = Path.join(ctx.tmp_dir, "current/bin/hub")
+    other = Path.join(ctx.tmp_dir, "other/bin/hub")
+    same = Path.join(ctx.tmp_dir, "alias/bin/hub")
+    dangling = Path.join(ctx.tmp_dir, "dangling/bin/hub")
+    write!(client, "")
+    write!(other, "")
+    File.mkdir_p!(Path.dirname(same))
+    File.mkdir_p!(Path.dirname(dangling))
+    File.ln_s!(client, same)
+    File.ln_s!(Path.join(ctx.tmp_dir, "removed/hub"), dangling)
+
+    write!(Path.join(ctx.home, ".codex/config.toml"), Hub.Setup.CodexConfig.table(client))
+
+    for {path, status, description} <- [
+          {other, :warn, "another install's client"},
+          {same, :ok, "hub hooks on SessionStart, UserPromptSubmit"},
+          {dangling, :fail, "which is not there"}
+        ] do
+      {:ok, text, _} = Hub.Setup.Hooks.add(nil, Hub.Setup.Hooks.command(path, :codex), :codex)
+      write!(Path.join(ctx.home, ".codex/hooks.json"), text)
+      check = by_id(Hub.Doctor.checks(opts(ctx, %{client: client})), "codex.hooks")
+      assert check.status == status
+      assert check.found =~ description
+    end
+  end
+
   test "one line per harness for --allow-tools: no rule is ok; a tool a later release added warns",
        ctx do
     File.mkdir_p!(Path.join(ctx.home, ".claude"))
