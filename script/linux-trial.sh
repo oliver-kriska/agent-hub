@@ -6,7 +6,7 @@ new=$2
 old=$3
 arch=$4
 
-fail() { echo "linux-trial: FAIL $1" >&2; exit 1; }
+fail() { echo "linux-trial: FAIL $*" >&2; exit 1; }
 [ "$PWD" = /home/tester ] && [ "$HOME" = "$PWD" ] && [ "$(id -u)" != 0 ] || fail 'expected the trial user'
 case $arch:$(uname -m) in
   arm64:aarch64|x86_64:x86_64) ;;
@@ -22,6 +22,17 @@ install=$HOME/.local/agent-hub
 current=$install/current
 hubd=$current/bin/hubd
 hub=$current/bin/hub
+
+# The container already has an empty environment apart from the trial settings
+# and no agent above this shell. The client checks the real process list.
+# shellcheck source=script/mailbox-trial.sh
+. ./mailbox-trial.sh
+mail_root=$current
+mail_exec() { "$@"; }
+plain() { "$hub" "$@"; }
+ok() { echo "ok: $1: $2"; }
+skip() { echo "$1: $2"; }
+first() { printf '%s\n' "$1" | head -n 1 | cut -c 1-150; }
 
 # Run the install block shipped from rel/linux/README.md. Both downloads are
 # already here. A rehearsal's version comes from git describe, not a release tag.
@@ -234,7 +245,9 @@ esac
 if [ "$target" = runtime ]; then
   start "$new"
   ask 'guide install with umask 002'
+  ordinary_mail "$call" 'question guide install with umask 002'
   answer 'guide install with umask 002'
+  person_mail
   # Without a locale OTP on Linux takes an argument for Latin-1, unless the launcher has the
   # flag (+fnui, rel/vm.args.eex): the inbox then holds other characters than were sent. And
   # hubctl prints \x{2026} for the "…" without the other flag there (standard_io_encoding).
@@ -373,6 +386,7 @@ data=$HUB_HOME
 if [ "$target" = upgrade ]; then
   unpack "$old"
   start "$old"
+  before_person "$old"
   ask before
   answer before
   answered=$call
@@ -386,6 +400,7 @@ if [ "$target" = upgrade ]; then
     sleep 2
   done
   ready
+  after_person "$old"
   sha256sum -c names.sha256
   kept=$("$hub" --as t-a status "$answered")
   for text in 'question before' 'reply before'; do

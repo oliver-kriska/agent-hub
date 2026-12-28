@@ -54,8 +54,8 @@ if [ -n "$from" ]; then
 else
   echo 'upgrade skipped (no --from archive)'
 fi
-cp "$here/linux-trial.sh" "$tmp/"
-(cd "$tmp" && tar --format=ustar -cf trial.tar linux-trial.sh agent-hub-*.tar.gz agent-hub-*.tar.gz.sha256)
+cp "$here/linux-trial.sh" "$here/mailbox-trial.sh" "$tmp/"
+(cd "$tmp" && tar --format=ustar -cf trial.tar linux-trial.sh mailbox-trial.sh agent-hub-*.tar.gz agent-hub-*.tar.gz.sha256)
 
 targets='runtime no-perl no-ps no-tinfo no-cxx unit'
 if [ -n "$old" ]; then targets="$targets upgrade"; fi

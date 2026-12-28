@@ -31,8 +31,13 @@ defmodule Hub.ReleaseTrialTest do
   shift
   as=
   [ "$1" = --as ] && { as=$2; shift 2; }
+  nd=$HUB_HOME/hub/names
   if [ -n "$as" ]; then
-    nd=$HUB_HOME/hub/names
+    if [ -f "$st/person.$as" ] && ps -ww -p "$PPID" -o args= | grep -qF "$HUB_HOME/claude "; then
+      [ "@MAIL_BREAK@" != yes ] || { echo "hub: connection lost" >&2; exit 1; }
+      echo "hub: use a plain terminal outside an agent session" >&2
+      exit 1
+    fi
     [ -f "$nd/$as" ] || { mkdir -p "$nd"; chmod 700 "$nd"; (umask 077; echo "secret-$as-$$" >"$nd/$as"); }
     [ -f "$st/owner.$as" ] || cp "$nd/$as" "$st/owner.$as"
     cmp -s "$nd/$as" "$st/owner.$as" || { echo "hub: $as is owned by another session" >&2; exit 1; }
@@ -40,11 +45,25 @@ defmodule Hub.ReleaseTrialTest do
   case $1 in
     --version) cat "$root/BUILD"; echo "hub at $sock: $(cat "$st/running" 2>/dev/null)" ;;
     --help) echo "usage: hub COMMAND" ;;
+    person)
+      [ "$2" = add ] || exit 2
+      key=$(printf '%s' "$3" | tr '[:upper:]' '[:lower:]')
+      [ ! -f "$st/person.$key" ] || { echo "hub: $3 is already registered (ignoring case)" >&2; exit 1; }
+      if [ "$4" = --dry-run ]; then
+        [ "@MAIL_BREAK@" != yes ] || : >"$nd/$3"
+        exit 0
+      fi
+      mkdir -p "$nd"
+      (umask 077; echo "secret-$3-$$" >"$nd/$3")
+      cp "$nd/$3" "$st/owner.$3"
+      : >"$st/person.$key" ;;
     agents)
       [ -S "$sock" ] || { echo "hub: cannot reach the hub at $sock: no hub is running. The user should start the hub in a separate terminal: hubd start." >&2; exit 1; }
       if [ "${2:-}" = --json ]; then
         w=
         for f in "$st"/waiting.*; do [ -f "$f" ] && w="$w{\"listening\": \"waiting\", \"name\": \"${f##*/waiting.}\"}, "; done
+        for f in "$st"/person.*; do [ -f "$f" ] && w="$w{\"name\": \"${f##*/person.}\", \"person\": true}, "; done
+        for f in "$st"/mail.*; do [ -f "$f" ] && w="$w{\"name\": \"${f##*/mail.}\", \"waiting\": 1, \"waiting_since\": \"2026-12-23T12:34:56Z\"}, "; done
         echo "{\"endpoints\": [$w{}], \"left_out\": {\"count\": 0}}"
       else
         echo "t-a t-b"
@@ -68,9 +87,14 @@ defmodule Hub.ReleaseTrialTest do
       echo "$n" >"$st/n"
       cat >"$st/req.$n"
       echo "$2" >"$st/to.$n"
+      echo "$n" >"$st/mail.$2"
       sqlite3 "$st/../hub.db" "insert into hub_calls values ('pending')"
       echo "call $n sent to $2." ;;
+    asked)
+      read -r i <"$st/mail.$as" || exit 1
+      printf '{"asked":[{"call_id":%s,"from":"t-a","request":"%s"}]}\n' "$i" "$(head -n 1 "$st/req.$i")" ;;
     inbox)
+      [ ! -f "$st/mail.$as" ] || rm "$st/mail.$as"
       [ ! -f "$st/lines.$as" ] || { cat "$st/lines.$as"; rm -f "$st/lines.$as"; }
       for f in "$st"/to.*; do
         [ -f "$f" ] || continue
@@ -83,7 +107,24 @@ defmodule Hub.ReleaseTrialTest do
       done
       echo ;;
     answer) [ -f "$st/req.$2" ] || { echo "hub: no call $2" >&2; exit 1; }; cat >"$st/ans.$2" ;;
-    status) [ -f "$st/req.$2" ] || { echo "hub: no call $2" >&2; exit 1; }; cat "$st/req.$2" "$st/ans.$2" "$st/hold.$2" "$st/note.$2" 2>/dev/null ;;
+    progress)
+      [ "@MAIL_BREAK@" != yes ] || : >"$st/progress.$2"
+      echo "$3" >>"$st/progress.$2" ;;
+    status)
+      [ -f "$st/req.$2" ] || { echo "hub: no call $2" >&2; exit 1; }
+      if [ -f "$st/person.$as" ] || [ -f "$st/progress.$2" ]; then
+        perl -MJSON::PP -e '
+          my ($st, $id) = @ARGV;
+          open(my $req, "<", "$st/req.$id") or die;
+          my @history;
+          if (open(my $p, "<", "$st/progress.$id")) {
+            while (<$p>) { chomp; unshift @history, {text => $_} }
+          }
+          print encode_json({call_id => $id, status => "pending", request => join("", <$req>), progress_history => \@history});
+        ' "$st" "$2"
+      else
+        cat "$st/req.$2" "$st/ans.$2" "$st/hold.$2" "$st/note.$2" 2>/dev/null
+      fi ;;
     hold) echo "$3" >"$st/hold.$2" ;;
     note) echo "$3" >"$st/note.$2" ;;
     say)
@@ -429,6 +470,7 @@ defmodule Hub.ReleaseTrialTest do
       |> String.replace("@SOCK@", Keyword.get(opts, :sock, ~S("$HUB_HOME/hub.sock")))
       |> String.replace("@DOCTOR_RC@", Integer.to_string(Keyword.get(opts, :doctor_rc, 0)))
       |> String.replace("@HOOK_RC@", Integer.to_string(Keyword.get(opts, :hook_rc, 2)))
+      |> String.replace("@MAIL_BREAK@", if(opts[:mail_break], do: "yes", else: "no"))
       |> String.replace("@STATS@", if(Keyword.get(opts, :stats, true), do: "yes", else: "no"))
 
     # a remove that leaves one byte behind in settings.json; an import that fails
@@ -572,6 +614,8 @@ defmodule Hub.ReleaseTrialTest do
 
     for name <-
           ~w(socket launcher help start version doctor trip agents stats clients preload hooks speed stop log listeners left) ++
+            ~w(asked waiting progress person.dry person.add person.dup person.case) ++
+            ~w(person.guard person.ask person.list person.read person.ans) ++
             ~w(setup.dry setup setup.own setup.doc setup.2nd allow.dry allow allow.off remove allow.mix),
         do: assert(["ok", _] = line(out, name), "#{name}: #{out}")
 
@@ -614,6 +658,10 @@ defmodule Hub.ReleaseTrialTest do
              line(out, "state")
 
     assert ["ok", "the hub restarted on 0.0.1-test by itself" <> _] = line(out, "handover")
+
+    assert ["--", "skipped (0.0.1-old predates person add, introduced in 0.1.20)"] =
+             line(out, "person.kept")
+
     assert ["ok", "hub.db.0.0.1-old-1111111.bak, and the hub said so"] = line(out, "copy")
 
     assert ["ok", "all 3 in the database, 1 of them new since 0.0.1-old"] =
@@ -673,23 +721,30 @@ defmodule Hub.ReleaseTrialTest do
 
   test "--from: no migration between the two: no copy, and the older build starts again",
        ctx do
-    {code, out} = trial(ctx, ["--from", older(ctx), archive(ctx, migrations: [1, 2])])
+    old = older(ctx, version: "0.1.20")
+    {code, out} = trial(ctx, ["--from", old, archive(ctx, migrations: [1, 2])])
     assert code == 0, out
-    assert ["ok", "no new migration since 0.0.1-old: no copy, none needed"] = line(out, "copy")
+    assert ["ok", "no new migration since 0.1.20: no copy, none needed"] = line(out, "copy")
 
-    assert ["ok", "all 2 in the database, 0 of them new since 0.0.1-old"] =
+    assert ["ok", "all 2 in the database, 0 of them new since 0.1.20"] =
              line(out, "migrations")
 
-    assert ["ok", "0.0.1-old starts again on the folder" <> _] = line(out, "back")
+    assert ["ok", "t-before registered as a person on 0.1.20, still a person after handover"] =
+             line(out, "person.kept")
+
+    assert ["ok", "0.1.20 starts again on the folder" <> _] = line(out, "back")
     assert line(out, "refusal") == nil
     assert ["ok", _] = line(out, "left")
     assert trial_folders(ctx) == []
     assert leftovers(ctx) == []
   end
 
-  test "--from: an upgrade without a copy of the database is red", ctx do
-    {1, out} = trial(ctx, ["--from", older(ctx), archive(ctx, copy: false)])
-    assert ["FAIL", "no hub.db.0.0.1-old-1111111.bak: " <> _] = line(out, "copy")
+  test "--from: no database copy and a lost person despite a surviving secret are red", ctx do
+    old = older(ctx, version: "0.1.20")
+    new = archive(ctx, copy: false, start_pre: ~S(rm -f "$d/fake/person.t-before"))
+    {1, out} = trial(ctx, ["--from", old, new])
+    assert ["FAIL", "no hub.db.0.1.20-1111111.bak: " <> _] = line(out, "copy")
+    assert ["FAIL", "t-before not a person after handover" <> _] = line(out, "person.kept")
     assert ["ok", _] = line(out, "handover")
     assert out =~ ~r/^exit +1 \(red\)$/m
     assert trial_folders(ctx) == []
@@ -717,9 +772,17 @@ defmodule Hub.ReleaseTrialTest do
     assert leftovers(ctx) == []
   end
 
-  test "a failed check: exit 1, and the hub stopped and the folder removed all the same", ctx do
-    {1, out} = trial(ctx, [archive(ctx, doctor_rc: 1)])
+  test "failed checks: exit 1, and the hub stopped and the folder removed all the same", ctx do
+    {1, out} = trial(ctx, [archive(ctx, doctor_rc: 1, mail_break: true)])
     assert ["FAIL", "exit 1: 5 ok, 0 warn, 0 fail, 2 skipped" <> _] = line(out, "doctor")
+    # Just the latest line, a dry run that left an empty file and a refusal for the wrong reason.
+    assert ["FAIL", _] = line(out, "progress")
+    assert ["FAIL", _] = line(out, "person.dry")
+
+    assert ["FAIL", "attach under claude exit 1: hub: connection lost"] =
+             line(out, "person.guard")
+
+    assert ["ok", _] = line(out, "person.ans")
     assert ["ok", _] = line(out, "stop")
     assert out =~ ~r/^exit +1 \(red\)$/m
     assert trial_folders(ctx) == []

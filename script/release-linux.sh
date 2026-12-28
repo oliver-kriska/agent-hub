@@ -42,7 +42,8 @@ trap 'exit 130' INT TERM HUP
 echo "Building $name from $commit (committed files only)"
 git -c tar.umask=0022 archive "$commit" >"$tmp/src.tar"
 tar -xf "$tmp/src.tar" -C "$tmp" mix.exs mix.lock script/linux-release.Dockerfile \
-  script/release-linux-trial.sh script/linux-trial.Dockerfile script/linux-trial.sh script/linux-platform.sh
+  script/release-linux-trial.sh script/linux-trial.Dockerfile script/linux-trial.sh script/linux-platform.sh \
+  script/mailbox-trial.sh
 mkdir "$tmp/context"
 mv "$tmp/mix.exs" "$tmp/mix.lock" "$tmp/context/"
 docker build --platform "$platform" --build-arg ERL_FLAGS="$vm_flags" \

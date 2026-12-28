@@ -25,8 +25,11 @@
 #   - round trip between two names, t-a and t-b: a two-line request, t-b's inbox shows it, an
 #     answer, t-a's inbox shows it with the request's first line, request_bytes and
 #     request_cut, and `status N` shows the whole request;
+#   - asked, waiting, progress: before that inbox read, the question, waiting_since and
+#     both progress lines in status;
 #   - agents: `hub agents`, `--all` and `--json` (with left_out);
 #   - stats: `hub stats` exits 0 and counts the one request;
+#   - person.*: preview, registration, refusals and a mailbox round trip with t-a;
 #   - clients: `hub mcp` and `hub next` have no cookie or node name in ps and no TCP listener;
 #   - preload: this build's next, MCP inbox and Stop hook wake after their release folder moves;
 #   - the setup round trip (left out with --no-setup), with stand-ins for `claude` and `codex`
@@ -75,6 +78,7 @@
 #   - start: the older hub's socket;
 #   - state: the calls, note, hold and line made with the older client;
 #   - handover: the hub runs the new build, by itself, within HUB_TRIAL_HANDOVER_S (180 s);
+#   - person.kept: a person registered on the older build is still a person (from 0.1.20);
 #   - copy: the database copy named for the older build, and the hub said so;
 #   - migrations: every migration of the new build is in the database (sqlite3, read-only);
 #   - open: the open call is still there and its answer reaches the asker;
@@ -295,6 +299,34 @@ fail() {
 skip() { printf '%-10s --   %s\n' "$1" "$2" >>"$summary"; }
 # the first line of a text, cut to 150 characters
 first() { printf '%s\n' "$1" | head -n 1 | cut -c 1-150; }
+
+# shellcheck source=script/mailbox-trial.sh
+. "$(dirname "$0")/mailbox-trial.sh"
+mail_root=$rt
+mail_exec() {
+  env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$T/tmp" HUB_HOME="$data" \
+    HUB_STABLE_ROOT="$mail_root" "$@"
+}
+
+# As in Hub.Test.Helpers.detached_port: leave the launching agent's ancestry,
+# not just its environment. The CLI itself checks ps; no TTY or human is implied.
+# The intermediate parent exits; a pipe brings back the real client's exit code.
+plain() {
+  mail_exec /usr/bin/perl -MPOSIX=setsid -e '
+    pipe(my $read, my $write) or die "pipe: $!";
+    defined(my $parent = fork) or die "fork: $!";
+    if ($parent) {
+      close $write;
+      waitpid($parent, 0);
+      exit(readline($read) // 125);
+    }
+    defined(my $child = fork) or die "fork: $!";
+    exit 0 if $child;
+    setsid() or die "setsid: $!";
+    system(@ARGV);
+    print $write (($? & 127) ? 128 + ($? & 127) : $? >> 8);
+  ' "$mail_root/bin/hub" "$@"
+}
 
 # processes of the trial: those whose program is in the trial folder (rt/, rt-old/, current/,
 # rt-chief/; also run by a shell, as a script); a command of someone else's that only names the
@@ -909,6 +941,8 @@ fi
 # -- an upgrade from the older build (--from) ----------------------------------------------------
 if [ -n "$from" ]; then
   make_state eo
+  mail_root=$current
+  before_person "$old_version"
   step "inbox t-d" eo hub --as t-d inbox >/dev/null
   (eo hub --as t-d next >"$T/next.out" 2>&1) &
   next_pid=$!
@@ -945,6 +979,8 @@ if [ -n "$from" ]; then
   case $running in
     *"agent-hub $version (commit $commit"*)
       ok handover "the hub restarted on $version by itself after about $waited s"
+      mail_root=$rt
+      after_person "$old_version"
       ;;
     *)
       if alive "$hub_pid"; then why="not on the new build after $handover_s s"; else why="the start wrapper ended"; fi
@@ -1037,6 +1073,7 @@ n=$(printf '%s\n' "$asked" | sed -n 's/^call \([0-9][0-9]*\) sent.*/\1/p' | head
 if [ -z "$n" ]; then
   fail trip "the ask: $(first "$asked")"
 else
+  ordinary_mail "$n" "first line $mark"
   got=$(e hub --as t-b inbox 2>&1)
   printf '%s' "$got" | grep -q "second line $mark" || fail trip "t-b's inbox does not show call $n: $(first "$got")"
   said=$(printf 'answer %s\n' "$mark" | e hub --as t-b answer "$n" - 2>&1) || fail trip "the answer: $(first "$said")"
@@ -1066,6 +1103,8 @@ elif printf '%s' "$out" | tr -d ' \n' | grep -q "\"requests\":{[^}]*\"total\":${
 else
   fail stats "no count of $want requests: $(printf '%s' "$out" | tr -d '\n' | cut -c 1-150)"
 fi
+
+person_mail
 
 # clients that stay: no cookie, no node name, no TCP listener
 for cmd in mcp next; do
