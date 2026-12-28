@@ -2924,6 +2924,35 @@ defmodule Hub.WaitHookTest do
 
     defp request(id), do: %{"call_id" => id, "from" => "far", "request" => "check the logs"}
 
+    test "a notice for a kept line points to the next delivery, not the inbox" do
+      keep("saved", 1, %{"lines" => [line(42, "the saved text")]})
+      on_exit(fn -> Enum.each(kept("saved"), &File.rm/1) end)
+
+      args = ["--as", "saved", "wait-hook", "--rearm"]
+
+      dir =
+        start_hook(args,
+          pair: args,
+          marked: true,
+          pair_input: after_tool("Poll"),
+          input: after_tool("Read")
+        )
+
+      first = Path.join(dir, "debug-first")
+      await_child(fn -> File.exists?(first) and File.read!(first) =~ "told saved" end)
+
+      notice = File.read!(Path.join(dir, "out-first"))
+      assert notice =~ "1 line"
+      assert notice =~ "after your next"
+      refute notice =~ "inbox"
+      refute notice =~ "the saved text"
+
+      go(dir)
+      assert {out, 2} = await_run(dir)
+      assert out =~ "the saved text"
+      assert kept("saved") == []
+    end
+
     test "a request, a line and a held notice in one delivery: both rules whole in the header" do
       note = hub_note([:requests, :lines, :held])
       # the held rules end past the 1,000 bytes a released hook keeps of a note
@@ -3800,6 +3829,10 @@ defmodule Hub.WaitHookTest do
       await_child(fn -> File.exists?(mark) end)
       refute JSON.decode!(File.read!(mark))["noticed"]
 
+      # A quiet line kept here is not part of what the inbox can show.
+      keep("coder", 1, %{"lines" => [Map.put(line(42), "quiet", true)]})
+      on_exit(fn -> Enum.each(kept("coder"), &File.rm/1) end)
+
       go(dir)
       await_waiting("coder")
       {sent, 0} = hub(["--as", "caller", "ask", "coder", "second request"])
@@ -3810,6 +3843,7 @@ defmodule Hub.WaitHookTest do
       assert out =~ "withhold a hook's text after Poll"
       assert out =~ "inbox"
       refute out =~ "second request"
+      assert [_] = kept("coder")
       assert locks("coder") == []
 
       # nothing was confirmed: once the connection is gone the hub has it as not handed over

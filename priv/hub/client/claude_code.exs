@@ -2233,7 +2233,8 @@ defmodule WaitHook do
 
   defp deliver_box(text, box, ctx) do
     case {Process.get({__MODULE__, :quiet_kept}), box} do
-      {{quiet, files}, %{} = box} when not is_map_key(box, "text") ->
+      # A notice about the hub's inbox must not count quiet lines already kept here.
+      {{quiet, files}, %{} = box} when is_nil(ctx.withheld) and not is_map_key(box, "text") ->
         # the box is the hub's (its quiet files along): the hub's words, not a kept box's
         Process.put({__MODULE__, :merged}, true)
         deliver(HubHeld.merge_all([box, quiet]), ctx, files)
@@ -2257,9 +2258,8 @@ defmodule WaitHook do
     unless serving?(ctx.session),
       do: end_kept(box, ctx, files, "the session (pid #{ctx.session.pid}) is gone")
 
-    # nothing taken, nothing confirmed: the hub keeps the items as not delivered, and kept files
-    # stay for this session's next listener
-    if ctx.withheld, do: notify(box, ctx)
+    # The hub keeps new items unconfirmed; earlier deliveries stay in their kept files.
+    if ctx.withheld, do: notify(box, ctx, files != [])
 
     merged? = Process.get({__MODULE__, :merged}) == true
     since = if merged?, do: nil, else: HubHeld.since(files)
@@ -2439,9 +2439,9 @@ defmodule WaitHook do
   end
 
   # Wakes the session without the items (`HubRearm`: Claude Code may withhold this text, and
-  # what was confirmed would be lost). The connection ends unconfirmed with this process, so
-  # the hub offers them again: to `inbox`, and to the listener the next tool call arms.
-  defp notify(box, ctx) do
+  # what was confirmed would be lost). Only a fresh delivery is offered again by the hub:
+  # a kept box was already confirmed and waits here for the next listener.
+  defp notify(box, ctx, kept?) do
     if sig = :persistent_term.get({__MODULE__, :sigterm}, nil) do
       release(ctx)
       trace("ended: #{sig} before a notice; nothing taken")
@@ -2450,7 +2450,7 @@ defmodule WaitHook do
 
     try do
       ctx.restore.()
-      IO.puts(:stderr, notice(box, ctx.name, ctx.opts, ctx.withheld))
+      IO.puts(:stderr, notice(box, ctx.name, ctx.opts, ctx.withheld, kept?))
       :persistent_term.put({__MODULE__, :miss_exit}, 2)
     catch
       _, _ -> :ok
@@ -2468,7 +2468,7 @@ defmodule WaitHook do
   What a session is told when its hook's text may be withheld (after `tool`): how many new
   items wait, of which kind, and how to read them; no text of theirs.
   """
-  def notice(box, name, opts, tool) do
+  def notice(box, name, opts, tool, kept? \\ false) do
     kinds = [
       {["requests"], "request", "requests"},
       {["answers"], "answer", "answers"},
@@ -2485,11 +2485,18 @@ defmodule WaitHook do
 
     what = if counts == [], do: "something new", else: Enum.join(counts, ", ")
 
-    "hub: mail waits for #{name} on the agent hub: #{what}. Not an error: Claude Code calls every hook " <>
+    {where, withheld, how} =
+      if kept? do
+        {"from an earlier delivery", "It is kept for this session", "Delivery resumes"}
+      else
+        {"on the agent hub", "It is not shown here, and nothing was taken",
+         "Read it now with the hub's `inbox` tool (or #{HubCli.inbox_command(name, opts)}); else it comes whole"}
+      end
+
+    "hub: mail waits for #{name} #{where}: #{what}. Not an error: Claude Code calls every hook " <>
       "message a \"blocking error\".\n" <>
-      "It is not shown here, and nothing was taken: Claude Code can withhold a hook's text after #{tool}. " <>
-      "Read it now with the hub's `inbox` tool (or #{HubCli.inbox_command(name, opts)}); else it comes " <>
-      "whole after your next Bash, Read, Write, Edit or hub tool call, or when this turn ends."
+      "#{withheld}: Claude Code can withhold a hook's text after #{tool}. " <>
+      "#{how} after your next Bash, Read, Write, Edit or hub tool call, or when this turn ends."
   end
 
   # Ends without printing, the items kept for the next listener of the name (those from kept
