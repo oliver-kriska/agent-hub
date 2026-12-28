@@ -301,12 +301,15 @@ same way, then runs the client on your `elixir`)
 **Clients that outlive an upgrade.** The release starts `Hub.ClientStart` directly, skipping
 evaluation of the daemon's `runtime.exs` and the launcher's script. Keep its socket choice in
 step with `config/runtime.exs` (`hub_client_build_test.exs`). Before a long wait, `HubCli.preload/0`
-loads the runtime from the four applications the client uses, including protocol implementations
-and exceptions. `test/hub/client_preload_test.exs` checks the client's BEAM imports against
+loads the four applications' modules except for named compiler and tooling modules. New modules
+are included by default. `test/hub/client_preload_test.exs` checks the client's BEAM imports against
 what a fresh VM actually loaded and cuts its code path before the first attach. Exercise new
 delivery paths there too. Wrap work spawned during a wait in `HubCli.child/1`: Erlang's
 undefined-call handler is per process. If the old keg is gone and a runtime module is missing,
 the client names the module on stderr and exits instead of leaving a dead connection behind.
+The Stop hook exits 0 before printing a delivery and 2 afterward, so it wakes the session
+only when there is mail to show. The macOS release trial moves the clients' release away
+while `next`, MCP and the Stop hook wait, then checks that each gets its full request.
 
 ## How the hub fares in real sessions
 

@@ -1744,6 +1744,8 @@ defmodule WaitHook do
   @least 2_000
 
   def run(socket, explicit, opts) do
+    # A broken listener with no delivery must not start a new turn.
+    :persistent_term.put({__MODULE__, :miss_exit}, 0)
     restore = silence_stderr()
     trap_sigterm()
 
@@ -2390,6 +2392,9 @@ defmodule WaitHook do
       _ -> end_kept(box, ctx, files, "its output cannot be written", Process.get({__MODULE__, :rest_file}))
     end
 
+    # From here even a missing module during cleanup must wake the session with
+    # the delivery already written, which the hub may have received an ack for.
+    :persistent_term.put({__MODULE__, :miss_exit}, 2)
     # what did not fit and could not be kept is not confirmed: it comes with the next wait
     # the hub's quiet lines left over (`hub_quiet/3`) are not confirmed either
     case kept do

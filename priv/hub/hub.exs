@@ -387,40 +387,29 @@ defmodule HubCli do
   def preload do
     client_build()
 
-    # A client's imports do not name the implementation a protocol will dispatch to,
-    # or the exception a rare error will raise. Read the exports without loading the
-    # compiler. Include every implementation and exception in this Elixir install.
-    dynamic =
-      for mod <- Application.spec(:elixir, :modules),
-          {:ok, {^mod, [exports: exports]}} = :beam_lib.chunks(:code.which(mod), [:exports]),
-          {:__impl__, 1} in exports or {:exception, 1} in exports,
-          do: mod
-
-    # client_preload_test.exs checks direct imports against the loaded set, then
-    # exercises indirect calls with no code path (including socket drivers and errors).
-    runtime = [
-      Access, Application, Atom, Base, Calendar, Calendar.ISO, Calendar.UTCOnlyTimeZoneDatabase,
-      Date, DateTime, NaiveDateTime, Time, Enum, Float, Integer, List, Map, MapSet, Keyword,
-      OptionParser, Range, Regex, Stream, String, String.Break, String.Unicode, String.Chars,
-      List.Chars, Protocol, Enumerable, Collectable, File, File.Stat, Path, Port, Process,
-      GenServer, System, Task, Task.Supervised, IO, IO.Stream, StringIO, JSON, JSON.Encoder,
-      Exception, Inspect, Inspect.Algebra, Inspect.Opts, Kernel,
-      # Inspect.Atom uses Macro.inspect_atom/2 even for a plain :closed. Compiled
-      # field accesses can call :elixir_erl_pass.no_parens_remote/2 at run time.
-      Macro, Code.Identifier, String.Tokenizer, String.Tokenizer.ScriptSet,
-      :elixir_config, :elixir_utils, :elixir_erl_pass, :erl_posix_msg,
-      :application, :binary, :code, :error_handler, :file, :io, :lists, :logger, :maps,
-      # Even a Unix stream socket goes through local_udp:translate_ip/1 on connect.
-      :calendar, :crypto, :gen_tcp, :inet, :inet_tcp, :local_tcp, :local_udp, :inet_parse, :prim_inet,
-      :io_lib, :io_lib_format, :io_lib_pretty, :json, :re, :string, :unicode, :unicode_util,
-      :filelib, :os, :rand, :sets, :shell, :timer, :erl_signal_handler, :gen_event
+    # Load new dependencies by default. Skip only known compiler and tooling modules:
+    # even inspecting :closed can use Macro, and a field access can call :elixir_erl_pass.
+    tooling = [
+      Kernel.ParallelCompiler, Kernel.ParallelRequire, Kernel.LexicalTracker, Module.ParallelChecker,
+      Code.Formatter, Code.Normalizer, Code.Fragment, Code.Typespec,
+      Module.Types, Module.Types.Apply, Module.Types.Descr, Module.Types.Expr, Module.Types.Helpers,
+      Module.Types.Of, Module.Types.Pattern, Module.Types.Traverse,
+      :elixir_aliases, :elixir_bitstring, :elixir_bootstrap, :elixir_clauses, :elixir_compiler,
+      :elixir_def, :elixir_dispatch, :elixir_env, :elixir_erl_clauses, :elixir_erl_compiler,
+      :elixir_erl_for, :elixir_erl_try, :elixir_erl_var, :elixir_erl, :elixir_expand, :elixir_fn,
+      :elixir_import, :elixir_interpolation, :elixir_lexical, :elixir_map, :elixir_module,
+      :elixir_overridable, :elixir_parser, :elixir_quote, :elixir_rewrite, :elixir_tokenizer,
+      :erl_lint, :erl_parse, :erl_pp, :erl_compile, :erl_expand_records, :erl_eval, :ms_transform,
+      :dets, :dets_server, :dets_sup, :dets_utils, :dets_v9, :qlc, :qlc_pt,
+      :edlin, :edlin_context, :edlin_expand, :edlin_key, :edlin_type_suggestion
     ]
-    _ = :code.ensure_modules_loaded(runtime ++ dynamic)
+    _ = Application.load(:crypto)
+    modules = Enum.flat_map([:kernel, :stdlib, :elixir, :crypto], &Application.spec(&1, :modules))
+    # Some modules are platform-specific. A failure on one must not skip the others.
+    _ = :code.ensure_modules_loaded(modules -- tooling)
 
     if root = release_root() do
-      _ = Application.load(:crypto)
-      modules = Enum.flat_map([:kernel, :stdlib, :elixir, :crypto], &Application.spec(&1, :modules))
-      :persistent_term.put({HubCli, :release}, {root, :maps.from_keys(modules, true)})
+      :persistent_term.put({HubCli, :release}, {root, :maps.from_keys(modules, true), Process.whereis(:standard_error)})
       :erlang.process_flag(:error_handler, HubCli)
     end
     :ok
@@ -452,26 +441,26 @@ defmodule HubCli do
   # Leave ordinary autoloads, missing functions and protocol fallback probes to OTP.
   # Do not use Elixir here: the module we are looking for may itself be missing.
   defp check_module(mod) do
-    {root, modules} = :persistent_term.get({HubCli, :release})
+    {root, modules, stderr} = :persistent_term.get({HubCli, :release})
     if is_map_key(modules, mod) and :code.ensure_loaded(mod) == {:error, :nofile} and
-         :file.read_file_info(root <> "/lib") == {:error, :enoent} do
-      gone(root, :erlang.atom_to_binary(mod))
+         :file.read_file_info(root <> "/BUILD") == {:error, :enoent} do
+      gone(root, :erlang.atom_to_binary(mod), stderr)
     end
   end
 
   # Never print arguments: they may contain the name's secret or a user's message.
-  defp gone(root, mod) do
+  defp gone(root, mod, stderr \\ :standard_error) do
     detail = if mod, do: "cannot load #{mod}: ", else: ""
     line = "hub: #{detail}the release this client ran from (#{root}) is gone, most likely " <>
            "replaced by an upgrade; start the client again\n"
     # As for a broken MCP pipe, do not wait forever for a host that stopped reading.
-    {_, ref} = spawn_monitor(fn -> :io.request(:standard_error, {:put_chars, :unicode, line}) end)
+    {_, ref} = spawn_monitor(fn -> :io.request(stderr, {:put_chars, :unicode, line}) end)
     receive do
       {:DOWN, ^ref, _, _, _} -> :ok
     after
       2_000 -> :ok
     end
-    :erlang.halt(1, flush: false)
+    :erlang.halt(:persistent_term.get({WaitHook, :miss_exit}, 1), flush: false)
   end
 
   @doc """

@@ -324,6 +324,18 @@ if [ "$target" = runtime ]; then
   export HUB_HOME="$HOME/override"
   data=$HUB_HOME
   start "$new"
+  # A direct client runs git to find its project. The setup command below
+  # would go through hubctl, whose runtime.exs clears the override anyway.
+  mkdir -p probe
+  cat >probe/git <<'EOF'
+#!/bin/sh
+printf '%s\n' "${OPENSSL_MODULES-unset}" >"$HOME/git.openssl-modules"
+exit 1
+EOF
+  chmod +x probe/git
+  PATH=$HOME/probe:$PATH "$hub" --as t-probe agents --json >/dev/null
+  [ "$(cat git.openssl-modules)" = unset ] || fail 'client child inherited OPENSSL_MODULES or probe did not run'
+  echo 'ok: direct client cleared OPENSSL_MODULES for its child'
   stop
 
   # Only Claude Code setup runs a client. Record its arguments and check the

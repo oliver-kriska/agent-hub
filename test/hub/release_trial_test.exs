@@ -94,18 +94,43 @@ defmodule Hub.ReleaseTrialTest do
       n=0
       for f in "$st"/req.*; do [ -f "$f" ] && n=$((n + 1)); done
       printf '{"requests": {"total": %d}, "lines": {"total": 0}}\n' "$n" ;;
-    next)
+    next|mcp|wait-hook)
+      case $1 in
+        mcp)
+          # The process the start deliberately leaves behind has no name or stdin.
+          if [ -z "$as" ]; then while sleep 1; do :; done; fi
+          while IFS= read -r line; do
+            case $line in
+              *'"method":"initialize"'*) echo '{"jsonrpc":"2.0","id":1,"result":{}}' ;;
+              *'"method":"tools/call"'*'"name":"inbox"'*'"wait_seconds":'*) break ;;
+            esac
+          done ;;
+        wait-hook) grep -q '"hook_event_name":"Stop"' || exit 0 ;;
+      esac
       : >"$st/waiting.$as"
       trap 'rm -f "$st/waiting.$as"' EXIT
       while :; do
         for f in "$st"/to.*; do
           [ -f "$f" ] || continue
           i=${f##*.}
-          if [ "$(cat "$f")" = "$as" ] && [ ! -f "$st/taken.$i" ]; then : >"$st/taken.$i"; cat "$st/req.$i"; exit 0; fi
+          [ "$(cat "$f")" = "$as" ] && [ ! -f "$st/taken.$i" ] || continue
+          : >"$st/taken.$i"
+          # Delivery is only a test of preload if the original code path is gone.
+          [ ! -e "$root" ] || exit 1
+          text=$(cat "$st/req.$i")
+          case $1 in
+            next) printf '{"requests":[{"request":"%s","answer_with":"hub answer %s -"}]}\n' "$text" "$i" ;;
+            mcp)
+              printf '{"jsonrpc":"2.0","id":2,"result":{"isError":false,"content":[{"type":"text","text":"%s"}]}}\n' "$text"
+              cat >/dev/null ;;
+            wait-hook)
+              printf '{"requests":[{"request":"%s","answer_with":"hub answer %s -"}]}\n' "$text" "$i" >&2
+              exit @HOOK_RC@ ;;
+          esac
+          exit 0
         done
         sleep 0.2
       done ;;
-    mcp) while sleep 1; do :; done ;;
     codex-hook) cat >/dev/null ;;
     antigravity-hook) cat >/dev/null; echo '{}' ;;
     *) echo "unknown $1" >&2; exit 2 ;;
@@ -403,6 +428,7 @@ defmodule Hub.ReleaseTrialTest do
       @erlexec
       |> String.replace("@SOCK@", Keyword.get(opts, :sock, ~S("$HUB_HOME/hub.sock")))
       |> String.replace("@DOCTOR_RC@", Integer.to_string(Keyword.get(opts, :doctor_rc, 0)))
+      |> String.replace("@HOOK_RC@", Integer.to_string(Keyword.get(opts, :hook_rc, 2)))
       |> String.replace("@STATS@", if(Keyword.get(opts, :stats, true), do: "yes", else: "no"))
 
     # a remove that leaves one byte behind in settings.json; an import that fails
@@ -545,7 +571,7 @@ defmodule Hub.ReleaseTrialTest do
     assert summary =~ ~r/^build +0\.0\.1-test \(commit abc1234def\)$/m
 
     for name <-
-          ~w(socket launcher help start version doctor trip agents stats clients hooks speed stop log listeners left) ++
+          ~w(socket launcher help start version doctor trip agents stats clients preload hooks speed stop log listeners left) ++
             ~w(setup.dry setup setup.own setup.doc setup.2nd allow.dry allow allow.off remove allow.mix),
         do: assert(["ok", _] = line(out, name), "#{name}: #{out}")
 
@@ -566,6 +592,13 @@ defmodule Hub.ReleaseTrialTest do
     # no older release: said, so that it never passes unsaid
     assert ["--", "skipped (no older agent-hub release)"] = line(out, "upgrade")
     assert summary =~ ~r/^exit +0 \(green\)$/m
+    assert trial_folders(ctx) == []
+    assert leftovers(ctx) == []
+  end
+
+  test "preload: a hook that prints the request but does not wake the session is red", ctx do
+    {1, out} = trial(ctx, ["--no-setup", archive(ctx, hook_rc: 0)])
+    assert ["FAIL", "hub wait-hook after the move: exit 0" <> _] = line(out, "preload")
     assert trial_folders(ctx) == []
     assert leftovers(ctx) == []
   end
@@ -596,7 +629,7 @@ defmodule Hub.ReleaseTrialTest do
 
     # and then every check of a plain trial, on the upgraded hub
     for name <-
-          ~w(version doctor trip stats clients setup setup.2nd allow allow.off remove stop log left),
+          ~w(version doctor trip stats clients preload setup setup.2nd allow allow.off remove stop log left),
         do: assert(["ok", _] = line(out, name), "#{name}: #{out}")
 
     assert trial_folders(ctx) == []

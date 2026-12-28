@@ -6,7 +6,8 @@ defmodule Hub.ClientStart do
   # The release's direct start skips both --eval and the daemon's runtime.exs. The
   # clean boot starts Elixir; keep its CLI's argument conversion, errors and exit hooks.
   def main do
-    [_, ~c"--" | args] = :init.get_plain_arguments()
+    # Plain arguments in ERL_AFLAGS can precede the launcher's marker.
+    [~c"--" | args] = Enum.drop_while(:init.get_plain_arguments(), &(&1 != ~c"--"))
     System.argv(Enum.map(args, &IO.chardata_to_string/1))
 
     Kernel.CLI.run(fn _ ->
@@ -16,6 +17,11 @@ defmodule Hub.ClientStart do
   end
 
   def load! do
+    # rel/package.sh sets this for the Linux VM alone. Unlike hubd, the direct
+    # client does not run runtime.exs before launching other programs.
+    if :os.type() == {:unix, :linux} and System.get_env("OPENSSL_MODULES") == "/dev/null",
+      do: System.delete_env("OPENSSL_MODULES")
+
     System.put_env("HUB_SOCKET", socket())
     # OTP takes the parent of ebin for the application name. After the prepend,
     # asking for :hub would give us priv/hub itself.

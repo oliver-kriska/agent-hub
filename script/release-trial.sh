@@ -27,8 +27,8 @@
 #     request_cut, and `status N` shows the whole request;
 #   - agents: `hub agents`, `--all` and `--json` (with left_out);
 #   - stats: `hub stats` exits 0 and counts the one request;
-#   - clients: a running `hub mcp` and `hub next` have no cookie or node name on their
-#     command line and no TCP listener;
+#   - clients: `hub mcp` and `hub next` have no cookie or node name in ps and no TCP listener;
+#   - preload: this build's next, MCP inbox and Stop hook wake after their release folder moves;
 #   - the setup round trip (left out with --no-setup), with stand-ins for `claude` and `codex`
 #     first on PATH (they log their arguments; no real one runs) and a person's own content
 #     already in ~/.claude/settings.json (another Stop hook, a permission, a setting) and
@@ -1101,6 +1101,102 @@ for cmd in mcp next; do
   wait "$bg" 2>/dev/null
 done
 grep -q '^clients ' "$summary" || ok clients "hub mcp and hub next: no cookie, no node name, no TCP socket"
+
+# The older next above tests compatibility. Here the clients under test are this build's,
+# even without --from. Leave the hub and the sender their own unmoved copy (also for cleanup).
+probe=$T/preload
+clients=$probe/rt
+if ! mkdir "$probe" || ! cp -Rp "$rt" "$clients" || ! ln -s /usr/bin/perl "$probe/claude"; then
+  fail preload "cannot make the client release and its stand-in sessions"
+  finish 1 red
+fi
+: >"$probe/next.in"
+printf '%s\n' '{"session_id":"trial-hook","hook_event_name":"Stop","stop_hook_active":false}' >"$probe/wait-hook.in"
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inbox","arguments":{"wait_seconds":120}}}' >"$probe/mcp.in"
+
+# As in wait_hook_test.exs: Perl named claude, detached so an agent running the trial is
+# never an outer session. Keep MCP stdin open until its reply; EOF ends the server. Both
+# the stand-ins and clients run from paths under T, so trial_pids covers an interrupted run.
+for cmd in next mcp wait-hook; do
+  env -i HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$T/tmp" HUB_HOME="$data" \
+    HUB_STABLE_ROOT="$clients" CLAUDE_CODE_ENTRYPOINT=cli HUB_HOOK_DEBUG="$probe/hook.log" \
+    "$probe/claude" -MPOSIX=setsid -MIPC::Open2 -e '
+      my $file = shift;
+      defined(my $pid = fork) or die "fork: $!";
+      exit 0 if $pid;
+      setsid() or die "setsid: $!";
+      if ($ARGV[-1] eq "mcp") {
+        my $mcp = open2(my $out, my $in, @ARGV);
+        $| = 1;
+        print $in scalar <STDIN>;
+        print scalar <$out>;
+        print $in $_ while <STDIN>;
+        print scalar <$out>;
+        close $in;
+        waitpid($mcp, 0);
+      } else {
+        system(@ARGV);
+      }
+      my $rc = ($? & 127) ? 128 + ($? & 127) : $? >> 8;
+      open(my $f, ">", "$file.rc") or die; print $f $rc;
+    ' "$probe/$cmd" "$clients/bin/hub" --as "t-$cmd" "$cmd" <"$probe/$cmd.in" >"$probe/$cmd.out" 2>"$probe/$cmd.err" || {
+      fail preload "cannot start the stand-in for hub $cmd: $(first "$(cat "$probe/$cmd.err")")"
+      finish 1 red
+    }
+done
+
+# Require all three waits in one snapshot, not just three running processes.
+waited=0
+ready=
+missing=
+while [ "$waited" -lt 40 ]; do
+  if e hub agents --json >"$probe/agents.json" 2>"$probe/agents.err" &&
+    missing=$(/usr/bin/perl -MJSON::PP -0777 -e '
+      my %waits = map { $_->{name} => 1 } grep { $_->{listening} eq "waiting" } @{decode_json(<>)->{endpoints}};
+      print join " ", grep { !$waits{$_} } qw(t-next t-mcp t-wait-hook);
+    ' "$probe/agents.json" 2>>"$probe/agents.err") && [ -z "$missing" ]; then
+    ready=1
+    break
+  fi
+  [ ! -s "$probe/next.rc" ] && [ ! -s "$probe/mcp.rc" ] && [ ! -s "$probe/wait-hook.rc" ] || break
+  sleep 0.5
+  waited=$((waited + 1))
+done
+if [ -z "$ready" ]; then
+  fail preload "not waiting: ${missing:-no snapshot}; $(first "$(cat "$probe"/*.err "$probe/hook.log" 2>/dev/null)")"
+  finish 1 red
+fi
+tl=$(trial_listeners)
+[ -z "$tl" ] || fail listeners "the trial listens on TCP: $(printf '%s\n' "$tl" | by_program)"
+if ! mv "$clients" "$probe/gone" || [ -e "$clients" ]; then
+  fail preload "cannot move the waiting clients' release away"
+  finish 1 red
+fi
+for cmd in next mcp wait-hook; do
+  sent=$(printf 'after move %s %s\n' "$cmd" "$up" | e hub --as t-a ask "t-$cmd" - 2>&1) || {
+    fail preload "ask t-$cmd: $(first "$sent")"
+    finish 1 red
+  }
+done
+waited=0
+while [ "$waited" -lt 120 ]; do
+  if [ -s "$probe/next.rc" ] && [ -s "$probe/mcp.rc" ] && [ -s "$probe/wait-hook.rc" ]; then break; fi
+  sleep 0.5
+  waited=$((waited + 1))
+done
+for cmd in next mcp wait-hook; do
+  rc=$(cat "$probe/$cmd.rc" 2>/dev/null)
+  text="after move $cmd $up"
+  case $cmd in
+    next) [ "$rc" = 0 ] && grep -F "$text" "$probe/next.out" | grep -q '"answer_with"' ;;
+    mcp) [ "$rc" = 0 ] && grep -F "$text" "$probe/mcp.out" | grep -E '"id": *2[,}]' | grep -q '"isError": *false' ;;
+    wait-hook) [ "$rc" = 2 ] && grep -F "$text" "$probe/wait-hook.err" | grep -q '"answer_with"' ;;
+  esac || fail preload "hub $cmd after the move: exit ${rc:-timeout}, expected its full request: $(first "$(cat "$probe/$cmd.err" "$probe/$cmd.out")")"
+done
+if grep -q '^preload ' "$summary"; then finish 1 red; fi
+ok preload "this build's hub next, hub mcp inbox and hub wait-hook (exit 2) got requests sent after their release folder moved"
 
 # what each hook answers when there is nothing to say: Codex's nothing, Antigravity's `{}`
 for hook in codex-hook:'' antigravity-hook:'{}'; do

@@ -14,6 +14,8 @@ defmodule Hub.ClientPreloadTest do
     lib = Path.join(Application.fetch_env!(:hub, :test_root), "preload/hub-1")
     dir = Path.join(lib, "priv/hub")
     ebin = Path.join(lib, "ebin")
+    # Removal can leave lib/ in place after BUILD and the beams have gone.
+    File.mkdir_p!(Path.join(lib, "lib"))
     File.mkdir_p!(ebin)
     File.cp!(:code.which(Hub.ClientStart), Path.join(ebin, "Elixir.Hub.ClientStart.beam"))
     File.mkdir_p!(Path.dirname(dir))
@@ -35,6 +37,8 @@ defmodule Hub.ClientPreloadTest do
           true = :code.set_path([])
           case System.get_env("PROBE") do
             nil -> :ok
+            "hook" -> :ok
+            "printed" -> :ok
             "loaded" ->
               modules = for {mod, _} <- :code.all_loaded(), do: Atom.to_string(mod)
               IO.puts(JSON.encode!(modules))
@@ -57,6 +61,24 @@ defmodule Hub.ClientPreloadTest do
       tail
     ])
 
+    hook = Path.join(dir, "client/claude_code.exs")
+
+    miss =
+      ~S|true = :code.delete(ArithmeticError); ArithmeticError.exception(message: "private argument")|
+
+    patched =
+      File.read!(hook)
+      |> String.replace(
+        "restore = silence_stderr()",
+        "restore = silence_stderr()\n    if System.get_env(\"PROBE\") == \"hook\", do: (#{miss})"
+      )
+      |> String.replace(
+        "case files_done do",
+        "if System.get_env(\"PROBE\") == \"printed\", do: (#{miss})\n    case files_done do"
+      )
+
+    File.write!(hook, patched)
+
     beams = Path.join(dir, "ebin")
     File.mkdir_p!(beams)
     driver = Path.expand("../support/client_build.exs", __DIR__)
@@ -77,11 +99,21 @@ defmodule Hub.ClientPreloadTest do
     loaded = frame(port)
     assert detached_status(port) == 0
 
-    # Kernel.ParallelCompiler.require is only for running from a checkout.
+    # A remote capture such as &Function.identity/1 lives in the literal table,
+    # not the imports. Kernel.ParallelCompiler is only for running from a checkout.
     imports =
       for beam <- Path.wildcard(Path.join(beams, "*.beam")),
-          {:ok, {_, [imports: imports]}} = :beam_lib.chunks(String.to_charlist(beam), [:imports]),
-          {mod, _, _} <- imports,
+          {:ok, {_, [imports: imports, literals: literals]}} =
+            :beam_lib.chunks(String.to_charlist(beam), [:imports, :literals], [
+              :allow_missing_chunks
+            ]),
+          captures =
+            for(
+              {_, f} <- List.wrap(literals),
+              is_function(f),
+              do: Function.info(f, :module) |> elem(1)
+            ),
+          mod <- captures ++ Enum.map(imports, &elem(&1, 0)),
           mod != Kernel.ParallelCompiler,
           do: mod
 
@@ -91,8 +123,23 @@ defmodule Hub.ClientPreloadTest do
           {:__impl__, 1} in exports or {:exception, 1} in exports,
           do: mod
 
+    runtime = [
+      Macro,
+      Code.Identifier,
+      String.Tokenizer,
+      :elixir_erl_pass,
+      :elixir_utils,
+      :elixir_config,
+      :erl_scan,
+      :epp,
+      :raw_file_io,
+      :erl_error,
+      Function,
+      Stream.Reducers
+    ]
+
     assert Inspect.MapSet in dynamic and ArithmeticError in dynamic
-    assert Enum.map(Enum.uniq(imports ++ dynamic), &Atom.to_string/1) -- loaded == []
+    assert Enum.map(Enum.uniq(imports ++ dynamic ++ runtime), &Atom.to_string/1) -- loaded == []
   end
 
   test "a lost module in the main process or a child ends the client with one safe line", %{
@@ -110,10 +157,45 @@ defmodule Hub.ClientPreloadTest do
     end
   end
 
+  test "a hook miss reaches real stderr and wakes only for an already printed delivery", %{
+    ebin: ebin
+  } do
+    port = start(ebin, client_path(ebin), ["wait-hook"], "hook")
+
+    assert_receive {^port, {:data, {:eol, "hub: cannot load Elixir.ArithmeticError:" <> _}}},
+                   child_wait_ms()
+
+    assert detached_status(port) == 0
+
+    {port, sock} = client(ebin, ["wait-hook"], "printed")
+    assert %{"name" => "inbox", "ref" => ref} = read(sock)
+    reply(sock, ref, JSON.encode!(%{requests: [%{from: "peer", request: "check", call_id: 17}]}))
+    assert %{"type" => "ack", "ref" => ^ref} = read(sock)
+    assert_receive {^port, {:data, {:eol, "- request from peer (call 17)"}}}, child_wait_ms()
+
+    assert_receive {^port, {:data, {:eol, "hub: cannot load Elixir.ArithmeticError:" <> _}}},
+                   child_wait_ms()
+
+    assert detached_status(port) == 2
+  end
+
   test "every MCP tool, channel push and protocol error survives an upgrade", %{ebin: ebin} do
     {port, sock} = client(ebin, ~w(mcp --push --harness claude --listen))
     rpc(port, 1, "initialize", %{})
     assert %{"result" => %{"serverInfo" => _}} = frame(port)
+    # The old daemon went away after the upgrade. The same MCP process must
+    # authenticate to its successor before handling the next tool call.
+    {:ok, {:local, path}} = :inet.sockname(sock)
+    :gen_tcp.close(sock)
+    File.rm(path)
+
+    {:ok, restarted} =
+      :gen_tcp.listen(0, [:binary, packet: :line, ifaddr: {:local, path}, active: false])
+
+    {:ok, sock} = :gen_tcp.accept(restarted, child_wait_ms())
+    :gen_tcp.close(restarted)
+    assert %{"type" => "attach", "secret" => "test-secret"} = read(sock)
+    send_line(sock, %{type: "welcome", name: "survivor", status_wait: true})
     rpc(port, 2, "tools/list", %{})
     %{"result" => %{"tools" => tools}} = frame(port)
     names = Enum.map(tools, & &1["name"])
@@ -269,17 +351,21 @@ defmodule Hub.ClientPreloadTest do
     assert_receive {^port, {:data, {:eol, "wake ses_A"}}}, child_wait_ms()
   end
 
-  defp client(ebin, args) do
+  defp client_path(ebin) do
     # Each listener has its own names, locks and hook state next to the socket.
     dir = Path.join(Path.dirname(ebin), Integer.to_string(System.unique_integer([:positive])))
     File.mkdir!(dir)
     File.chmod!(dir, 0o700)
-    path = Path.join(dir, "hub.sock")
+    Path.join(dir, "hub.sock")
+  end
+
+  defp client(ebin, args, probe \\ nil) do
+    path = client_path(ebin)
 
     {:ok, listener} =
       :gen_tcp.listen(0, [:binary, packet: :line, ifaddr: {:local, path}, active: false])
 
-    port = start(ebin, path, args)
+    port = start(ebin, path, args, probe)
     if args == ["opencode-listen"], do: Port.command(port, "watch ses_A\n")
 
     owner = self()
@@ -334,16 +420,20 @@ defmodule Hub.ClientPreloadTest do
       "2:2",
       "+fnui",
       "-noshell",
+      "-boot",
+      "no_dot_erlang",
       "-pa",
       Application.app_dir(:elixir, "ebin"),
       "-pa",
       ebin,
-      "-eval",
-      "application:ensure_all_started(elixir).",
+      "-s",
+      "Elixir.Config.Provider",
+      "boot",
       "-s",
       "Elixir.Hub.ClientStart",
       "main",
       "-extra",
+      "inherited",
       "marker",
       "--",
       "--as",
@@ -359,7 +449,7 @@ defmodule Hub.ClientPreloadTest do
         [command] when command in ["wait-hook", "opencode-listen"] ->
           # The two listeners identify the session above them by process name.
           hook = command == "wait-hook"
-          host = Path.join(Path.dirname(ebin), if(hook, do: "claude", else: "opencode"))
+          host = Path.join(Path.dirname(path), if(hook, do: "claude", else: "opencode"))
           File.ln_s!(System.find_executable("perl"), host)
           input = if hook, do: "open STDIN, '<', '/dev/null' or die; ", else: ""
           [host, "-e", input <> "exit(system(@ARGV) >> 8);" | argv]
