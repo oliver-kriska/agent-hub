@@ -11,6 +11,29 @@ defmodule Hub.OwedListTest do
     :ok
   end
 
+  test "call detail shows the whole newest update and how to read older ones" do
+    line = String.duplicate("x", 100) <> " decision"
+    latest = %{at: "2026-01-01T12:00:00Z", text: line}
+
+    out =
+      OwedList.text(
+        JSON.encode!(%{
+          call_id: 123,
+          answer: "done",
+          progress: latest,
+          progress_history: [latest, %{text: "earlier"}]
+        }),
+        40
+      )
+
+    assert out =~ "done"
+    assert out =~ latest.at
+    assert out =~ line
+    assert out =~ "1 older"
+    assert out =~ "status 123 --json"
+    refute out =~ "earlier"
+  end
+
   test "owe, overdue and open calls, each a line with the call id, the other name, the age and the request" do
     text =
       OwedList.text(

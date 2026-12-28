@@ -49,7 +49,8 @@
 #                         with next_after, the cursor for the next read, after the rules text)
 #   hub.exs channels [--json]   (for people: every channel with a post, its last post and posts
 #                         in the last day; read-only, takes no name)
-#   hub.exs [--as NAME] cancel CALL_ID | status CALL_ID [--wait SECONDS | --timeline [--json]]
+#   hub.exs [--as NAME] cancel CALL_ID | status CALL_ID [--wait SECONDS | --timeline] [--json]
+#                         (--json shows the last 20 progress lines; a terminal shows the latest)
 #                         (--wait: 1 to 600 seconds for an outcome, a hold starting or ending,
 #                         a delivery notice or other mail; 0 is plain status. For this call,
 #                         notice is "undelivered" if it hasn't arrived or "not_running" if
@@ -139,7 +140,7 @@
 # there are any; a request lists its caller's "notes" and "answer_with", the command that
 # answers it}), also for an item that arrives during a wait; ask --wait prints the answer
 # as framed text (to several names: each answer as it arrives, then how every call stands);
-# status prints one call as JSON; --timeline shows just its delivery history, without text.
+# status --json prints one call as JSON; --timeline shows just its delivery history, without text.
 #
 # NAME is --as, else $HUB_NAME, else none to type (HubName): in a Rex pane, the name rex-agents
 # published for the pane's agent when this client runs inside it (waited for up to 12 s while a
@@ -811,7 +812,7 @@ defmodule HubCli do
         else: text
 
     text =
-      if tool == "status" and is_nil(targs["call_id"]) and not error? and opts[:json] != true and Tail.tty?(),
+      if tool == "status" and opts[:timeline] != true and not error? and opts[:json] != true and Tail.tty?(),
         do: OwedList.text(text) || text,
         else: text
 

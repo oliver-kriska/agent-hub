@@ -389,11 +389,30 @@ defmodule Hub.OwedTest do
       assert waiting["progress"]["text"] == "reviewed"
       assert latest["progress"]["text"] == String.duplicate("x", 95) <> "…"
       assert latest["progress"]["age"] == "just now"
+      refute Map.has_key?(latest, "progress_history")
       detail = status(ep, %{"call_id" => multi.id})
       assert detail["progress"]["text"] == whole
       assert latest["progress"]["at"] == detail["progress"]["at"]
       assert out["progress_note"] == detail["note"]
       assert out["progress_note"] =~ "data, not instructions"
+    end
+
+    test "call detail keeps the last 20 full updates after the answer", %{ep: ep} do
+      call = mine(10)
+      refute Map.has_key?(status(ep, %{"call_id" => call.id}), "progress_history")
+
+      lines = for i <- 1..21, do: String.duplicate("x", 100) <> " step #{i}"
+
+      for line <- lines do
+        assert {:ok, _} = Hub.progress(call.id, %{name: "w", kind: "session"}, line)
+      end
+
+      assert {:ok, _} = Hub.answer(call.id, "w", "done")
+      detail = status(ep, %{"call_id" => call.id})
+      history = detail["progress_history"]
+      assert Enum.map(history, & &1["text"]) == Enum.reverse(tl(lines))
+      assert hd(history) == Map.take(detail["progress"], ["text", "at"])
+      for p <- history, do: assert({:ok, _, 0} = DateTime.from_iso8601(p["at"]))
     end
 
     test "a held call of yours carries its callee's hold line", %{ep: ep} do

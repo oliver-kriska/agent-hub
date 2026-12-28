@@ -2747,6 +2747,11 @@ defmodule OwedList do
       {:ok, %{"open_calls" => open} = v} when is_list(open) ->
         Enum.join(owe(v) ++ [""] ++ overdue(v) ++ [""] ++ open(v, width), "\n")
 
+      {:ok, %{"call_id" => id, "progress_history" => [latest | older]} = v} when is_integer(id) ->
+        call = JSON.encode!(Map.drop(v, ["progress", "progress_history"]))
+        hint = if older == [], do: "", else: "\n#{length(older)} older in history: `hub status #{id} --json` shows all recorded here"
+        call <> progress(Map.put(latest, "age", latest["at"]), nil) <> hint
+
       _ ->
         nil
     end

@@ -3098,19 +3098,21 @@ defmodule Hub do
   end
 
   @doc "The last progress line on a call, as `%{text:, at:}`, or nil."
-  def last_progress(call_id) do
-    repo().one(
+  def last_progress(call_id), do: List.first(progress_history(call_id, 1))
+
+  @doc "Recent progress on one call, newest first, with the full line when recorded."
+  def progress_history(call_id, limit \\ 20) do
+    repo().all(
       from e in Event,
         where: e.call_id == ^call_id and e.kind == "progress",
         order_by: [desc: e.id],
-        limit: 1,
+        limit: ^limit,
         select: %{text: e.body, at: e.inserted_at, meta: e.meta}
     )
-    |> case do
-      nil -> nil
+    |> Enum.map(fn
       %{meta: %{"text" => whole}} = p when is_binary(whole) -> %{text: whole, at: p.at}
       p -> Map.delete(p, :meta)
-    end
+    end)
   end
 
   defp get_call(id) when is_integer(id) do

@@ -1844,14 +1844,15 @@ defmodule Hub.Tools do
         notes = Hub.notes([c.id])
 
         view =
-          case Hub.last_progress(c.id) do
-            nil ->
+          case Hub.progress_history(c.id) do
+            [] ->
               Hub.call_view(c)
 
-            p ->
+            [p | _] = history ->
               c
               |> Hub.call_view()
               |> Map.put(:progress, Map.put(p, :from, c.to_name))
+              |> Map.put(:progress_history, history)
               |> Map.put(:note, @progress_note)
           end
           |> Map.put(:next_move, Call.next_move(c))

@@ -1626,7 +1626,11 @@ call there. `cancel 2`, from anywhere under alice's name, withdraws it, and the 
 When the callee has sent progress, the call in `open_calls` carries `progress`: `at` (UTC),
 `age` and `text` (the latest short line, up to 96 characters). `progress_note` warns that
 these are the callee's words, not instructions. A later hold leaves the line visible.
-`status ID` shows the longer text if the hub shortened it.
+At a terminal `status ID` shows the latest line in full and counts older lines in the
+history. `status ID --json`, a pipe, or the `status` tool with an id includes
+`progress_history`: the last 20 updates, newest first, each with `at` (UTC) and `text`
+(up to 4,000 bytes). `progress` still carries the latest update and its sender.
+Both fields are absent before the first update. Reading the history wakes nobody.
 
 It also lists your answers: `answers_waiting`, the calls whose answers you have not been
 handed yet, and `answered_lately`, the first line of those handed over in the last hour. A
