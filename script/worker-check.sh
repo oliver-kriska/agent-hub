@@ -89,9 +89,10 @@ failed=0
 # fails the check (and test/hub/worker_check_test.exs).
 table() {
   cat <<'EOF'
-# these read the whole tree for names it must not hold, so no changed path or module leads to
+# these read the whole tree for names it must not hold (the last one: every test file, for a
+# call of the client's modules without loading them), so no changed path or module leads to
 # them: the gate went red on the first on 12-28, for a word in a test file
-*	test/hub/word_boundary_test.exs test/hub/name_boundary_test.exs test/hub/env_boundary_test.exs test/hub/command_boundary_test.exs
+*	test/hub/word_boundary_test.exs test/hub/name_boundary_test.exs test/hub/env_boundary_test.exs test/hub/command_boundary_test.exs test/hub/client_loaded_test.exs
 # the tests that read a page under docs/: the commands and paths it names, and its sections
 docs/*	test/hub/docs_cli_drift_test.exs test/hub/ledger_import_test.exs test/hub/make_formula_test.exs test/hub/setup_test.exs
 # the sweep, agents and inbox read no hub table whole (an index lost, or a query that no

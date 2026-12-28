@@ -18,6 +18,12 @@ defmodule Hub.StatsShareTest do
   # all that either output may call a harness
   @known ~w(claude amp codex antigravity opencode cli other unknown)
 
+  # its functions are called here, not only the command run
+  setup_all do
+    compile_client!(Path.expand("../../priv/hub/hub.exs", __DIR__))
+    :ok
+  end
+
   setup do
     old = Application.get_env(:hub, :hub)
     Application.put_env(:hub, :hub, Keyword.put(old, :host, "#{@mark}-mini"))
@@ -335,8 +341,6 @@ defmodule Hub.StatsShareTest do
     assert %{"days" => [%{"requests" => 0} | _]} = JSON.decode!(json)
 
     # a hub from before that line sends nothing for it
-    Hub.Test.Helpers.compile_client!(Path.expand("../../priv/hub/hub.exs", __DIR__))
-
     older =
       json |> JSON.decode!() |> Map.drop(~w(all_time between_harnesses)) |> HubStats.shared()
 
