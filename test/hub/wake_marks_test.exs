@@ -12,6 +12,7 @@ defmodule Hub.WakeMarksTest do
     {:held, 7, @held_at},
     {:line, 9},
     {:not_running, 5},
+    {:restart_notice, 12},
     {:unheld, 10},
     {:note, 11, 2},
     {:previous, 6},

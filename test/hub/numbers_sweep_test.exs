@@ -86,6 +86,59 @@ defmodule Hub.NumbersSweepTest do
   end
 
   describe "the first numbers check after a restart" do
+    for {harness, thread} <- [
+          antigravity: "0f3c1b52-7a4e-4c1d-9b2a-5e6f7a8b9c0d",
+          opencode: "ses_123"
+        ] do
+      test "#{harness} wakes again for a real exit after reading a restart notice" do
+        thread = unquote(thread)
+        harness = unquote(to_string(harness))
+        asker = harness <> ":" <> thread
+
+        caller =
+          attach("caller",
+            harness: harness,
+            session: asker,
+            session_from: if(harness == "opencode", do: "plugin", else: "call"),
+            session_agent: Map.put(dead(4_000_951), "thread", thread)
+          )
+
+        wake =
+          case asker do
+            "antigravity:" <> _ -> fn -> Hub.agy_wake(asker) end
+            "opencode:" <> _ -> fn -> Hub.opencode_wake("caller", asker, true) end
+          end
+
+        number = "claude:back"
+        id = held!(caller, "given", number, agent: dead(4_000_952))
+        assert call(id).from_session == asker
+        settled!()
+        :ets.delete_all_objects(Hub.Numbers)
+        Hub.recover_sessions(DateTime.utc_now(), 0)
+        assert %{wake: true, mark: first} = wake.()
+        :ets.delete_all_objects(Hub.Numbers)
+
+        case asker do
+          "antigravity:" <> _ -> assert %{wake: false, why: :same, mark: ^first} = wake.()
+          "opencode:" <> _ -> assert :nothing = wake.()
+        end
+
+        Hub.taken(Hub.inbox("caller", asker))
+        assert {false, _} = Hub.mail(asker)
+
+        agent = dead(4_000_953)
+        back = attach("given", session: number, session_from: "hook", session_agent: agent)
+        :gen_tcp.close(back)
+        assert eventually(fn -> not Hub.Presence.serving?(number) end)
+        Hub.Numbers.gone(key(agent))
+        settled!()
+        Hub.not_running(number, :gone)
+        assert {true, second} = Hub.mail(asker)
+        assert %{wake: true, mark: ^second} = wake.()
+        refute second == first
+      end
+    end
+
     test "a restart notice and its late acknowledgement do not consume a later end" do
       caller = attach("caller")
       number = "claude:back"

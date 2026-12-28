@@ -4474,17 +4474,33 @@ defmodule Hub do
 
         # Read again in the slot: the call may have closed, been taken or shown,
         # or its session resumed during a liveness check or another offer.
-        with %Call{to_session: ^number} = call <-
-               repo().one(from c in query, where: c.id == ^call.id),
-             false <- not_running_seen_again?(call) do
-          unless why == :retry do
-            log(call.id, "not_running", system("hub"), not_running_text(call, why), %{
-              session: number,
-              why: why
-            })
-          end
+        record = fn ->
+          with %Call{to_session: ^number} = call <-
+                 repo().one(from c in query, where: c.id == ^call.id),
+               false <- not_running_seen_again?(call) do
+            unless why == :retry do
+              log(call.id, "not_running", system("hub"), not_running_text(call, why), %{
+                session: number,
+                why: why
+              })
+            end
 
-          show_not_running(call)
+            call
+          else
+            _ -> nil
+          end
+        end
+
+        # A return must either veto the inference or get a later event ID that
+        # retires it. Reserve the writer only for this check, never for the push.
+        result =
+          if why == :restart,
+            do: repo().transaction(record, mode: :immediate),
+            else: {:ok, record.()}
+
+        with {:ok, %Call{} = current} <- result,
+             false <- why == :restart and not_running_seen_again?(current) do
+          show_not_running(current)
         end
       after
         :ets.delete(Hub.Leases, slot)
@@ -6114,10 +6130,11 @@ defmodule Hub do
       Enum.map(to_it.(unseen_cancels(name, number), :to_session), &{:cancelled, &1.id}),
       Enum.map(to_it.(unseen_undelivered(name, number), :from_session), &undelivered_tag/1),
       Enum.map(to_it.(unseen_held(name, number), :from_session), &{:held, &1.id, &1.held_at}),
-      for(
-        c <- to_it.(unseen_not_running(name, number), :from_session),
-        do: {if(c.to_session, do: :not_running, else: :unheld), c.id}
-      ),
+      Enum.map(to_it.(unseen_not_running(name, number), :from_session), fn
+        %{to_session: nil, id: id} -> {:unheld, id}
+        %{restart_notice: true, id: id} -> {:restart_notice, id}
+        c -> {:not_running, c.id}
+      end),
       Enum.map(lines, &{:line, &1.id}),
       Enum.map(previous, &{:previous, &1.id})
     ])

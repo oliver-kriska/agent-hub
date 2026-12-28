@@ -653,7 +653,7 @@ defmodule Hub.AntigravityNumbersTest do
       refute Hub.Numbers.seen_check?(n(@b), key_of(agy))
     end
 
-    test "a verified hook return alone protects an open call across a second restart" do
+    test "a verified hook retries a failed return write and protects the call across a second restart" do
       caller = attach("caller")
       old = conversation("first", @b)
       {id, _} = ask!(caller, "first")
@@ -665,7 +665,20 @@ defmodule Hub.AntigravityNumbersTest do
       :ets.delete_all_objects(Hub.Numbers)
 
       agy = stand_in()
+
+      Hub.repo().query!(
+        "CREATE TEMP TRIGGER refuse_hook BEFORE INSERT ON hub_events WHEN NEW.kind='session_process' BEGIN SELECT RAISE(ABORT, 'refused'); END"
+      )
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert %{"type" => "mail"} = hook_mail(agy, n(@b))
+        assert eventually(fn -> Hub.Numbers.retry_process?(n(@b), key_of(agy)) end)
+      end)
+
+      Hub.repo().query!("DROP TRIGGER temp.refuse_hook")
+      refute Hub.Numbers.seen_check?(n(@b), key_of(agy))
       assert %{"type" => "mail"} = hook_mail(agy, n(@b))
+      assert eventually(fn -> not Hub.Numbers.retry_process?(n(@b), key_of(agy)) end)
       assert Hub.Numbers.seen_under(n(@b)) == key_of(agy)
       refute Hub.Numbers.current?(n(@b))
       :ets.delete_all_objects(Hub.Numbers)

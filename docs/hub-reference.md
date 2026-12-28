@@ -2177,7 +2177,9 @@ folder or pane record matching both the name and session number.
 
 A conversation may have resumed while the hub was down. The hub cannot see that until it
 reports. A recorded return retires the restart notice in `status` and the inbox, even after
-another restart. If the write fails, the hub retries on the next matching report; a return
+another restart. If an old client outlives its agent and reconnects with that agent's process
+ID and start time, the hub can mistake it for a return and report the same exit twice.
+If the write fails, the hub retries on the next matching report; a return
 known only in memory can be lost at shutdown. A resumed session can still answer. The check
 restores no ownership or ended-session marks: it does not trigger the `ask` line or
 `previous_session`.

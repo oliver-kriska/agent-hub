@@ -2077,36 +2077,43 @@ defmodule Hub.Conn do
   defp mail(%{"session" => number} = msg, state) when is_binary(number) do
     if Hub.Numbers.stated(%{"session" => number, "session_from" => "hook"}).number do
       process = process(msg["agent"])
-      seen(number, process, state.sock)
-      # A shared OpenCode server cannot tell which chat should see name-only mail at idle.
-      # Its reminder is for items already addressed to this conversation only.
-      bound_only =
-        String.starts_with?(number, "opencode:") or Hub.Numbers.child_of?(number, msg["root"])
+      record? = seen(number, process, state.sock)
 
-      {new?, mark} = Hub.mail(number, bound_only, process)
+      try do
+        # A shared OpenCode server cannot tell which chat should see name-only mail at idle.
+        # Its reminder is for items already addressed to this conversation only.
+        bound_only =
+          String.starts_with?(number, "opencode:") or Hub.Numbers.child_of?(number, msg["root"])
 
-      # `listening` only when the conversation's `agy` lists the tool `listen` (its MCP server
-      # said so at attach): the hook tells a conversation to call `listen` only then, so no
-      # key, no line. The `agy` the hook sent, else the newest the number was seen under (an
-      # older one that lists `listen` says nothing of a resumed conversation's new `agy`).
-      offers? =
-        Hub.Presence.offers_listen?(process || List.first(Hub.Numbers.processes_by_time(number)))
+        {new?, mark} = Hub.mail(number, bound_only, process)
 
-      reply =
-        %{"type" => "mail", "new" => new?, "mark" => mark}
-        |> put_if(offers?, "listening", Hub.Presence.listening_for?(number))
+        # `listening` only when the conversation's `agy` lists the tool `listen` (its MCP server
+        # said so at attach): the hook tells a conversation to call `listen` only then, so no
+        # key, no line. The `agy` the hook sent, else the newest the number was seen under (an
+        # older one that lists `listen` says nothing of a resumed conversation's new `agy`).
+        offers? =
+          Hub.Presence.offers_listen?(
+            process || List.first(Hub.Numbers.processes_by_time(number))
+          )
 
-      write(state.sock, reply)
+        reply =
+          %{"type" => "mail", "new" => new?, "mark" => mark}
+          |> put_if(offers?, "listening", Hub.Presence.listening_for?(number))
 
-      :gen_tcp.close(state.sock)
-      nil
+        write(state.sock, reply)
+
+        :gen_tcp.close(state.sock)
+        nil
+      rescue
+        e in [DBConnection.ConnectionError, Exqlite.Error] ->
+          Logger.error("hub mail failed: #{Exception.message(e)}")
+          reject(state, "hub error reading the mail" <> @retry)
+      after
+        if record?, do: Hub.remember_process(number, process)
+      end
     else
       reject(state, "mail: not a session number")
     end
-  rescue
-    e in [DBConnection.ConnectionError, Exqlite.Error] ->
-      Logger.error("hub mail failed: #{Exception.message(e)}")
-      reject(state, "hub error reading the mail" <> @retry)
   end
 
   defp mail(_msg, state), do: reject(state, "mail: not a session number")
@@ -2143,32 +2150,34 @@ defmodule Hub.Conn do
   # it has its answer. It runs once per conversation and process an hour, passed or failed
   # (`Hub.Numbers.seen_check?/2`), and one at a time in the whole hub (another question
   # meanwhile goes without), so the hook waits for it once (one `ps`, about 30 ms, killed after
-  # a second), not at every model call.
+  # a second), not at every model call. Return whether to record the verified process
+  # after releasing the check slot and replying, even on a retry after a failed write.
   defp seen("antigravity:" <> _ = number, process, sock) when is_binary(process) do
-    if Hub.Numbers.seen_under(number) == process and Hub.Numbers.retry_process?(number, process),
-      do: Hub.remember_process(number, process)
-
     if Hub.Numbers.seen_check?(number, process) and Hub.Numbers.check_start() do
       try do
         case Hub.AgentProc.above?(Hub.AgentProc.peer_pid(sock), process) do
           true ->
             Hub.Numbers.seen(number, process)
             Hub.Numbers.checked(number, process, :passed)
-            Hub.remember_process(number, process)
+            true
 
           false ->
             Hub.Numbers.checked(number, process, :failed)
+            false
 
           :error ->
             Hub.Numbers.checked(number, process, :error)
+            false
         end
       after
         Hub.Numbers.check_done()
       end
+    else
+      Hub.Numbers.seen_under(number) == process and Hub.Numbers.retry_process?(number, process)
     end
   end
 
-  defp seen(_number, _process, _sock), do: :ok
+  defp seen(_number, _process, _sock), do: false
 
   # the agent process a hook stated (`PID@START`), or nil
   defp process(agent) do
