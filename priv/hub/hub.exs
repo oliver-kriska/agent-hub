@@ -63,6 +63,8 @@
 #                         held; your calls with no answer, progress or hold for MIN minutes
 #                         (default 30), not taken MIN minutes after the ask, or whose callee's
 #                         session is not running; at a terminal a table, else or with --json the JSON)
+#   hub.exs [--as NAME] asked [--json]   (open questions to NAME, even unseen, oldest first;
+#                         use --as or HUB_NAME. Read-only: registers nothing, takes no mail.)
 #   hub.exs mcp [--as NAME] [--harness claude|amp|codex|…] [--push] [--description TEXT]
 #   hub.exs tail ['#CHANNEL'] [-n N] [--after EVENT_ID] [--no-follow] [--name NAME] [--call ID]
 #                         [--channel CHANNEL] [--full] [--json]
@@ -128,7 +130,7 @@
 #                         this client's socket. From a checkout: the `mix …` line to run there)
 #   hub.exs --version   (this client's build, and the running hub's when one answers; `version` too)
 #   hub.exs --help | -h   (this text; after any command too)
-#   add --takeover to any command to take NAME over from the session that owns it
+#   add --takeover to take NAME over from the session that owns it (not with asked)
 #   exit status: 0 done; 1 an error (what a tool refuses, such as an unknown name or call, or
 #   a text too large to send, is printed on stdout like its other results; all else, such as
 #   no hub or a name another session owns, on stderr); 2 a command line it cannot run;
@@ -295,6 +297,8 @@ defmodule HubCli do
         bad_usage("unknown or malformed option(s): " <> Enum.map_join(invalid, ", ", &invalid_text/1) <>
                     Enum.map_join(invalid, &option_hint/1) <> "; text that starts with - goes after --")
       why = args_error(args, opts) -> bad_usage(why)
+      args == ["asked"] and is_nil(explicit) -> bad_usage("asked needs --as NAME or HUB_NAME")
+      args == ["asked"] and opts[:takeover] == true -> bad_usage("asked is read-only; it cannot take over a name")
       opts[:timeline] == true and not match?(["status", _], args) ->
         bad_usage("--timeline needs status CALL_ID")
       opts[:wait] not in [nil, 0] and args == ["status"] ->
@@ -616,7 +620,7 @@ defmodule HubCli do
 
   @arity %{"agents" => 0, "whoami" => 0, "inbox" => 0, "next" => 0, "mcp" => 0, "ask" => 2,
            "answer" => 2, "progress" => 2, "hold" => 2, "note" => 2, "say" => 2, "cancel" => 1, "status" => 1, "tail" => 0,
-           "held" => 0, "stats" => 0, "post" => 2, "channel" => 1, "channels" => 0, "export" => 1,
+           "held" => 0, "asked" => 0, "stats" => 0, "post" => 2, "channel" => 1, "channels" => 0, "export" => 1,
            "wait-hook" => 0, "doctor" => 0}
 
   @doc false
@@ -711,6 +715,7 @@ defmodule HubCli do
         ["post", channel, text] -> {"post", %{"channel" => channel, "text" => text(text)}}
         ["channel", channel] -> {"channel", %{"channel" => channel, "after" => opts[:after], "last" => opts[:lines]}}
         ["cancel", id] -> {"cancel", %{"call_id" => id}}
+        ["asked"] -> {"asked", %{}}
         ["status", id] -> {"status", %{"call_id" => id, "timeline" => opts[:timeline], "wait_seconds" => opts[:wait]}}
         ["status"] -> {"status", %{"overdue_minutes" => opts[:overdue]}}
       end
@@ -719,9 +724,9 @@ defmodule HubCli do
     # holds it, which registers nothing either
     blocks = HubBlock.targets(tool, targs)
 
-    # agents, whoami, status and channel change nothing, so they do not register NAME either
+    # agents, whoami, status, asked and channel change nothing, so they do not register NAME either
     # (unless the name is being taken over)
-    register? = (tool not in ~w(agents whoami status channel) and blocks == []) or opts[:takeover] == true
+    register? = (tool not in ~w(agents whoami status asked channel) and blocks == []) or opts[:takeover] == true
     a = %{harness: opts[:harness] || "cli", description: opts[:description], register: register?,
           takeover: opts[:takeover] == true}
 
@@ -816,6 +821,14 @@ defmodule HubCli do
         do: OwedList.text(text) || text,
         else: text
 
+    text =
+      if tool == "asked" and not error? and opts[:json] != true and Tail.tty?() do
+        command = if opts[:socket], do: own_command(name, opts), else: "hub --as #{sh_quote(name)}"
+        OwedList.asked(text, command)
+      else
+        text
+      end
+
     text = if tool == "ask" and not error? and is_nil(again), do: text <> unheard(name), else: text
     text = if tool == "whoami" and not error?, do: HubName.no_thread(text, plan, opts[:chain]), else: text
     # this client's Rex pane block, as its attach sent it: none for a CLI plan (`HubName.plan/3`)
@@ -876,9 +889,13 @@ defmodule HubCli do
 
   @doc """
   A hub older than this client answers a tool it does not have with "unknown tool NAME": for
-  the channel tools, the reason and what to do instead. With a socket path it is said to the
+  `asked` and the channel tools, the reason and what to do instead. With a socket path it is said to the
   person at the CLI; with nil to an agent (MCP), which is told the restart is its user's step.
   """
+  def older_hub("asked", text, true, socket)
+      when text in ["unknown tool asked", "asked needs an attached (registered) connection"],
+      do: "the hub at #{socket} runs a version without `asked`; restart it on this version"
+
   def older_hub(tool, text, true, socket) when tool in ~w(post channel) do
     cond do
       not older_hub?(tool, text) -> text

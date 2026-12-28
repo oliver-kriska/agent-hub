@@ -15,7 +15,7 @@ defmodule Hub.LedgerPlansTest do
 
   test "the sweep, agents and inbox read no hub table whole" do
     caller = attach("lp-caller")
-    _bob = attach("lp-bob")
+    bob = attach("lp-bob")
     # a push connection that takes lines: the sweep then looks for the loud lines it missed
     _pusher = attach("lp-push", push: true, push_kinds: ~w(request line not_running))
     for _ <- 1..3, do: call_tool(caller, "ask", %{"to" => "lp-bob", "request" => "x"})
@@ -26,6 +26,7 @@ defmodule Hub.LedgerPlansTest do
           sweep: fn -> Hub.sweep(DateTime.add(DateTime.utc_now(), 7_300, :second)) end,
           agents: fn -> call_tool(caller, "agents", %{}) end,
           inbox: fn -> call_tool(caller, "inbox", %{}) end,
+          asked: fn -> call_tool(bob, "asked", %{}) end,
           status: fn -> call_tool(caller, "status", %{}) end,
           status_overdue: fn -> call_tool(caller, "status", %{"overdue_minutes" => 1}) end,
           # once a day: the folder names to forget, each checked for open calls on an index

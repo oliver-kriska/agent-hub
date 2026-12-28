@@ -53,6 +53,64 @@ defmodule Hub.OwedTest do
   defp ids(items), do: Enum.map(items, & &1["call_id"])
   defp as(ep, number), do: %{ep | number: number}
 
+  defp asked(ep) do
+    assert {:reply, json, false} = Hub.Tools.run("asked", %{}, ep)
+    Jason.decode!(json)["asked"]
+  end
+
+  test "asked keeps unseen and delivered questions in ask order, without taking mail", %{ep: ep} do
+    ep = as(ep, "claude:here")
+    delivered = request(3, inserted_at: ago(10), to_session: ep.number, body: "First?\nprivate")
+
+    unseen =
+      request(0,
+        status: "pending",
+        delivered_at: nil,
+        inserted_at: ago(30),
+        body: String.duplicate("x", 120)
+      )
+
+    request(8, held_at: ago(7), held_reason: "which?")
+    request(5, to_session: "claude:elsewhere")
+    request(1, status: "pending", to_session: "claude:elsewhere")
+    request(6, deadline_at: ago(1))
+    mine(1)
+    caller = %{name: "boss", kind: "session"}
+    callee = %{name: "me", kind: "session"}
+    {:ok, _} = Hub.progress(unseen.id, callee, "earlier")
+    {:ok, _} = Hub.note(unseen.id, caller, "Latest note\nprivate")
+    {:ok, _} = Hub.note(delivered.id, caller, "older", dispatch: :none)
+    {:ok, _} = Hub.progress(delivered.id, callee, "Latest progress")
+
+    for _ <- 1..2 do
+      assert [a, b] = asked(ep)
+      assert ids([a, b]) == [unseen.id, delivered.id]
+      assert a["request"] == String.duplicate("x", 96)
+      assert %{"from" => "boss", "status" => "pending", "age" => _, "deadline_at" => _} = a
+      assert %{"kind" => "note", "text" => "Latest note"} = a["latest"]
+      assert %{"status" => "delivered", "request" => "First?"} = b
+      assert %{"kind" => "progress", "text" => "Latest progress"} = b["latest"]
+    end
+
+    assert Hub.repo().get!(Hub.Call, unseen.id) == unseen
+    assert Hub.repo().get!(Hub.Call, delivered.id) == delivered
+    assert [%{shown: false}, %{shown: false}] = Hub.notes([unseen.id, delivered.id])
+  end
+
+  test "asked drops answered, cancelled and expired questions, taken or not", %{ep: ep} do
+    for state <- ["pending", "delivered"] do
+      at = if state == "delivered", do: ago(2)
+      [answer, cancel, expire] = for _ <- 1..3, do: request(2, status: state, delivered_at: at)
+      assert ids(asked(ep)) == [answer.id, cancel.id, expire.id]
+      assert {:ok, _} = Hub.answer(answer.id, "me", "blue")
+      assert {:ok, _} = Hub.cancel(cancel.id, "boss")
+      assert ids(asked(ep)) == [expire.id]
+      Hub.sweep(DateTime.add(expire.deadline_at, 1))
+      assert Hub.repo().get!(Hub.Call, expire.id).status == "expired"
+      assert asked(ep) == []
+    end
+  end
+
   describe "owe" do
     test "requests delivered to you, oldest delivery first, with how and the first line", %{
       ep: ep

@@ -120,7 +120,7 @@ keep every other byte. Setup rewrites Antigravity's JSON in a plain layout.
 ## Two Claude Code sessions
 
 A name is created the first time a session uses it with a named command other than `agents`,
-`whoami`, `status` and `channel`, or starts the MCP server
+`whoami`, `status`, `asked` and `channel`, or starts the MCP server
 with it. Commands that take no name (`tail`, `held`, `stats`, `channels`, `export`, `listen`,
 `doctor`, `setup`, `stop`, `import-ledger`) never create one either. From then on it belongs to
 that session, and a
@@ -265,6 +265,7 @@ started in another tmux window, is not one: it becomes `cli-$USER` and says why.
   `next`, `ask`, …) or attached its MCP server. Before then, it gets "no endpoint named …".
   From an agent's shell they take the agent's folder name if it has none yet (above), so
   `agents` may list a folder name with harness `cli` until the agent's MCP server attaches.
+- `asked` always needs `--as NAME` or `HUB_NAME`. It never creates a name or takes one over.
 - A Rex pane's block id (`REX_BLOCK`, such as `block:01a2b10c-0000-…`) finds a session's
   name; it is never an address. A session's own MCP server sends the block when it connects
   (not one under Codex's shared app server, one inside another agent, one under tmux, screen
@@ -2240,6 +2241,47 @@ Bob gets the note with the request (a waiting `next` wakes for it, and so does a
 with push: Claude Code, an Amp thread, a Codex session with push), under `"notes"`. It is
 marked `new` until it has been shown. A thread the hub runs takes no notes: the hub refuses
 one and says why.
+
+## Ask a person
+
+In a plain terminal, pick a name of your own and run `hub --as mira inbox` once. A new
+name gets JSON with empty `requests` and `answers`. You can close the terminal. If another
+session owns the name and you don't have its secret, choose a different name.
+
+An agent can now ask `hub --as atlas ask mira "Which day works?"`. The hub says that
+mira is offline and gives the caller a call number. It keeps the question until its
+deadline, 24 hours by default. There is no notification in a closed terminal.
+
+Back at the same hub, use the number from your list in place of `1`:
+
+```sh
+hub --as mira asked
+hub --as mira status 1
+hub --as mira answer 1 "Tuesday"
+```
+
+`asked` shows a `pending` row. `status 1` shows the full question as JSON. Neither takes
+delivery. You can answer directly: the hub confirms it recorded the answer, the row
+disappears and `hub --as atlas inbox` gives the caller `Tuesday`.
+
+Expired questions leave the list. If you kept the number, the hub can still hand back a
+late answer for less than seven days after the deadline on this hub. An asking session
+must have supplied a session number. For a plain terminal caller without one, the hub
+refuses the late answer and suggests sending a line with `hub say --re` instead.
+
+## Open questions: `hub --as ME asked`
+
+`asked` lists questions to you, including those no session has taken yet. `status` only
+counts those under `inbox_waiting`. Reading `asked` leaves them in the inbox, marks no
+notes as shown and does not put you online. It uses the same session scope as `status`
+and leaves held questions to `hub held`. Give your own name with `--as` or `HUB_NAME`.
+An unknown name gets one line and exit 1. `--takeover` is refused.
+
+The terminal table shows the oldest 50 first, by time asked. Each row gives the call id,
+caller, age, time left, delivery state and the first nonblank line of the question (up to
+96 characters). The latest note or progress line, if any, appears underneath as a preview.
+`--json` or a pipe gives the same rows in `asked`, with the exact UTC deadline in
+`deadline_at` and the count left out in `asked_more` when there are more than 50.
 
 ## Speaking on the hub yourself: `hub say`
 

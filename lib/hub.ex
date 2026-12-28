@@ -6320,6 +6320,31 @@ defmodule Hub do
 
   @owed_listed 50
 
+  # Both views use the inbox's session scope, including the current holder of a folder
+  # name. A pending ask is visible to a person, but not owed until a session takes it.
+  defp inbound(name, number) do
+    from c in by_number(Call, :to_session, number, name),
+      where: c.to_name == ^name and c.status in ^Call.open_statuses()
+  end
+
+  @doc "Open questions for this session, including unseen ones, oldest ask first. Takes nothing."
+  def asked(name, number) do
+    questions =
+      from c in inbound(name, number), where: is_nil(c.held_at) and c.deadline_at > ^now()
+
+    listed =
+      repo().all(
+        from c in questions, order_by: [asc: c.inserted_at, asc: c.id], limit: @owed_listed
+      )
+
+    more =
+      if length(listed) == @owed_listed,
+        do: repo().aggregate(questions, :count) - @owed_listed,
+        else: 0
+
+    {listed, more}
+  end
+
   @doc """
   What `name` owes and what it waits for, read from the ledger (`status` without a call id);
   nothing is marked. Session `number` reads as `inbox/2` does: unbound rows and its own.
@@ -6338,22 +6363,12 @@ defmodule Hub do
   Each list is cut at #{@owed_listed}; `owe_more` and `overdue_more` count what was cut.
   """
   def owed(name, number, quiet_s) when is_integer(quiet_s) and quiet_s > 0 do
-    # the requests to it as `inbox` reads them (`by_number/4`: a folder name with no number
-    # reads the unbound rows and its present session's)
-    to_it = by_number(Call, :to_session, number, name)
-
-    owing =
-      from c in to_it,
-        where: c.to_name == ^name and c.status == "delivered"
+    to_it = inbound(name, number)
+    owing = from c in to_it, where: c.status == "delivered"
 
     owe_total = repo().aggregate(from(c in owing, where: is_nil(c.held_at)), :count)
     held = repo().aggregate(from(c in owing, where: not is_nil(c.held_at)), :count)
-
-    waiting =
-      repo().aggregate(
-        from(c in to_it, where: c.to_name == ^name and c.status == "pending"),
-        :count
-      )
+    waiting = repo().aggregate(from(c in to_it, where: c.status == "pending"), :count)
 
     owe =
       repo().all(

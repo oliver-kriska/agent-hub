@@ -1217,7 +1217,8 @@ defmodule HubStats do
 
   # Rows of texts under their heads, the first `left` columns starting in line, the numbers
   # ending so. On a terminal too narrow for them the longest of the `left` are cut, to 10 at least.
-  defp grid([head | _] = rows, left, look) do
+  @doc false
+  def grid([head | _] = rows, left, look) do
     widths = rows |> Enum.zip_with(& &1) |> Enum.map(fn col -> col |> Enum.map(&String.length/1) |> Enum.max() end)
     widths = narrow(widths, left, if(look.cut, do: Enum.sum(widths) + 2 * (length(widths) - 1) - look.cut, else: 0))
 
@@ -2746,6 +2747,26 @@ defmodule OwedList do
   # `status` without a call id, for a person (stdout a terminal, no --json): what this name
   # owes (requests delivered to it, neither answered nor held), its calls that look stuck, and
   # its open calls, with the latest progress underneath. Piped or with --json, the JSON.
+
+  @doc "Open questions, including ones no session has taken yet."
+  def asked(json, command) do
+    case JSON.decode(json) do
+      {:ok, %{"asked" => []}} -> "No open questions. Held calls: hub held"
+      {:ok, %{"asked" => calls} = view} when is_list(calls) ->
+        head = ["ID", "From", "Asked", "Due in", "Status", "Question"]
+        rows = Enum.flat_map(calls, fn c ->
+          row = [cell(c["call_id"]), name(c["from"]), cell(c["age"]), cell(c["deadline_in"]), cell(c["status"]), quoted(c["request"])]
+          case c["latest"] do
+            %{"kind" => kind, "text" => text} -> [row, ["", "", "", "", cell(kind), quoted(text)]]
+            _ -> [row]
+          end
+        end)
+        lines = HubStats.grid([head | rows], length(head), %{HubStats.look() | color: false})
+        Enum.join(lines ++ more(view["asked_more"]) ++ ["", "Read:    #{command} status ID", ~s(Answer:  #{command} answer ID "your answer")], "\n")
+
+      _ -> json
+    end
+  end
 
   @doc "The text for the `status` tool's JSON text, or nil when the text is not that view."
   def text(json, width \\ elem(Tail.terminal_width(), 0)) do

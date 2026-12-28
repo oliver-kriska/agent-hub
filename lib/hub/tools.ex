@@ -12,6 +12,7 @@ defmodule Hub.Tools do
     * `progress` – a one-line note on a request you hold (`call_id`, `text`); its caller sees
       the last one in `status`;
     * `status` – one call (with its last progress line and its notes); `whoami`;
+    * `asked` – open questions for a person, without taking delivery (CLI only);
     * `hold` – mark a request you have as held for your user's decision (`call_id`, `text`, one
       short question; `Hub.hold_call/3`). It makes the waiting visible to the caller and in
       `hub held`; it carries no approval, and your next `progress` or `answer` ends it;
@@ -37,7 +38,7 @@ defmodule Hub.Tools do
 
   def names, do: ~w(agents ask inbox answer cancel note progress hold status whoami post channel)
 
-  @read_only ~w(agents whoami status channel)
+  @read_only ~w(agents whoami status asked channel)
 
   @doc "Tools a connection may use without its name's secret: they read what any reader of the socket may."
   def secretless, do: ~w(agents channel)
@@ -57,11 +58,11 @@ defmodule Hub.Tools do
   `:holders`, how many connections held the name), `:reclaimed` (a name whose session was
   gone) and, for a read-only attach, `:authenticated`.
 
-  With `"register": false` (the CLI's `agents`, `whoami`, `status`) nothing is written (except
+  With `"register": false` (the CLI's `agents`, `whoami`, `status`, `asked`, `channel`) nothing is written (except
   that an attach with no name, from an agent no name is bound to yet, claims its folder name,
   so a first `hub whoami` in a new session shows the name it keeps): an
   existing endpoint is used as it is, an unknown name stays unregistered, and the connection
-  may use only the read-only tools; of those, `whoami` and `status` need the secret of an owned
+  may use only the read-only tools; of those, `whoami`, `status` and `asked` need the secret of an owned
   name (`authenticated`).
 
   An attach may carry `"folder"`, the client's working folder: kept for a session (in `cwd`)
@@ -1302,6 +1303,39 @@ defmodule Hub.Tools do
     end
   end
 
+  def handle("asked", _args, %Endpoint{id: nil, name: name}),
+    do:
+      {:reply, "no endpoint named #{inspect(name)}; run `inbox` under that name to register it",
+       true}
+
+  def handle("asked", _args, ep) do
+    {listed, more} = Hub.asked(ep.name, Hub.Numbers.of(ep))
+
+    updates =
+      latest_updates(listed, dynamic([e], e.kind in ["progress", "note"]))
+      |> Map.new(fn {id, kind, at, text} ->
+        {id, %{kind: kind, at: at, text: first_line(text)}}
+      end)
+
+    rows =
+      Enum.map(listed, fn c ->
+        remaining = DateTime.diff(c.deadline_at, DateTime.utc_now())
+
+        %{
+          call_id: c.id,
+          from: c.from_name,
+          status: c.status,
+          age: ago(c.inserted_at),
+          deadline_at: c.deadline_at,
+          deadline_in: if(remaining in 0..59, do: "<1 min", else: left(remaining)),
+          request: first_line(c.body)
+        }
+        |> maybe_put(:latest, updates[c.id])
+      end)
+
+    {:reply, Jason.encode!(maybe_put(%{asked: rows}, :asked_more, positive(more))), false}
+  end
+
   # Without a call id: your own open calls, newest first. A caller whose `ask` still waits
   # (the number comes with its result) finds the call here, to `cancel` or `note` it. Also
   # what you owe and which of your calls look stuck (`owed/3`), read-only.
@@ -1573,7 +1607,9 @@ defmodule Hub.Tools do
         do: Hub.repo().aggregate(open, :count) - @open_listed,
         else: 0
 
-    progress = open_progress(Enum.map(listed, & &1.id))
+    progress =
+      latest_updates(listed, dynamic([e], e.kind == "progress"))
+      |> Map.new(fn {id, _, at, text} -> {id, %{at: at, age: ago(at), text: text}} end)
 
     calls =
       listed
@@ -1605,23 +1641,25 @@ defmodule Hub.Tools do
   end
 
   # Same order as Hub.last_progress/1, but only the short body, never the full text in meta.
-  defp open_progress([]), do: %{}
+  defp latest_updates([], _filter), do: []
 
-  defp open_progress(ids) do
+  defp latest_updates(listed, filter) do
+    ids = Enum.map(listed, & &1.id)
+
     # Otherwise SQLite can group every progress event on the kind/time index, even for 20 ids.
     latest =
       from e in Hub.Event,
         hints: ["INDEXED BY hub_events_call_id_index"],
-        where: e.call_id in ^ids and e.kind == "progress",
+        where: e.call_id in ^ids,
+        where: ^filter,
         group_by: e.call_id,
         select: max(e.id)
 
     from(e in Hub.Event,
       where: e.id in subquery(latest),
-      select: {e.call_id, e.inserted_at, e.body}
+      select: {e.call_id, e.kind, e.inserted_at, e.body}
     )
     |> Hub.repo().all()
-    |> Map.new(fn {id, at, text} -> {id, %{at: at, age: ago(at), text: text}} end)
   end
 
   # a delivered call its callee holds for its user's decision: the hold line

@@ -2077,6 +2077,42 @@ defmodule Hub.CliTest do
     assert out =~ Path.join(home, "hub.sock")
   end
 
+  test "asked requires a given name, never claims it and respects its owner" do
+    assert {_, 2} = hub(["asked"], [{"HUB_NAME", nil}])
+    assert {_, 2} = hub(["--as", "visitor", "asked", "--takeover"])
+    assert {line, 1} = hub(["--as", "visitor", "asked"])
+    assert [reason] = String.split(line, "\n", trim: true)
+    assert reason =~ ~s(no endpoint named "visitor")
+    refute Hub.repo().get_by(Hub.Endpoint, name: "visitor")
+
+    attach("private-mailbox")
+    assert {line, 1} = hub(["--as", "private-mailbox", "asked"])
+    assert line =~ "owned by another session"
+  end
+
+  test "asked prints only previews and leaves a pending call and its offline endpoint alone" do
+    {:ok, _} = Hub.register(%{name: "reader", kind: "session"})
+    caller = attach("writer")
+    {_, false} = call_tool(caller, "ask", %{"to" => "reader", "request" => "Which day?\nprivate"})
+    ep = Hub.repo().get_by!(Hub.Endpoint, name: "reader")
+    call = Hub.repo().get_by!(Hub.Call, to_name: "reader")
+    args = ["--as", "reader", "asked"]
+    tty = [{"HUB_TAIL_COLUMNS", "80"}]
+    assert {page, 0} = hub(args, tty)
+    assert page =~ "Which day?"
+    assert page =~ "--as reader status ID"
+    assert page =~ "--as reader answer ID"
+    refute page =~ "private"
+    assert {json, 0} = hub(args ++ ["--json"], tty)
+
+    assert %{"asked" => [%{"request" => "Which day?", "status" => "pending"}]} =
+             Jason.decode!(json)
+
+    assert Hub.repo().get!(Hub.Endpoint, ep.id) == ep
+    assert Hub.repo().get!(Hub.Call, call.id) == call
+    assert Registry.lookup(Hub.Presence, "reader") == []
+  end
+
   test "agents, whoami and status do not register the caller's name" do
     {out, 0} = hub(["--as", "just-looking", "agents"])
     assert Jason.decode!(out)["endpoints"]
