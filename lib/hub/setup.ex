@@ -293,7 +293,7 @@ defmodule Hub.Setup do
           Hub.CLI.info(amp_line(opts))
         end
 
-        unless opts.dry_run, do: record!(opts)
+        unless opts.dry_run, do: record!(opts, antigravity)
 
         run_hooks(hooks, opts)
         mcp = if opts.hooks == :add, do: Hub.Setup.Claude.plan(opts)
@@ -1190,10 +1190,9 @@ defmodule Hub.Setup do
         :ok
 
       {:ok, now, added} ->
-        Hub.Release.write_record!(
-          path,
-          Jason.encode!(Map.put(recorded(path), "allow_tools", now)) <> "\n"
-        )
+        record = Map.put(recorded(path), "allow_tools", now)
+        record = Hub.Setup.Antigravity.record_listen_rule(record, opts, added)
+        Hub.Release.write_record!(path, Jason.encode!(record) <> "\n")
 
         if added != [],
           do: Logger.info("hub.setup at start: allowed for agy: " <> Enum.join(added, ", "))
@@ -1322,7 +1321,7 @@ defmodule Hub.Setup do
 
   # Drop mode and home so refresh cannot recreate the plain items. The hooks and opt-in
   # integrations stay, with their recorded choices, until their own removal runs.
-  defp record!(%{mode: :remove} = opts) do
+  defp record!(%{mode: :remove} = opts, _antigravity) do
     path = Path.join(opts[:data_dir] || data_dir(), @record)
 
     kept =
@@ -1334,6 +1333,7 @@ defmodule Hub.Setup do
         "codex_allow",
         "opencode_allow",
         "antigravity_listen",
+        "antigravity_listen_rule",
         "allow_tools"
       ])
 
@@ -1347,7 +1347,7 @@ defmodule Hub.Setup do
   # `allow_tools`: `--allow-tools` was chosen, with the tools its rules were written for: all
   # of them by this run, else as an earlier run recorded them (a later run without the flag
   # keeps the choice; `--remove-antigravity` drops it)
-  defp record!(opts) do
+  defp record!(opts, antigravity) do
     dir = opts[:data_dir] || data_dir()
     Hub.Release.mkdir_private!(dir)
     path = Path.join(dir, @record)
@@ -1396,6 +1396,8 @@ defmodule Hub.Setup do
       |> put_some(:claude_allow, old["claude_allow"])
       |> put_some(:codex_allow, old["codex_allow"])
       |> put_some(:opencode_allow, old["opencode_allow"])
+      |> put_some("antigravity_listen_rule", old["antigravity_listen_rule"])
+      |> Hub.Setup.Antigravity.record_listen_rule(opts, antigravity)
 
     Hub.Release.write_record!(path, Jason.encode!(record) <> "\n")
   end
@@ -1429,12 +1431,8 @@ defmodule Hub.Setup do
     path = Path.join(opts[:data_dir] || data_dir(), @record)
     record = recorded(path)
 
-    if Map.has_key?(record, "allow_tools") or Map.has_key?(record, "antigravity_listen"),
-      do:
-        Hub.Release.write_record!(
-          path,
-          Jason.encode!(Map.drop(record, ["allow_tools", "antigravity_listen"])) <> "\n"
-        )
+    kept = Map.drop(record, ["allow_tools", "antigravity_listen", "antigravity_listen_rule"])
+    if record != kept, do: Hub.Release.write_record!(path, Jason.encode!(kept) <> "\n")
   end
 
   # `--rearm` (true), `--no-rearm` (false), or neither (nil): then as an earlier run recorded
@@ -1523,18 +1521,19 @@ defmodule Hub.Setup do
   # (`--no-listen` rewrites the entry, so one that listens came after it). A removal of
   # Antigravity's part has no listening left.
   defp listen_choice(opts) do
-    listen =
-      case opts[:antigravity_listen] do
-        choice when is_boolean(choice) ->
-          choice
+    record = recorded(Path.join(opts[:data_dir] || data_dir(), @record))
 
-        nil ->
-          opts[:antigravity] != :remove and
-            (recorded(Path.join(opts[:data_dir] || data_dir(), @record))["antigravity_listen"] ==
-               true or Hub.Setup.Antigravity.listens?(opts))
+    listen =
+      cond do
+        opts[:antigravity] == :remove -> false
+        is_boolean(opts[:antigravity_listen]) -> opts.antigravity_listen
+        record["antigravity_listen"] == true or Hub.Setup.Antigravity.listens?(opts) -> true
+        true -> nil
       end
 
-    Map.put(opts, :antigravity_listen, listen and opts[:antigravity] != :remove)
+    opts
+    |> Map.put(:antigravity_listen, listen)
+    |> Map.put(:antigravity_listen_rule, record["antigravity_listen_rule"])
   end
 
   defp recorded(path) do

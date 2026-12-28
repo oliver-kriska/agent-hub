@@ -23,7 +23,8 @@ defmodule Hub.Setup.Antigravity do
   session unreviewed. Without `~/.gemini/antigravity-cli` no permission is written then: the
   hub adds the rules at its first start after `agy` makes that folder. A missing
   `settings.json` there is made (0600). `--remove-antigravity` takes the `mcp(hub/TOOL)` rules
-  of the hub's tools out again, whoever added them: one allowed by hand cannot be told apart.
+  of the hub's tools out again, whoever added them. In contrast `--no-listen` takes out
+  only a `listen` rule recorded as added by setup in this file.
   The choice is recorded with the tools its rules were written for, and the refresh at hub
   start adds the rule of a tool not in that list, one a later release brings
   (`refresh_allow/2`); a rule the person took out by hand stays out until they run
@@ -63,6 +64,7 @@ defmodule Hub.Setup.Antigravity do
   # `--listen`: the MCP server lists `listen`, and the hook adds its line when a conversation's
   # turn ended (the client reads the flag from its own arguments)
   @listen "--listen"
+  @listen_rule "mcp(hub/listen)"
   # Antigravity's limit for one tool call of this server: off. Its default cuts a call at 180 s,
   # and a background call it cuts comes back as an error that starts a model step at once; -1
   # takes the limit off (tried: a call held 240 s and was answered)
@@ -283,21 +285,12 @@ defmodule Hub.Setup.Antigravity do
     end
   end
 
-  # The CLI's settings, for `--allow-tools` or a removal; nothing otherwise. Without its folder
-  # an add says so and writes nothing, and a removal has nothing to do.
+  # A plain add can report a personal rule but never requires a readable settings file.
   defp allow_file(opts) do
     path = allow_path(opts)
 
     cond do
-      # turning listening off (`--no-listen`): the rule of `listen` goes too, allowed or not
-      opts.antigravity == :add and not allow?(opts) and listen_off?(opts) and
-          File.dir?(opts.antigravity_cli) ->
-        [{path, file(path, &allow_tools(&1, [], ["mcp(hub/listen)"]))}]
-
-      opts.antigravity == :add and not allow?(opts) ->
-        []
-
-      not File.dir?(opts.antigravity_cli) and opts.antigravity == :add ->
+      not File.dir?(opts.antigravity_cli) and opts.antigravity == :add and allow?(opts) ->
         [
           {path,
            {:ok,
@@ -318,14 +311,23 @@ defmodule Hub.Setup.Antigravity do
       not File.dir?(opts.antigravity_cli) ->
         []
 
-      opts.antigravity == :add ->
-        drop = if listen_off?(opts), do: ["mcp(hub/listen)"], else: []
-        [{path, file(path, &allow_tools(&1, rules(listen?(opts)), drop))}]
-
-      # a file of agy's that cannot be read as rules does not stop the rest of the removal
       true ->
-        case file(path, &disallow_tools/1) do
-          {:error, why} ->
+        owned = opts[:antigravity_listen_rule] == path
+        drop = listen_off?(opts) and owned
+        wanted = if allow?(opts), do: rules(listen?(opts)), else: []
+
+        edit =
+          cond do
+            opts.antigravity == :remove -> &disallow_tools/1
+            drop -> &allow_tools(&1, wanted, :drop)
+            owned -> &allow_tools(&1, wanted)
+            true -> &allow_tools(&1, wanted, :personal)
+          end
+
+        required = opts.antigravity == :add and (allow?(opts) or drop)
+
+        case file(path, edit) do
+          {:error, why} when not required ->
             note = String.replace_prefix(why, Hub.CLI.home(path) <> ": ", "")
 
             [
@@ -354,6 +356,35 @@ defmodule Hub.Setup.Antigravity do
 
   # `--no-listen` this run
   defp listen_off?(opts), do: Map.get(opts, :antigravity_listen) == false
+
+  # allow_tools records tools seen, including ones already allowed by hand. Only an
+  # actual addition by setup or its opt-in refresh establishes ownership of this rule.
+  @doc false
+  def record_listen_rule(record, opts, {:change, changes}) do
+    path = allow_path(opts)
+    change = Enum.find(changes, &(&1.path == path))
+
+    # Once a run sees the rule gone, a later identical rule may be the user's.
+    present = fn doc ->
+      with {:ok, _, rules} <- allow_list(doc), do: @listen_rule in rules
+    end
+
+    record =
+      if not listen_off?(opts) and record["antigravity_listen_rule"] == path and
+           state(path, present) == true,
+         do: record,
+         else: Map.delete(record, "antigravity_listen_rule")
+
+    record_listen_rule(record, opts, (change && change.shown) || [])
+  end
+
+  def record_listen_rule(record, opts, added) when is_list(added) do
+    if @listen_rule in added,
+      do: Map.put(record, "antigravity_listen_rule", allow_path(opts)),
+      else: record
+  end
+
+  def record_listen_rule(record, _opts, _plan), do: record
 
   @doc """
   At hub start, when `--allow-tools` was chosen (`Hub.Setup.refresh/2`): add the rule of
@@ -503,19 +534,27 @@ defmodule Hub.Setup.Antigravity do
     end
   end
 
-  # `permissions.allow` with each of `rules`: the missing ones added at its end, in the tools'
-  # order, and those of `drop` taken out (`{:dropped, rules}` in the notes); the rest of the
-  # file as it was
-  defp allow_tools(doc, rules, drop \\ []) do
+  # Setup adds at most one copy. Leave any additional copy to the person who added it.
+  defp allow_tools(doc, rules, listen \\ nil) do
     with {:ok, perms, allow} <- allow_list(doc) do
-      kept = Enum.reject(allow, &(&1 in drop))
-      dropped = Enum.filter(drop, &(&1 in allow))
+      kept = if listen == :drop, do: List.delete(allow, @listen_rule), else: allow
       missing = Enum.reject(rules, &(&1 in kept))
+      notes = if kept == allow, do: [], else: [{:dropped, [@listen_rule]}]
 
-      if missing == [] and dropped == [] do
-        {:ok, :same, nil, []}
+      notes =
+        if listen in [:personal, :drop] and @listen_rule in kept do
+          notes ++
+            [
+              "#{@listen_rule} left alone: to remove it, delete that entry from " <>
+                "permissions.allow in ~/.gemini/antigravity-cli/settings.json"
+            ]
+        else
+          notes
+        end
+
+      if missing == [] and kept == allow do
+        {:ok, :same, nil, notes}
       else
-        notes = if dropped == [], do: [], else: [{:dropped, dropped}]
         {:ok, put(doc, "permissions", put(perms, "allow", kept ++ missing)), missing, notes}
       end
     end
@@ -862,7 +901,7 @@ defmodule Hub.Setup.Antigravity do
               | Enum.map(@allow_text, &(@pad <> &1))
             ]
 
-        added ++ dropped
+        added ++ dropped ++ for(note when is_binary(note) <- change.notes, do: @pad <> note)
     end
   end
 

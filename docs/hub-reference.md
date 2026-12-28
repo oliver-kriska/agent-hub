@@ -1397,8 +1397,7 @@ named. An `mcp_config.json` left without servers is made empty again, as Antigra
 it, and a `hooks.json` left without hooks is deleted. A `hooks.json` that is not valid JSON
 refuses the removal. It also takes the hub tools' rules out of
 `permissions.allow` in `~/.gemini/antigravity-cli/settings.json` (see "Permissions" below),
-whoever added them: a rule you allowed by hand in a prompt cannot be told apart from one
-setup wrote. The dry run names them.
+including any you allowed by hand. The dry run names them.
 
 **What a session is on the hub.**
 
@@ -1568,10 +1567,10 @@ restarted. Add `--allow-tools` if you do not want to be asked for the new tool.
 - `hub listen off` in a folder stops the hook's line to call `listen` for conversations
   there, and in the folders below it (a `listen` a conversation calls by itself still
   waits).
-  `hub setup --antigravity --no-listen` turns it off for the install (and takes
-  the rule for `listen` out of the permissions), `--remove-antigravity` takes it out with
-  the rest. A later setup run without the flag
-  keeps the choice.
+  `hub setup --antigravity --no-listen` turns it off for the install. It removes
+  `mcp(hub/listen)` only if setup recorded adding that rule to this settings file.
+  A rule you added or one without that record stays. A later setup run without the flag
+  keeps the choice. Full removal (`--remove-antigravity`) removes all Hub rules.
 - Subagents do not listen. While one conversation of an `agy` listens, `hub agents` shows
   that whole name as `waiting`, not only that conversation. A conversation open in two
   `agy` processes at once may listen in both; the hub wakes it once, in whichever looks

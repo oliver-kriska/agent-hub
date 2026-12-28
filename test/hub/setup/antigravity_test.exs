@@ -1343,6 +1343,49 @@ defmodule Hub.Setup.AntigravityTest do
       ExUnit.CaptureLog.capture_log(fn -> Hub.Setup.refresh(data, context) end)
       assert "mcp(hub/listen)" in allow(ctx)
       assert "listen" in listen_record(ctx)["allow_tools"]
+
+      run(opts(ctx, %{antigravity: :add, antigravity_listen: false}))
+      refute "mcp(hub/listen)" in allow(ctx)
+    end
+
+    test "plain setup and --no-listen leave a personal listen rule in place and name it", ctx do
+      rule = "mcp(hub/listen)"
+      before = Jason.encode!(%{"permissions" => %{"allow" => [rule]}})
+      put(agy(ctx), before)
+      out = run(opts(ctx, %{antigravity: :add}))
+      assert File.read!(agy(ctx)) == before
+      assert out =~ "mcp(hub/listen) left alone"
+      assert out =~ "delete that entry from permissions.allow"
+
+      # Opting in later is not evidence that setup wrote the pre-existing rule.
+      run(opts(ctx, %{antigravity: :add, antigravity_listen: true, antigravity_allow: true}))
+      assert "listen" in listen_record(ctx)["allow_tools"]
+      out = run(opts(ctx, %{antigravity: :add, antigravity_listen: false}))
+      assert rule in allow(ctx)
+      assert out =~ "mcp(hub/listen) left alone"
+      refute "--listen" in entry(ctx)["args"]
+    end
+
+    test "an observed removal ends setup's ownership of a later identical rule", ctx do
+      File.mkdir_p!(cli(ctx))
+      run(opts(ctx, %{antigravity: :add, antigravity_listen: true, antigravity_allow: true}))
+      before = File.read!(agy(ctx))
+      put(agy(ctx), "{}")
+      run(opts(ctx, %{antigravity: :add}))
+      assert File.read!(agy(ctx)) == "{}"
+
+      put(agy(ctx), before)
+      out = run(opts(ctx, %{antigravity: :add, antigravity_listen: false}))
+      assert out =~ "mcp(hub/listen) left alone"
+      assert File.read!(agy(ctx)) == before
+    end
+
+    test "plain Antigravity setup does not require readable permission rules", ctx do
+      put(agy(ctx), "[1]\n")
+      out = run(opts(ctx, %{antigravity: :add}))
+      assert out =~ "left alone"
+      assert entry(ctx) == @ours
+      assert File.read!(agy(ctx)) == "[1]\n"
     end
 
     test "--no-listen takes the rule of listen out, with or without --allow-tools; the refresh does not put it back",
