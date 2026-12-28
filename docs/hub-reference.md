@@ -2360,7 +2360,7 @@ said no answer is needed. Median answer: from pickup to answer.
 
 Needs Attention
 ────────────────────────────────────────────────────────────────────────────────
-!     1  request taken, no sign since for 30 min or more:
+!     1  request taken, no recorded progress for 30 min or more:
          1431  manager -> worker-5  silent for 35 min 0 s
 !     1  name with mail and nothing listening: repo-antigravity  1 waiting
       1  request open for more than 60 min:
@@ -2432,11 +2432,12 @@ if it got a reply, so the column can add up to less than `Requests` says are ans
 - requests open for more than an hour (`--older MIN`), whatever the window. When each of them
   waits for a person, as its callee said with `hold`, there is no mark. The hub lists 50 of
   them; with more than that open for long, the mark stays;
-- requests taken with no sign since for 30 min or more (`--overdue MIN`): no answer, no
-  `progress`, no `hold`, and no request of the callee's own made for it (`--parent`). A note is no
-  sign, since only the caller can write one. A long piece of work that says nothing is counted
-  too: `hub progress` is what tells the two apart. One counted as open for long is not
-  counted here again;
+- requests taken with no recorded progress for 30 min or more (`--overdue MIN`). The clock
+  starts at pickup and stops at the first answer (including failure), `progress`, `hold` or
+  child request (an `ask` with this call as its parent, chosen by the hub or with `--parent`).
+  Neither a caller's note nor a line counts, even a `say --re` line shown to the caller.
+  So a worker can send news and still appear as silent. A request counted as open for long
+  is not counted here again;
 - names connected now with nothing listening (no push, no waiting listener) and something
   waiting in their inbox, as `agents` counts `waiting`;
 - a folder name (`<folder>-claude`, `<folder>-antigravity`, …) taken by a new session after its
@@ -2485,7 +2486,7 @@ The same page, then:
   the requests with ten delivery attempts or more (`--attempts N`), open now or made in the
   window. The asker is warned once when a request goes to a name with nothing listening; a name
   that never takes it is still tried again and again, and this is where that shows.
-- `No Reaction`: requests taken without a sign, and what came of them; requests that expired or
+- `No Reaction`: requests that met the silence rule above, and what came of them; requests that expired or
   were cancelled and how many of these were never taken; answers given up or taken late; lines
   not shown. "Needless" reads the requests for words such as "no answer needed" or "no reply
   required" and counts the ones that say so without a condition; the text is not shown.
@@ -2507,7 +2508,7 @@ The same page, then:
   days).
 - `--by name`: per name, the busiest first: requests sent, received, answered and left silent, the
   median time to answer, lines, notes, posts and sessions.
-- `--by problem`: the silent requests nobody has reacted to, the reasons for failures and
+- `--by problem`: requests that stayed silent until now or until they closed, the reasons for failures and
   delivery problems, the refusals by limit, the log's starts without an upgrade, and its errors
   and warnings with their numbers replaced by N and their paths by PATH.
 

@@ -379,8 +379,8 @@ defmodule Hub.StatsPageTest do
              "         2  boss -> w  not taken yet, asked 4 min ago",
              "         3  boss -> w  taken, not answered, asked 4 min ago",
              "         1  boss -> w  held for a person, asked 4 min ago",
-             "!    60  requests taken, no sign since for 1161 min or more (some may be counted",
-             "         as open for long too):",
+             "!    60  requests taken, no recorded progress for 1161 min or more (some may be",
+             "         counted as open for long too):",
              "         4  boss -> w  silent for 31 min 40 s",
              "         and 59 more",
              "!     2  folder names, each taken by more than 10 sessions in an hour:",
@@ -442,7 +442,7 @@ defmodule Hub.StatsPageTest do
       |> HubStats.text([], @look)
       |> part("Needs Attention")
       |> Enum.join(" ")
-      |> then(&Regex.run(~r/!( +\d+  requests? taken, no sign.*)/, &1))
+      |> then(&Regex.run(~r/!( +\d+  requests? taken, no recorded progress.*)/, &1))
       |> then(&(&1 && &1 |> Enum.at(1) |> String.replace(~r/ +/, " ")))
     end
 
@@ -457,11 +457,13 @@ defmodule Hub.StatsPageTest do
              ~r/^ 60 requests taken, .* or more #{Regex.escape(note)}: 51 /
 
     # both whole: each counted once, and nothing to say
-    assert row.(1..3, 0, 3..5, 3) =~ ~r/^ 2 requests taken, no sign since for \d+ min or more: 4 /
+    assert row.(1..3, 0, 3..5, 3) =~
+             ~r/^ 2 requests taken, no recorded progress for \d+ min or more: 4 /
+
     assert row.(1..3, 0, 1..3, 3) == nil
     # none is open for long
     assert row.([], 0, 1..50, 60) =~
-             ~r/^ 60 requests taken, no sign since for \d+ min or more: 1 /
+             ~r/^ 60 requests taken, no recorded progress for \d+ min or more: 1 /
   end
 
   # the hub sends 50 of a kind at most, and says how many there are

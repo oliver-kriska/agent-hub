@@ -1507,7 +1507,7 @@ defmodule HubStats do
       end
 
     below = for c <- Enum.take(rest, @shown), do: {who(c), "silent for #{dur(c["silent_s"])}"}
-    text = "#{plural(n, "request")} taken, no sign since for #{i["after_minutes"]} min or more#{note}"
+    text = "#{plural(n, "request")} taken, no recorded progress for #{i["after_minutes"]} min or more#{note}"
     if n <= 0, do: [], else: [{n, text, and_more(below, n, length(rest), "--by problem")}]
   end
 
@@ -1659,13 +1659,15 @@ defmodule HubStats do
         end)
   end
 
+  defp silent_rule(minutes), do: "no answer, progress, hold or child request for #{minutes} min or more"
+
   defp no_reaction(%{"silent" => %{} = q} = i, reminders, look) do
     a = i["answers"] || %{}
     {e, c} = {i["expired"] || %{}, i["cancelled"] || %{}}
     m = i["after_minutes"]
 
     section("No Reaction", look,
-      row("Silent", "#{count(q["total"], "request")} taken, then no answer, progress or hold for #{m} min or more: #{num(q["later"])} got one later, #{num(q["closed"])} closed without, #{num(q["still"])} open without", look) ++
+      row("Silent", "#{count(q["total"], "request")} taken, then #{silent_rule(m)}: #{num(q["later"])} got one later, #{num(q["closed"])} closed without, #{num(q["still"])} open without. Lines and notes do not count.", look) ++
         row("Expired", "#{num(e["total"])} (#{num(e["never_taken"])} never taken)", look) ++
         row("Cancelled", "#{num(c["total"])} (#{num(c["never_taken"])} never taken)", look) ++
         row("Way back", "#{count(a["given_up"], "answer or failure", "answers or failures")} given up as undeliverable (#{num(a["given_up_not_taken"])} still not taken), #{num(a["late"])} taken more than #{div(a["late_after_s"] || 300, 60)} min late", look) ++
@@ -1742,7 +1744,7 @@ defmodule HubStats do
     (head_of("Name", s, look) ++
        grid([head | rows], 2, look) ++
        more(list["more"]) ++
-       notes("Silent: taken, then no answer, progress or hold for #{minutes} min or more.", look))
+       notes("Silent: taken, then #{silent_rule(minutes)}. Lines and notes do not count.", look))
     |> Enum.join("\n")
   end
 
@@ -1753,7 +1755,7 @@ defmodule HubStats do
     reasons = fn by, label -> for {why, n} <- Enum.sort(by || %{}), do: [label.(why), num(n)] end
 
     kinds = [
-      {"Silent", length(calls) + (q["more"] || 0), "Taken, then no answer, progress or hold for #{i["after_minutes"]} min or more, and none until now or its end.",
+      {"Silent", length(calls) + (q["more"] || 0), "Taken, then #{silent_rule(i["after_minutes"])}, and none until now or its end. Lines and notes do not count.",
        fn ->
          rows = for c <- calls, do: [to_string(c["call_id"]), name(c["from"]), name(c["to"]), if(c["kind"] == "still", do: "open", else: "closed"), dur(c["silent_s"])]
          grid([["Call", "From", "To", "Now", "Silent for"] | rows], 4, look) ++ more(q["more"])

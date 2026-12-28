@@ -428,7 +428,7 @@ defmodule Hub.UsageTest do
       assert out =~
                ~r/\n!     1  request open for more than 60 min:\n         \d+  boss -> w  taken, not answered, asked 1 h 30 min ago\n/
 
-      refute out =~ "no sign since"
+      refute out =~ "no recorded progress"
 
       assert out =~
                "\n      1  request still undelivered, there or back: the callee was not there (1)\n"
@@ -439,13 +439,13 @@ defmodule Hub.UsageTest do
       {out, 0} = hub(["stats", "--older", "120"])
 
       assert out =~
-               ~r/\n!     1  request taken, no sign since for 30 min or more:\n         \d+  boss -> w  silent for 1 h 30 min\n/
+               ~r/\n!     1  request taken, no recorded progress for 30 min or more:\n         \d+  boss -> w  silent for 1 h 30 min\n/
 
       {out, 0} = hub(["stats", "--full"])
 
       assert flat.(out) =~
-               "Silent: 1 request taken, then no answer, progress or hold for 30 min or more: " <>
-                 "0 got one later, 0 closed without, 1 open without"
+               "Silent: 1 request taken, then no answer, progress, hold or child request for 30 min or more: " <>
+                 "0 got one later, 0 closed without, 1 open without. Lines and notes do not count."
 
       assert flat.(out) =~
                "On the way: 1 request met a delivery problem, there or back: " <>
@@ -456,7 +456,7 @@ defmodule Hub.UsageTest do
       {out, 0} = hub(["stats", "--full", "--overdue", "100"])
 
       assert flat.(out) =~
-               "Silent: 0 requests taken, then no answer, progress or hold for 100 min"
+               "Silent: 0 requests taken, then no answer, progress, hold or child request for 100 min"
     end
 
     test "a request withdrawn before anyone took it is over, and no page says that it arrived" do

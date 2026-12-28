@@ -143,7 +143,7 @@ defmodule HubMcp do
           "text" => %{"type" => "string"},
           "re" => %{"type" => "integer", "description" => "The call this line is about, one of yours or one sent to you. Leave `to` out: it goes to that call's other side."},
           "quiet" => %{"type" => "boolean", "description" => "true: it wakes nobody, and arrives with the receiver's next delivery or inbox read."}}}},
-      %{"name" => "inbox", "description" => "Requests addressed to you, answers to your calls, and requests withdrawn by their caller. wait_seconds waits for something new; a request you already got does not end the wait.",
+      %{"name" => "inbox", "description" => "Read requests, answers, withdrawals and other mail now. To wait for new mail, call once with `wait_seconds: 50` instead of polling. A request you already got does not end the wait.",
         "inputSchema" => %{"type" => "object", "properties" => %{"wait_seconds" => wait}}},
       %{"name" => "answer", "description" => "Answer a request addressed to you. `text` is the whole answer: the caller sees nothing else of your work. Not done yet is no answer: use `progress`, or `hold` when your user must decide. A request that expired in the last days can still be answered.",
         "inputSchema" => %{"type" => "object", "required" => ["call_id", "text"], "properties" => %{

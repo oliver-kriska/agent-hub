@@ -15,8 +15,8 @@ defmodule Hub.Tools do
     * `hold` – mark a request you have as held for your user's decision (`call_id`, `text`, one
       short question; `Hub.hold_call/3`). It makes the waiting visible to the caller and in
       `hub held`; it carries no approval, and your next `progress` or `answer` ends it;
-    * `say` – a line to one or more sessions that owes no answer (`Hub.say/2`). The CLI's
-      `hub say`, for a person; no MCP server or plugin offers it to an agent;
+    * `say` – a line to one or more sessions that owes no answer (`Hub.say/2`). The CLI
+      calls it `hub say` and the MCP server offers it as `tell`;
     * `post` – a post to a channel (`channel`, `text`; `Hub.post/2`). It wakes nobody;
     * `channel` – a channel's posts (`channel`, optional `after` and `last`;
       `Hub.channel_posts/2`), headed by `Hub.channel_rules/0`. Read-only, and like `agents`

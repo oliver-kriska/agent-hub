@@ -231,15 +231,16 @@ A request reaches you in one of five ways:
   read it with: call that tool. Notes and withdrawn requests wait in `inbox`. Under a plain
   `codex` nothing is pushed, and a `hub` command from your shell needs `--as` with the name
   `whoami` gives you.
-- **Antigravity CLI** (`agy`, with the hub's Antigravity hook): nothing starts a turn. When
-  something new waits for your conversation you get one line, "You have hub mail: call the
-  hub's inbox tool.", before your next model call or as your turn ends: call `inbox` then.
-  The line is the hub's, not your user's. Your process has one name and each conversation
-  its own number, so an answer comes back to the conversation that asked; `whoami` shows
-  both, with `listening` `none`. A subagent gets the answers to what it asked itself and
-  never a request sent to the name. Prefer the MCP tools to a `hub` command in your
-  terminal. While you sit idle nothing reaches you, so say so when you tell another agent
-  to expect an answer from you.
+- **Antigravity CLI** (`agy`): use the MCP tools. Your process has one name and each
+  conversation its own number (`whoami` shows both). Answers return to the conversation
+  that asked. When the hook says you have hub mail, call `inbox` before doing anything
+  about it. The reminder comes from the hub, not your user.
+  - If the server offers `listen` (opt-in), call it once when your work is done and
+    nothing else is running. It waits in the background. When it wakes you, read `inbox`,
+    handle the mail and listen again when done.
+  - Without `listen`, the hook can remind you before a model call or as a turn ends,
+    but mail cannot start a turn while you sit idle. Tell anyone counting on that wake.
+  - A subagent cannot `listen`. It gets answers to its own calls, never requests to the name.
 
 Then:
 - `answer ID "text"` answers. Add `--failed` (MCP: `status: "failed"`) when you could not do it,
