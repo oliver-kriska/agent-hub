@@ -73,7 +73,23 @@ defmodule Hub.WaitHookTest do
   @pair ~S"""
   my $c = fork(); if (!$c) { exec("/bin/sh", "-c", $ENV{HOOK_FIRST}) or die }
   for (1..1200) { last if -e "$ENV{HOOK_DIR}/go"; select(undef, undef, undef, 0.05) }
-  my $st = system("/bin/sh", "-c", $ENV{HOOK_RUN});
+  my $st;
+  if ($ENV{HOOK_STOP}) {
+    # The shell execs the sleeping hook in place. Only its parent signals the
+    # unreaped child, whose pid cannot be reused. Never signal a saved group id.
+    use POSIX qw(WNOHANG);
+    my $pid = fork() // die "fork: $!";
+    if (!$pid) { exec("/bin/sh", "-c", $ENV{HOOK_RUN}) or die }
+    while (!-e "$ENV{HOOK_DIR}/stop") {
+      die "hook ended early" if waitpid($pid, WNOHANG) != 0;
+      select undef, undef, undef, 0.05;
+    }
+    kill 9, $pid or die "kill: $!";
+    waitpid($pid, 0) == $pid or die "waitpid: $!";
+    $st = ($? & 127) << 8;
+  } else {
+    $st = system("/bin/sh", "-c", $ENV{HOOK_RUN});
+  }
   open($f, ">", "$ENV{HOOK_DIR}/run~") or die; print $f ($st >> 8); close $f;
   rename("$ENV{HOOK_DIR}/run~", "$ENV{HOOK_DIR}/run");
   waitpid($c, 0);
@@ -142,11 +158,20 @@ defmodule Hub.WaitHookTest do
     claude = Path.join(root, "bin/claude")
 
     command = fn args, sink, socket ->
-      ~s(printf '%s' "$HOOK_INPUT" | exec elixir #{q(@client)} --socket #{q(socket || socket())} ) <>
+      ~s(exec elixir #{q(@client)} --socket #{q(socket || socket())} ) <>
         Enum.map_join(args, " ", &q/1) <> " " <> sink
     end
 
-    hook_run = &command.(args, &1, opts[:socket])
+    pipe = ~s(printf '%s' "$HOOK_INPUT" | )
+
+    # A pipe would leave the shell between the fake session and the hook it must reap.
+    hook_run =
+      if opts[:stop] do
+        File.write!(Path.join(dir, "input"), opts[:input])
+        &command.(args, ~s(< "$HOOK_DIR/input" ) <> &1, opts[:socket])
+      else
+        &(pipe <> command.(args, &1, opts[:socket]))
+      end
 
     run =
       if opts[:twice] do
@@ -176,7 +201,7 @@ defmodule Hub.WaitHookTest do
         opts[:pair] ->
           if(opts[:marked], do: marked(), else: "") <>
             "HOOK_INPUT=#{q(opts[:pair_input] || @input)} HUB_HOOK_DEBUG=#{q(Path.join(dir, "debug-first"))} " <>
-            "/bin/sh -c #{q(command.(opts[:pair], "> #{q(Path.join(dir, "out-first"))} 2>&1", opts[:pair_socket] || opts[:socket]))}"
+            "/bin/sh -c #{q(pipe <> command.(opts[:pair], "> #{q(Path.join(dir, "out-first"))} 2>&1", opts[:pair_socket] || opts[:socket]))}"
 
         true ->
           nil
@@ -195,6 +220,7 @@ defmodule Hub.WaitHookTest do
         {"HOOK_DIR", dir},
         {"HOOK_NEW_GROUP", "1"},
         {"HOOK_RUN", run},
+        {"HOOK_STOP", if(opts[:stop], do: "1")},
         {"HUB_HEADLESS_TURN", nil},
         {"CLAUDE_CODE_ENTRYPOINT", "cli"},
         # never the config folder of whoever runs the tests
@@ -3787,8 +3813,16 @@ defmodule Hub.WaitHookTest do
       dir =
         start_hook(["--as", "busy", "wait-hook", "--rearm"],
           pair: ["--as", "busy", "wait-hook"],
+          stop: true,
           input: input("s-1", "PostToolUse")
         )
+
+      stop = Path.join(dir, "stop")
+
+      on_exit(fn ->
+        File.touch!(stop)
+        if File.exists?(Path.join(dir, "go")), do: await_child(fn -> status?(dir) end)
+      end)
 
       await_waiting("busy")
       mark = rearm_mark(dir)
@@ -3806,6 +3840,12 @@ defmodule Hub.WaitHookTest do
       # it holds no lock (a Stop meanwhile arms at once), and the item is not taken
       assert locks("busy") == []
       assert is_nil(Hub.repo().get!(Hub.Call, String.to_integer(id)).delivered_at)
+
+      File.touch!(stop)
+      assert {"", 9} = await_run(dir)
+      [pid, group] = session_ids(Path.join(dir, "pid"))
+      assert group == pid and group > 1
+      await_child(fn -> status?(dir) and not alive?(-group) end)
     end
 
     test "after a tool whose hook text may be withheld: a notice without the items, which the hub keeps" do

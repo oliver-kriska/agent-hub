@@ -980,22 +980,34 @@ defmodule Script.AntigravityProbeTest do
     # hold has started (not a second after its start, which a slow perl may not have reached),
     # with its input still open (so the hold does not end as "input closed" first)
     killed = Path.join(tmp, "killed.jsonl")
-    c = Path.join(tmp, "one")
-    File.write!(c, input.([hd(first), call.(2, "K1", 30)]))
+
+    # Keep the write end ourselves. A shell waiting for a pipeline can wait for the
+    # sleeping feeder too, even after its server is dead.
+    driver = ~S"""
+    my ($server, $log, $input) = @ARGV;
+    open STDOUT, '>', '/dev/null' or die $!;
+    my $pid = open(my $pipe, '|-', $^X, $server, $log) or die $!;
+    syswrite($pipe, $input) == length($input) or die $!;
+    my $started;
+    for (1..600) {
+      if (open my $f, '<', $log) { $started = grep /hold_start/, <$f> }
+      last if $started;
+      select undef, undef, undef, 0.1;
+    }
+    kill 9, $pid or die $!;
+    close $pipe; # reaps the server
+    die "server did not die during a hold" unless $started && ($? & 127) == 9;
+    """
 
     {_, 0} =
       System.cmd(
-        "/bin/sh",
+        "/usr/bin/perl",
         [
-          "-c",
-          ~s{sh -c 'echo $$ > "$0"; cat "$1"; exec sleep 120' "$3.feed" "$1" | } <>
-            ~s{/usr/bin/perl "$2" "$3" > /dev/null & p=$!; } <>
-            ~s{n=0; until grep -q hold_start "$3" 2>/dev/null || [ $n -ge 600 ]; do sleep 0.1; n=$((n+1)); done; } <>
-            ~s{kill -9 $p; wait $p; kill "$(cat "$3.feed")" 2>/dev/null; exit 0},
-          "sh",
-          c,
+          "-e",
+          driver,
           Path.join(@dir, "probe-mcp.pl"),
-          killed
+          killed,
+          input.([hd(first), call.(2, "K1", 30)])
         ],
         env: env([])
       )
