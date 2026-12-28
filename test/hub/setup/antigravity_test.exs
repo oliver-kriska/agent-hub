@@ -983,6 +983,26 @@ defmodule Hub.Setup.AntigravityTest do
       refute Map.has_key?(record(ctx), "allow_tools")
     end
 
+    test "refresh remembers a new tool already allowed by hand without restoring it later", ctx do
+      data = Path.join(ctx.tmp_dir, "data")
+      context = fn home, mode -> opts(ctx, %{home: home, mode: mode}) end
+      run(opts(ctx, %{antigravity: :add, antigravity_allow: true}))
+      before = File.read!(agy(ctx))
+      older = Map.update!(record(ctx), "allow_tools", &(&1 -- ["whoami"]))
+      File.write!(Path.join(data, "hub-setup.json"), Jason.encode!(older))
+
+      log = ExUnit.CaptureLog.capture_log(fn -> Hub.Setup.refresh(data, context) end)
+      assert "whoami" in record(ctx)["allow_tools"]
+      refute log =~ "not checked"
+      assert File.read!(agy(ctx)) == before
+
+      kept = allow(ctx) -- ["mcp(hub/whoami)"]
+      doc = put_in(Jason.decode!(before), ["permissions", "allow"], kept)
+      put(agy(ctx), Jason.encode!(doc), 0o600)
+      ExUnit.CaptureLog.capture_log(fn -> Hub.Setup.refresh(data, context) end)
+      refute "mcp(hub/whoami)" in allow(ctx)
+    end
+
     test "the refresh at hub start adds only a tool not in the recorded list; a rule taken out by hand stays out",
          ctx do
       data = Path.join(ctx.tmp_dir, "data")

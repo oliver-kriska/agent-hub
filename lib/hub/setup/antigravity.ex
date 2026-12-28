@@ -374,10 +374,11 @@ defmodule Hub.Setup.Antigravity do
         rules = for t <- new, do: "mcp(hub/#{t})"
 
         with true <- File.dir?(opts.antigravity_cli),
-             {:ok, change} <- file(path, &allow_tools(&1, rules)),
+             {:ok, %{} = change} <- file(path, &allow_tools(&1, rules)),
              :ok <- write_one(change) do
           {:ok, recorded ++ new, change.shown || []}
         else
+          {:ok, nil} -> {:ok, recorded ++ new, []}
           false -> {:ok, recorded, []}
           {:error, why} -> {:error, why}
         end
