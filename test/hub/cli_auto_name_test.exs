@@ -189,23 +189,21 @@ defmodule Hub.CliAutoNameTest do
     assert JSON.decode!(reply)["answer"] == "Tuesday"
   end
 
-  test "an ordinary welcome cannot overwrite a differently capitalized secret", ctx do
+  test "ordinary names that differ only in case keep the last welcome usable", ctx do
     dir = Path.join([Path.dirname(Hub.Socket.socket_path()), "hub", "names"])
-    File.mkdir_p!(dir)
-    original = Path.join(dir, "person-case")
-    other = Path.join(dir, "Person-case")
-    File.write!(original, "original")
-    same_file? = File.exists?(other)
+    first = ["--as", "Atlas-case"]
+    second = ["--as", "atlas-case"]
+    assert {_, 0} = run(ctx, [], first ++ ["inbox"])
+    assert File.exists?(Path.join(dir, "Atlas-case"))
+    shared_path? = File.exists?(Path.join(dir, "atlas-case"))
 
-    # No row for the original: exercise the client's protection independently of the hub's.
-    assert {out, 0} = run(ctx, [], ["--as", "Person-case", "inbox"])
-    assert File.read!(original) == "original"
-    refute out =~ "original"
+    assert {_, 0} = run(ctx, [], second ++ ["inbox"])
+    assert {_, 0} = run(ctx, [], second ++ ["asked"])
+    assert {_, 0} = run(ctx, [], second ++ ["inbox", "--takeover"])
+    assert {_, 0} = run(ctx, [], second ++ ["inbox"])
 
-    if same_file? do
-      assert out =~ "not saving the secret for Person-case"
-    else
-      assert File.read!(other) != "original"
+    unless shared_path? do
+      assert {_, 0} = run(ctx, [], first ++ ["asked"])
     end
   end
 

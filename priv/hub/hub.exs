@@ -1870,9 +1870,6 @@ defmodule HubCli do
       error when mode == :fresh ->
         {:error, "cannot save a new secret for #{name} in #{dir} (#{inspect(error)}); no person registered"}
 
-      :different_case ->
-        {:error, "not saving the secret for #{name}: #{path} belongs to a differently capitalized name"}
-
       why when is_binary(why) ->
         {:error, "not saving the secret for #{name}: #{why}; " <>
                    "the name is yours on the hub, but the next attach will need --takeover"}
@@ -1890,17 +1887,9 @@ defmodule HubCli do
     end
   end
 
-  # On a case-insensitive volume lstat can find another name's file. Only an exact
-  # directory entry may be replaced. On a case-sensitive volume the names are distinct.
+  # Ordinary names can share a path on a case-insensitive disk. The last save wins.
   defp publish_secret(tmp, path, secret, :replace) do
-    case File.lstat(path) do
-      {:error, :enoent} -> with :ok <- File.rename(tmp, path), do: {:ok, secret}
-      {:ok, _} ->
-        with {:ok, entries} <- File.ls(Path.dirname(path)),
-             true <- (Path.basename(path) in entries or :different_case),
-             :ok <- File.rename(tmp, path), do: {:ok, secret}
-      error -> error
-    end
+    with :ok <- File.rename(tmp, path), do: {:ok, secret}
   end
 
   defp publish_secret(tmp, path, secret, :fresh) do

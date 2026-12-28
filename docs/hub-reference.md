@@ -2305,6 +2305,8 @@ remaining ones to expire. Removal leaves the ledger and secret file in place. Re
 name: reusing it can give the next owner access to past mail.
 
 An existing session marked exactly `person` becomes a protected mailbox on upgrade.
+Only new questions arrive quietly; questions already pending keep their retries and
+notices until they are taken or closed.
 Downgrading the hub to 0.1.19 allows takeover and lets an agent attach and change that
 label. Upgrading again does not restore a label or secret that changed.
 
