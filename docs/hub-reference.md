@@ -447,17 +447,19 @@ for an hour.
   what it printed or kept. When items cannot be kept (the disk, or a `hub/held` folder others
   can write, which is then not read either), the header names their calls, and they come
   again with the next delivery. Items that were kept and cannot be kept again do not come
-  again: look them up with `status ID`. Something shown can come twice in two cases: a hook
-  killed after it printed and before it confirmed, and a print that took longer than about
-  11 s. A delivery only partly printed is left whole in `hub/held/unshown/` for a week.
+  again: look them up with `status ID`. A hook can repeat an item if it dies after printing
+  but before confirming, or if printing takes longer than about 11 s. A delivery only partly
+  printed is left whole in `hub/held/unshown/` for a week.
 - Cost: every Claude Code session with the hooks installed starts a hub client (a BEAM) at
   each start and turn end; one that arms keeps it running while idle (its memory is under
   "Claude Code and Codex: the first steps") and looks at its session
   (`ps`) every 15 s.
 - `hub next` in a session the hook already serves prints one line saying so and exits 4
   (a loop that restarts `next` stops on 4). An `inbox --wait` of that session (MCP:
-  `wait_seconds`) does wait: what comes goes to it alone, and to the hook when the wait has
-  ended. On a hub older than this client it lists the inbox without waiting, as before. A `next`
+  `wait_seconds`) gets the first offer. If it takes the item, the hook skips it. But if
+  the first inbox read already lists a line or request before the offer reaches it, the
+  hook can show that same item to the session a second time.
+  On a hub older than this client it lists the inbox without waiting, as before. A `next`
   started first keeps the name: the hook finds it held and exits 0, and listens from the
   first start, compaction or turn end after that `next` has ended.
 

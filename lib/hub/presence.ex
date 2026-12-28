@@ -230,8 +230,14 @@ defmodule Hub.Presence do
   end
 
   @doc """
-  Give an agent's `inbox` priority over its own hook before the first read. An offer can
-  queue behind that read, and `offer_each/4` takes its snapshot before it queues the offer.
+  Offer each item to the agent's foreground `inbox` first. If it takes the offer, skip
+  the other connections of that session, including its hook. If an item committed
+  before the first read appears in its reply, the queued offer can still reach the
+  hook too: listing an item does not count as accepting the offer.
+
+  Mark before the read because `offer_each/4` takes its snapshot before it queues the
+  offer. A blocked read can delay the hook and other sessions of the name by up to
+  11 seconds per item by default (5 seconds to take it, 5 to write and 1 for the reply).
   This does not count as listening until the connection installs the wait (`waiting/2`).
   """
   def front(name, ref), do: Registry.register(__MODULE__, {:front, name}, ref)
@@ -239,7 +245,7 @@ defmodule Hub.Presence do
   @doc "The calling connection waits for anything new for `name` (its `ref`)."
   def waiting(name, ref), do: Registry.register(__MODULE__, {:waiting, name}, ref)
 
-  @doc "That wait ended."
+  @doc "Clear this ref's wait and priority, even if the first read never installed a wait."
   def done_waiting(name, ref) do
     Registry.unregister_match(__MODULE__, {:front, name}, ref)
     Registry.unregister_match(__MODULE__, {:waiting, name}, ref)

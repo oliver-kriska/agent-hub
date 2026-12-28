@@ -57,6 +57,7 @@ defmodule Hub.MailToolsTest do
   defp seen(n), do: [session: n, session_from: "hook"]
 
   # Stop the inbox after SQLite returned its lines, before the socket installs the wait.
+  # The lines SELECT reads the `$.if_idle` JSON path, unlike the other hub_calls reads.
   defp during_read(conn, sock, extra, fun) do
     barrier = make_ref()
     on_exit(fn -> :telemetry.detach(barrier) end)
@@ -67,24 +68,34 @@ defmodule Hub.MailToolsTest do
       fn _, _, meta, parent ->
         if self() == conn and meta.source == "hub_calls" and meta.query =~ "$.if_idle" do
           :telemetry.detach(barrier)
-          send(parent, barrier)
+          # A late release must never land in Hub.Conn's normal mailbox.
+          release = :erlang.alias([:reply])
+          send(parent, {barrier, release})
 
           receive do
-            ^barrier -> :ok
+            ^barrier -> send(parent, {barrier, :resumed})
           after
-            5_000 -> :timeout
+            30_000 ->
+              :erlang.unalias(release)
+              send(parent, {barrier, :timeout})
           end
         end
       end,
       self()
     )
 
+    wait(sock, "mine", extra)
+
+    assert_receive {^barrier, release},
+                   5_000,
+                   "inbox did not reach the hub_calls lines SELECT ($.if_idle) within 5 seconds"
+
     try do
-      wait(sock, "mine", extra)
-      assert_receive ^barrier, 2_000
       fun.()
     after
-      send(conn, barrier)
+      send(release, barrier)
+      assert_receive {^barrier, result}, 5_000, "inbox read did not resume after release"
+      assert result == :resumed, "inbox read barrier timed out waiting 30 seconds for release"
     end
   end
 
