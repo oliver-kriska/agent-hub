@@ -1320,8 +1320,10 @@ then. The hub never adds it by itself. Another whole number there is
 yours, and setup leaves it.
 
 Setup keeps existing comments and backs up the config before editing. `--remove-opencode`
-keeps a comment you wrote inside the hub's entry too, on a line of its own. If both config files
-exist or `mcp.hub` already points elsewhere, it stops. Permissions stay unchanged unless
+keeps a comment you wrote inside the hub's entry too, on a line of its own. If the entry
+still runs `hub mcp --harness opencode` from an old install, run `hub setup --remove-opencode`
+and then `hub setup --opencode`. Setup stops if both config files exist or `mcp.hub` is a
+different server. Permissions stay unchanged unless
 you opt in with `--allow-tools` (read and reply), `--allow-tools=read` or `--allow-tools=all`.
 
 **Through 0.1.4**, the plugin can only leave a turn-end reminder. Mail that arrives while

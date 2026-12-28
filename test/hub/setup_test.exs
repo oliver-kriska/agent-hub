@@ -444,6 +444,38 @@ defmodule Hub.SetupTest do
       assert File.read!(path) =~ "https://example.org"
     end
 
+    test "only explicit removal accepts another install's exact hub server", ctx do
+      File.mkdir_p!(ctx.config)
+      path = ctx.json <> "c"
+      moved = String.replace(earlier_entry(ctx), ctx.install.client, "/old/bin/hub")
+
+      for other <- [
+            String.replace(moved, "/old/bin/hub", "/old/bin/not-hub"),
+            String.replace(moved, ~s("enabled": true), ~s("enabled": true, "env": {}))
+          ] do
+        File.write!(path, other)
+        refused(ctx.remove)
+        assert File.read!(path) == other
+      end
+
+      for timeout <- ["", ~s(, "timeout": 630000), ~s(, "timeout": "30s")] do
+        text = String.replace(earlier_entry(ctx, timeout), ctx.install.client, "/old/bin/hub")
+        File.write!(path, text)
+
+        capture_io(fn ->
+          assert_raise Mix.Error, ~r/--remove-opencode/, fn -> Hub.Setup.run(ctx.install) end
+        end)
+
+        assert run(%{ctx.remove | dry_run: true}) =~ "would remove mcp.hub"
+        assert File.read!(path) == text
+        assert run(ctx.remove) =~ "removed mcp.hub"
+        assert File.read!(path) =~ "https://example.org"
+        refute File.read!(path) =~ "/old/bin/hub"
+      end
+
+      assert run(ctx.install) =~ "added mcp.hub"
+    end
+
     test "a whole number of the user's stays; any other timeout is refused by name", ctx do
       path = ctx.json <> "c"
       File.mkdir_p!(ctx.config)

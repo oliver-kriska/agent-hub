@@ -35,16 +35,22 @@ defmodule Hub.Setup.OpenCode do
 
   # `:no_timeout` is the entry an earlier setup wrote; `:bad_timeout` is ours with a timeout
   # OpenCode does not take in this place.
-  defp state(entry, client) do
-    {ms, rest} = if is_map(entry), do: Map.pop(entry, "timeout"), else: {nil, entry}
+  # On explicit removal accept another install's path, but only the exact server shape.
+  defp state(%{"command" => [client | _]} = entry, opts) when is_binary(client) do
+    {ms, rest} = Map.pop(entry, "timeout")
 
     cond do
       rest != Map.delete(server(client), "timeout") -> :other
-      is_integer(ms) and ms > 0 -> :same
-      Map.has_key?(entry, "timeout") -> :bad_timeout
+      client != opts.client and Path.basename(client) != "hub" -> :other
+      opts[:opencode] == :remove -> :same
+      client != opts.client -> :moved
+      Map.has_key?(entry, "timeout") and not (is_integer(ms) and ms > 0) -> :bad_timeout
+      is_integer(ms) -> :same
       true -> :no_timeout
     end
   end
+
+  defp state(_, _), do: :other
 
   # Two config layers could disagree about a server or a denial. Don't write either.
   defp path(dir) do
@@ -73,7 +79,7 @@ defmodule Hub.Setup.OpenCode do
         cond do
           not is_map(mcp) -> {:error, "#{path}: mcp is not an object"}
           not Map.has_key?(mcp, "hub") -> {:ok, path, old, config, :absent}
-          true -> server_status(path, old, config, state(mcp["hub"], opts.client))
+          true -> server_status(path, old, config, state(mcp["hub"], opts))
         end
       else
         {:error, why} -> {:error, "#{path}: #{why}"}
@@ -83,6 +89,9 @@ defmodule Hub.Setup.OpenCode do
 
   defp server_status(path, _old, _config, :other),
     do: {:error, "#{path}: mcp.hub is different; edit it by hand"}
+
+  defp server_status(path, _old, _config, :moved),
+    do: {:error, "#{path}: mcp.hub names another install; run --remove-opencode, then --opencode"}
 
   defp server_status(path, _old, _config, :bad_timeout),
     do:
