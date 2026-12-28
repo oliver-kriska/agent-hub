@@ -2336,14 +2336,14 @@ Active:          12 names, 9 sessions
 Pickup time:     median 2 s, 90% within 2 min 10 s
 Answer time:     190 answered: under 1 min 42%, under 10 min 79%, under 1 h 95%
 
-All Time (since 2026-11-03, 37 days)
+All Time (since 2026-11-03, 38 days)
 ────────────────────────────────────────────────────────────────────────────────
 Messages:        6,204  2,610 requests, 2,502 answers, 780 lines, 251 notes,
                  61 channel posts
 Answered:        2,502 requests, 95.9% of all
 Busiest day:     2026-12-05, 611 messages
 Per active day:  164 messages (median of 31 days)
-Last 14 days:    ▂▂▃▄··▃▄█▂▁▆▅▆  messages a day: most 611, today so far 440
+Last 14 days:    ▂▂▃▄··▃▄█▂▁▆▅▃  messages a day: most 611, today so far 212
 Names:           187 known, 35 connected now
 Sessions:        112 recorded since 2026-11-24
 Ledger:          32.3 MB

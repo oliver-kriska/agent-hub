@@ -306,10 +306,13 @@ mix run --no-start script/hub-analysis.exs --since 2026-12-01 --until 2026-12-02
 
 **Whose sessions you read.** The ledger and the transcripts on a machine also hold the work of
 other projects. Read the installed ledger in place and make no copy of it; `--db FILE` is for a
-ledger that a test made. Of sessions that are not this project's, read times, event kinds and
-ids only, never a message's text or a tool's input, and tell the person whose machine it is
-what you will read before you read it. A report holds counts, never text taken from another
-project's session.
+ledger that a test made. The script, as it is, goes through the transcripts of every project
+that changed in the window, unless `--session` names one session: it looks for tool names, hub
+commands and the hub's error texts in them, and prints counts. So run it without `--session`
+only on your own machine, or where its owner has said so. Whoever reads transcripts without
+the script, a person or an agent, reads those of other projects for times, event kinds and ids
+only, never a message's text or a tool's input, and tells the owner of the machine beforehand
+what will be read. A report holds counts, never text taken from another project's session.
 
 ## What the logs may hold
 
