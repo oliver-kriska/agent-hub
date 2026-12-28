@@ -39,6 +39,8 @@ defmodule Hub.ClientPreloadTest do
             nil -> :ok
             "hook" -> :ok
             "printed" -> :ok
+            "notice" -> :ok
+            "ordinary" -> raise "private argument"
             "loaded" ->
               modules = for {mod, _} <- :code.all_loaded(), do: Atom.to_string(mod)
               IO.puts(JSON.encode!(modules))
@@ -71,6 +73,14 @@ defmodule Hub.ClientPreloadTest do
       |> String.replace(
         "restore = silence_stderr()",
         "restore = silence_stderr()\n    if System.get_env(\"PROBE\") == \"hook\", do: (#{miss})"
+      )
+      |> String.replace(
+        "if ctx.withheld, do: notify",
+        "ctx = if System.get_env(\"PROBE\") == \"notice\", do: %{ctx | withheld: \"Poll\"}, else: ctx\n    if ctx.withheld, do: notify"
+      )
+      |> String.replace(
+        "trace(\"told ",
+        "if System.get_env(\"PROBE\") == \"notice\", do: (#{miss})\n    trace(\"told "
       )
       |> String.replace(
         "case files_done do",
@@ -127,6 +137,7 @@ defmodule Hub.ClientPreloadTest do
       Macro,
       Code.Identifier,
       String.Tokenizer,
+      :elixir_aliases,
       :elixir_erl_pass,
       :elixir_utils,
       :elixir_config,
@@ -142,13 +153,16 @@ defmodule Hub.ClientPreloadTest do
     assert Enum.map(Enum.uniq(imports ++ dynamic ++ runtime), &Atom.to_string/1) -- loaded == []
   end
 
-  test "a lost module in the main process or a child ends the client with one safe line", %{
+  test "an error after release removal ends the client with one safe line", %{
     ebin: ebin
   } do
-    for mode <- ~w(main task socket) do
+    for mode <- ~w(main task socket ordinary) do
       port = start(ebin, stand_in_path(), ~w(next), mode)
       assert_receive {^port, {:data, {:eol, line}}}, child_wait_ms()
-      assert line =~ "hub: cannot load Elixir.ArithmeticError: the release"
+
+      if mode != "ordinary",
+        do: assert(line =~ "hub: cannot load Elixir.ArithmeticError: the release")
+
       assert line =~ "start the client again"
       refute line =~ "private argument"
       assert_receive {^port, {:exit_status, 0}}, child_wait_ms()
@@ -157,15 +171,28 @@ defmodule Hub.ClientPreloadTest do
     end
   end
 
-  test "a hook miss reaches real stderr and wakes only for an already printed delivery", %{
+  test "a hook miss reaches real stderr and wakes only for a printed delivery or notice", %{
     ebin: ebin
   } do
-    port = start(ebin, client_path(ebin), ["wait-hook"], "hook")
+    path = client_path(ebin)
+    port = start(ebin, path, ["wait-hook"], "hook")
 
     assert_receive {^port, {:data, {:eol, "hub: cannot load Elixir.ArithmeticError:" <> _}}},
                    child_wait_ms()
 
     assert detached_status(port) == 0
+    assert File.read!(path <> ".log") =~ "ended: cannot load Elixir.ArithmeticError: release gone"
+
+    {port, sock} = client(ebin, ["wait-hook"], "notice")
+    assert %{"name" => "inbox", "ref" => ref} = read(sock)
+    reply(sock, ref, JSON.encode!(%{requests: [%{from: "peer", request: "check", call_id: 16}]}))
+    assert_receive {^port, {:data, {:eol, "hub: mail waits for survivor " <> _}}}, child_wait_ms()
+
+    assert_receive {^port, {:data, {:eol, "hub: cannot load Elixir.ArithmeticError:" <> _}}},
+                   child_wait_ms()
+
+    assert detached_status(port) == 2
+    assert {:error, :closed} = :gen_tcp.recv(sock, 0, child_wait_ms())
 
     {port, sock} = client(ebin, ["wait-hook"], "printed")
     assert %{"name" => "inbox", "ref" => ref} = read(sock)

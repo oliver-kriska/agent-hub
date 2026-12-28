@@ -394,7 +394,7 @@ defmodule HubCli do
       Code.Formatter, Code.Normalizer, Code.Fragment, Code.Typespec,
       Module.Types, Module.Types.Apply, Module.Types.Descr, Module.Types.Expr, Module.Types.Helpers,
       Module.Types.Of, Module.Types.Pattern, Module.Types.Traverse,
-      :elixir_aliases, :elixir_bitstring, :elixir_bootstrap, :elixir_clauses, :elixir_compiler,
+      :elixir_bitstring, :elixir_bootstrap, :elixir_clauses, :elixir_compiler,
       :elixir_def, :elixir_dispatch, :elixir_env, :elixir_erl_clauses, :elixir_erl_compiler,
       :elixir_erl_for, :elixir_erl_try, :elixir_erl_var, :elixir_erl, :elixir_expand, :elixir_fn,
       :elixir_import, :elixir_interpolation, :elixir_lexical, :elixir_map, :elixir_module,
@@ -454,7 +454,10 @@ defmodule HubCli do
     line = "hub: #{detail}the release this client ran from (#{root}) is gone, most likely " <>
            "replaced by an upgrade; start the client again\n"
     # As for a broken MCP pipe, do not wait forever for a host that stopped reading.
-    {_, ref} = spawn_monitor(fn -> :io.request(stderr, {:put_chars, :unicode, line}) end)
+    {_, ref} = spawn_monitor(fn ->
+      :io.request(stderr, {:put_chars, :unicode, line})
+      if :persistent_term.get({WaitHook, :miss_exit}, 1) == 0, do: WaitHook.trace("ended: #{detail}release gone")
+    end)
     receive do
       {:DOWN, ^ref, _, _, _} -> :ok
     after
@@ -488,7 +491,7 @@ defmodule HubCli do
       stack = __STACKTRACE__
       root = release_root()
 
-      if root && not File.dir?(Path.join(root, "lib")) do
+      if root && :file.read_file_info(root <> "/BUILD") == {:error, :enoent} do
         mod = case {reason, stack} do
           {:undef, [{m, _, _, _} | _]} -> Atom.to_string(m)
           _ -> nil

@@ -2450,6 +2450,7 @@ defmodule WaitHook do
     try do
       ctx.restore.()
       IO.puts(:stderr, notice(box, ctx.name, ctx.opts, ctx.withheld))
+      :persistent_term.put({__MODULE__, :miss_exit}, 2)
     catch
       _, _ -> :ok
     end
