@@ -232,7 +232,9 @@ defmodule Hub.LedgerImportTest do
       for {_, %{dest: dest} = item} <- plan,
           do: dest <> if(Map.has_key?(item, :files), do: "/", else: "")
 
-    paths = [plan.to_db, plan.to_socket, config[:log_dir] <> "/" | targets]
+    # the marker of an unfinished upgrade (Hub.Release): never brought along, but there to meet
+    marker = plan.to_db <> ".upgrading"
+    paths = [plan.to_db, marker, plan.to_socket, config[:log_dir] <> "/" | targets]
     names = Enum.map(paths, &String.replace_prefix(&1, new <> "/", ""))
 
     # Only literal first-column paths, not per-session state or the <build> backup pattern.

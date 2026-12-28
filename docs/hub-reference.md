@@ -2883,7 +2883,8 @@ Upgrades and uninstalls leave the folder in place.
 | other folders under `hub/` | per-session state of running sessions (a listener's lock is removed within a day of its end) |
 | `hub-setup.json` | setup's record, which the hub reads at startup |
 | `logs/` | the hub's log file |
-| `hub.db.<build>.bak` | a copy of the ledger, made before an upgrade migrates it |
+| `hub.db.<build>.bak` | a copy of the ledger, made before an upgrade migrates it; an older one of the same name has its time in it (`hub.db.<build>.<date>-<time>.bak`) |
+| `hub.db.upgrading` | there only while an upgrade is unfinished: the name of the copy to go back to |
 
 The hub prints its output to the terminal or service log. With `brew services` this is
 `$(brew --prefix)/var/log/agent-hub/hub.log`. Nothing rotates that file.
@@ -2935,6 +2936,25 @@ grep "the last day" "$HOME/Library/Application Support/agent-hub/logs/hub.log"
   the one before), removes older ones, and logs one line naming them. A migration that fails
   removes nothing. A copy with any other name, such as one you made yourself, is never
   touched. A start with nothing to migrate copies and removes nothing.
+
+  No copy is overwritten. One of the same name from an earlier upgrade is moved to a name with
+  its time, for example `hub.db.0.2.0-e6a6777.20261228-181101.bak`, and the log says so. It
+  counts among the two that are kept. When the new copy would be the same as the one there, that
+  one stays and no other is kept.
+
+  When an upgrade stopped half way, the database holds some of the migrations already, and the
+  copy from before is the clean one. The next try keeps it, makes no new one, and the log says
+  `kept the copy of` with its time. If that copy cannot be read, the hub does not start, and its
+  line says to move the file somewhere else and keep it. Any other file of a copy's name that
+  cannot be read is moved aside to `….bak.unreadable-<seconds>`, and the upgrade goes on.
+
+  The hub logs a line with the size before it copies: a large ledger can take a while, and the
+  hub is not up until that is done.
+- **No room for the copy.** A copy needs up to as much room as `hub.db` with its `-wal`.
+  When it cannot be made, the hub does not start: it prints one line with the reason, the
+  room it needs and the command to run once there is room. The database is unchanged and the
+  older copies are still there. A version that could start on it before still can. Nothing starts
+  the hub again by itself.
 - **An older version started on the same folder** leaves the `logs` folder alone.
 
 ## Checking the setup: `hub doctor`
@@ -3257,10 +3277,11 @@ migration, the version before it, here 0.2.0, started on the same data folder af
 upgrade exits 1 with this (your home folder written out in full):
 
 ```text
-hubd: not starting: the database ~/Library/Application Support/agent-hub/hub.db has migration(s) 20261211090000 that this build (agent-hub 0.2.0 (commit 3504bf1…)) does not have. If a newer version used it, start that version again, or restore a copy from before the upgrade (~/Library/Application Support/agent-hub/hub.db.*.bak). If it is a database of chief from before the hub was a project of its own, bring its ledger into a new one instead: move its data folder (~/Library/Application Support/agent-hub) aside, then run `hub import-ledger --from DIR` with DIR that folder, before this hub starts.
+hubd: not starting: the database ~/Library/Application Support/agent-hub/hub.db has migration(s) 20261211090000 that this build (agent-hub 0.2.0 (commit 3504bf1…)) does not have. If a newer version used it, start that version again, or put back the copy from before the upgrade, ~/Library/Application Support/agent-hub/hub.db.0.2.0-3504bf1.bak, made 2026-12-11 09:30 (nothing later is in it), as ~/Library/Application Support/agent-hub/hub.db (and remove its -wal and -shm). If it is a database of chief from before the hub was a project of its own, bring its ledger into a new one instead: move its data folder (~/Library/Application Support/agent-hub) aside, then run `hub import-ledger --from DIR` with DIR that folder, before this hub starts.
 ```
 
-The copy the automatic handover made is `hub.db.0.2.0-3504bf1.bak` in that folder.
+The copy it names is the one the automatic handover made for that version. Without one, the line
+names all copies (`hub.db.*.bak`): take the one from before that upgrade.
 
 A build after the hub became a project of its own refuses a database of chief from before
 that the same way: chief proper's migrations are not this build's. Its line also names the

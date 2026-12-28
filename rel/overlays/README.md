@@ -77,7 +77,7 @@ DATA="${HUB_HOME:-$HOME/Library/Application Support/agent-hub}"
 BACKUP="$DATA/hub.db.$OLD-<its short commit>.bak"
 ```
 
-With the hub stopped, preserve the upgraded ledger and its sidecars. Move the backup out of its automatic name so another upgrade from the same build will take a fresh one:
+With the hub stopped, preserve the upgraded ledger and its sidecars. Move the backup out of its automatic name, so that no later upgrade counts it among the two copies it keeps.
 
 ```sh
 (

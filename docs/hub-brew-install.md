@@ -260,9 +260,13 @@ again. It prints this line and ends with that status:
 hubd: the version started by the handover exited N after S s; not restarting it
 ```
 
-The hub then stays down. A migration that failed is rolled back, the copy made before it is
-beside `hub.db` (`hub.db.<old version>-<commit>.bak`), and the failure's crash dump is in the data
-directory. To go back, see below.
+The hub then stays down. When it refused to start, the line before that one,
+`hubd: not starting: …`, says why and what to do. After a long copy of a large ledger that line
+can stand alone: the hub is not started again then either. A migration that failed is rolled back, and the
+copy made before it is beside `hub.db` (`hub.db.<old version>-<commit>.bak`). With a full disk
+there may be no room for that copy: the database is then as it was. Free the space the line
+names, then run the command it gives (`brew services restart agent-hub` for the service). After a
+crash instead of such a line, the crash dump is in the data directory. To go back, see below.
 
 **Crash dumps.** Only the hub writes a crash dump: `hubd start` (and `start_iex`,
 `daemon`, `daemon_iex`) puts it in the data directory, which it makes 0700 if it is missing.
