@@ -3355,9 +3355,9 @@ defmodule Hub.Tools do
   end
 
   defp capped_sentence(until) do
-    ". It is over its wake cap (#{Hub.WakeCap.limit()} wakes in a rolling hour): a wait of it " <>
-      "gets this once a wake frees, about #{clock(until)} UTC, or when that wait's own time " <>
-      "ends; an `inbox` read takes it at once."
+    ". It is over its wake cap (#{Hub.WakeCap.limit()} wakes in a rolling hour): a wake frees " <>
+      "about #{clock(until)} UTC. A plain `inbox` read takes this at once; `inbox --wait` also " <>
+      "takes it at timeout, but a hook or `next` waits on."
   end
 
   # The latest of what is known of the waits of the sessions a request reaches: those

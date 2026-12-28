@@ -164,9 +164,9 @@ defmodule Hub.AskReplyTest do
     assert r["warning"] =~ "This hub has seen no listener of ar-capx ("
 
     assert r["warning"] =~
-             ". It is over its wake cap (2 wakes in a rolling hour): a wait of it gets this " <>
-               "once a wake frees, about #{clock} UTC, or when that wait's own time ends; an " <>
-               "`inbox` read takes it at once."
+             ". It is over its wake cap (2 wakes in a rolling hour): a wake frees about " <>
+               "#{clock} UTC. A plain `inbox` read takes this at once; `inbox --wait` also " <>
+               "takes it at timeout, but a hook or `next` waits on."
 
     refute r["warning"] =~ "turn's end"
 
