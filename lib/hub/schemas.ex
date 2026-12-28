@@ -70,6 +70,7 @@ defmodule Hub.Endpoint do
     )
     |> validate_inclusion(:kind, @kinds)
     |> validate_length(:description, max: 500, count: :graphemes)
+    |> validate_exclusion(:harness, ["person"], message: "is reserved for `hub person add`")
     |> validate_length(:harness, max: 40, count: :graphemes)
     |> validate_amp_thread()
     |> validate_codex_thread()

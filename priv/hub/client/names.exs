@@ -186,6 +186,10 @@ defmodule HubNumber do
 
   defp read_agent(mode) do
     chain = HubProcs.chain()
+    # A named CLI attach also needs to know whether it can use a person's name.
+    # Reuse this snapshot, including harnesses which do not supply a session number.
+    if mode == :cli and match?({:ok, _}, chain),
+      do: :persistent_term.put({__MODULE__, :agentless}, agentless?(chain))
 
     with false <- System.get_env("HUB_HEADLESS_TURN") == "1",
          false <- match?({:ok, _}, chain) and CodexHook.shared_server(chain) != nil,

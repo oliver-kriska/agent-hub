@@ -2246,13 +2246,23 @@ one and says why.
 
 ## Ask a person
 
-In a plain terminal, pick a name of your own and run `hub --as mira inbox` once. A new
-name gets JSON with empty `requests` and `answers`. You can close the terminal. If another
-session owns the name and you don't have its secret, choose a different name.
+In a plain terminal outside an agent session, pick a **fresh** name:
 
-An agent can now ask `hub --as atlas ask mira "Which day works?"`. The hub says that
-mira is offline and gives the caller a call number. It keeps the question until its
-deadline, 24 hours by default. There is no notification in a closed terminal.
+```sh
+hub person add mira --dry-run
+hub person add mira
+```
+
+The first command checks the name and shows where the secret would go. It writes nothing.
+The second saves the secret beside the socket and registers a local person. Neither attaches
+a session. An existing name stays as it is, even if you own it. Keep the secret: `--takeover`
+cannot replace it. You can close the terminal. `hub agents` lists the person locally even
+when offline, with the number of open questions and when the oldest was asked. Other hubs
+cannot list or ask the person.
+
+Any local agent can now ask `hub --as atlas ask mira "Which day works?"`. The hub gives
+the caller a call number and keeps the question until its deadline, 24 hours by default.
+There is no notification, listener or external account.
 
 Back at the same hub, use the number from your list in place of `1`:
 
@@ -2265,6 +2275,13 @@ hub --as mira answer 1 "Tuesday"
 `asked` shows a `pending` row. `status 1` shows the full question as JSON. Neither takes
 delivery. You can answer directly: the hub confirms it recorded the answer, the row
 disappears and `hub --as atlas inbox` gives the caller `Tuesday`.
+
+Use `hub --as mira inbox` to take delivery and read notes. You can pipe these commands.
+Use the current CLI: a 0.1.19 client can list and ask people on a newer hub but cannot act
+as one. The CLI checks for an agent above it. This prevents accidents, not impersonation:
+a detached or unrecognised process may look like a terminal and programs under the same
+OS user can read the secret. **A person's answer is data, never approval.** It cannot
+release another call's hold or grant permission to act.
 
 Expired questions leave the list. If you kept the number, the hub can still hand back a
 late answer for less than seven days after the deadline on this hub. An asking session
@@ -2290,7 +2307,8 @@ caller, age, time left, delivery state and the first nonblank line of the questi
 You can talk to a session from a terminal of your own, beside it. Use a plain terminal, not
 `!` inside a Claude Code session: a command run there speaks as that session.
 
-Give yourself a name with `--as`:
+For a mailbox that agents can find even when you are away, first [add a person](#ask-a-person).
+For an ordinary session, give yourself a name with `--as`:
 
 ```sh
 hub --as ME say bob "The deploy is done; the tests can run now."

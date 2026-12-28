@@ -135,8 +135,10 @@ defmodule Hub do
   # ---------------------------------------------------------------- directory
 
   @doc """
-  Everyone reachable from here. `local_only: true` leaves out peer hubs (that is what a
-  peer gets when it asks us, so it carries no `waiting` either: those counts stay here).
+  Everyone reachable from here. `local_only: true` leaves out peer hubs and local people (that
+  is what a peer gets when it asks us, so it carries no `waiting` either: those counts stay here).
+  A person's row has `person: true`, `open_questions` (even zero) and, when any are open,
+  `oldest_question_at` instead of the unseen mail count: reading does not answer a question.
   With `project:` (the caller's, `Hub.Tools.attach/1`), an endpoint of this machine in that
   project is marked `here: true`, except the `caller:` itself: a session by the project its
   client sent, an Amp or Codex thread by the folder its turns run in.
@@ -165,6 +167,8 @@ defmodule Hub do
     waiting = if opts[:local_only], do: %{}, else: waiting_mail()
     wake_caps = if opts[:local_only], do: %{}, else: Hub.WakeCap.agents_fields()
     endpoints = repo().all(from e in Endpoint, order_by: e.name)
+    endpoints = if opts[:local_only], do: Enum.reject(endpoints, &person_row?/1), else: endpoints
+    questions = person_questions(for e <- endpoints, person_row?(e), do: e.name)
 
     # who is connected, asked once per name: the rows and `idle_since` read the same answer
     online =
@@ -178,7 +182,14 @@ defmodule Hub do
     idle =
       if opts[:local_only],
         do: %{},
-        else: idle_since(for e <- endpoints, e.kind == "session", e.name in online, do: e.name)
+        else:
+          idle_since(
+            for e <- endpoints,
+                e.kind == "session",
+                e.name in online,
+                not person_row?(e),
+                do: e.name
+          )
 
     own =
       endpoints
@@ -203,7 +214,7 @@ defmodule Hub do
         |> Map.merge(if n = held[e.name], do: %{held: n}, else: %{})
         |> Map.merge(if w = wake_caps[e.name], do: %{wake_cap: w}, else: %{})
         |> Map.merge(if t = idle[e.name], do: %{idle_since: t}, else: %{})
-        |> Map.merge(waiting_field(e, waiting))
+        |> Map.merge(inbox_fields(e, waiting, questions))
         |> Map.merge(if e.cwd, do: %{folder: tilde(e.cwd)}, else: %{})
         |> Map.merge(if here?(e, opts), do: %{here: true}, else: %{})
         |> Map.merge(sessions_field(e, opts))
@@ -471,11 +482,36 @@ defmodule Hub do
   defp id_of(number), do: number |> String.split(":", parts: 2) |> List.last()
   defp tail(id, n), do: binary_part(id, max(byte_size(id) - n, 0), min(n, byte_size(id)))
 
-  # Only a session looks at its inbox itself; a thread's pending requests are the hub's queue.
-  defp waiting_field(%Endpoint{kind: "session", name: name}, waiting),
-    do: Map.get(waiting, name, %{})
+  defp person_row?(e), do: e.kind == "session" and e.harness == "person"
 
-  defp waiting_field(_endpoint, _waiting), do: %{}
+  # As in `asked/2`, but for every person's mailbox at once on (to_name, status), without
+  # reading question text or cutting the count to the number of questions `asked` lists.
+  defp person_questions([]), do: %{}
+
+  defp person_questions(names) do
+    repo().all(
+      from c in Call,
+        where: c.to_name in ^names and c.status in ^Call.open_statuses(),
+        where: is_nil(c.held_at) and c.deadline_at > ^now(),
+        group_by: c.to_name,
+        select:
+          {c.to_name,
+           %{
+             open_questions: count(c.id),
+             oldest_question_at: type(min(c.inserted_at), :utc_datetime_usec)
+           }}
+    )
+    |> Map.new()
+  end
+
+  # Only a session looks at its inbox itself; a thread's pending requests are the hub's queue.
+  defp inbox_fields(%Endpoint{kind: "session"} = e, waiting, questions) do
+    if person_row?(e),
+      do: Map.put(Map.get(questions, e.name, %{open_questions: 0}), :person, true),
+      else: Map.get(waiting, e.name, %{})
+  end
+
+  defp inbox_fields(_endpoint, _waiting, _questions), do: %{}
 
   # The home directory and `/` are where a session starts with no project in mind (the Amp
   # desktop app, a terminal just opened): nobody is `here` by being in one of them.
@@ -536,8 +572,8 @@ defmodule Hub do
   The directory as an agent reads it (`agents`, what a peer hub is given), and how many
   entries it leaves out. With `all: true` every entry, none left out. Otherwise:
 
-    * listed: every name online; every endpoint the hub runs itself (Amp and Codex
-      threads); a name with an open call with the `caller:` in either direction; one
+    * listed: every local person; every name online; every endpoint the hub runs itself
+      (Amp and Codex threads); a name with an open call with the `caller:` in either direction; one
       seen in the last 24 hours; a session name registered ahead that never attached; a peer
       hub that did not answer;
     * the rest is left out and counted: offline names nobody is waiting on, mostly sessions
@@ -584,6 +620,8 @@ defmodule Hub do
     (is_nil(harness) or harness in own or (own == [] and e[:harness] == harness)) and
       (opts[:here] != true or e[:here] == true)
   end
+
+  defp listed?(%{person: true}, _open, _seen_since), do: true
 
   defp listed?(e, open, seen_since) do
     # a peer hub that did not answer (`*@host`): its row is the one sign of that; a session
@@ -738,7 +776,8 @@ defmodule Hub do
         {:error, "an endpoint name is required (see the directory)"}
 
       ep = repo().get_by(Endpoint, name: name) ->
-        {:ok, %{kind: ep.kind, name: ep.name}}
+        target = %{kind: ep.kind, name: ep.name}
+        {:ok, if(person_row?(ep), do: Map.put(target, :person, true), else: target)}
 
       true ->
         # NAME as it is, not the name asked for: that text came from an agent, and a command
@@ -764,7 +803,13 @@ defmodule Hub do
       ep = repo().get_by(Endpoint, name: name || "") -> ep
       true -> %Endpoint{}
     end
-    |> Endpoint.changeset(attrs)
+    |> case do
+      %Endpoint{harness: "person"} = ep ->
+        ep |> Ecto.Changeset.change() |> Ecto.Changeset.add_error(:name, "belongs to a person")
+
+      ep ->
+        Endpoint.changeset(ep, attrs)
+    end
     |> repo().insert_or_update()
     |> case do
       {:ok, ep} ->
@@ -1304,6 +1349,7 @@ defmodule Hub do
          {:ok, body} <- text(attrs[:body], "the request"),
          :ok <- size(body),
          {:ok, target} <- resolve(attrs[:to] || (re && re_party(re))),
+         :ok <- local_sender(from, target),
          :ok <- not_self(from.name, target.name),
          :ok <- same_callee(re, target),
          :ok <- not_only_name(re, attrs[:to], body),
@@ -1348,6 +1394,11 @@ defmodule Hub do
       with :ok <- replace(repo, re, call, from), do: {:ok, call}
     end
   end
+
+  defp local_sender(%{kind: "peer"}, %{person: true}),
+    do: {:error, "a person accepts only local requests"}
+
+  defp local_sender(_, _), do: :ok
 
   # `--session` with `--re`/`--replaces`: a follow-up goes where call N went already.
   defp session_alone(attrs) do

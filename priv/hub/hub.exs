@@ -65,6 +65,8 @@
 #                         session is not running; at a terminal a table, else or with --json the JSON)
 #   hub.exs [--as NAME] asked [--json]   (open questions to NAME, even unseen, oldest first;
 #                         use --as or HUB_NAME. Read-only: registers nothing, takes no mail.)
+#   hub.exs person add NAME [--dry-run]   (claim a fresh local name for a person, from a plain
+#                         terminal. --dry-run checks the name without writing or attaching.)
 #   hub.exs mcp [--as NAME] [--harness claude|amp|codex|…] [--push] [--description TEXT]
 #   hub.exs tail ['#CHANNEL'] [-n N] [--after EVENT_ID] [--no-follow] [--name NAME] [--call ID]
 #                         [--channel CHANNEL] [--full] [--json]
@@ -221,7 +223,7 @@ defmodule HubCli do
     listen: :boolean,
     # wait-hook: run after a tool call, arms only with the session's mark there (`HubRearm`)
     rearm: :boolean,
-    help: :boolean, version: :boolean,
+    help: :boolean, version: :boolean, dry_run: :boolean,
     # tail
     lines: :integer, after: :integer, follow: :boolean, name: :string, call: :integer,
     channel: :string, full: :boolean, json: :boolean, all: :boolean, timeline: :boolean,
@@ -297,6 +299,11 @@ defmodule HubCli do
         bad_usage("unknown or malformed option(s): " <> Enum.map_join(invalid, ", ", &invalid_text/1) <>
                     Enum.map_join(invalid, &option_hint/1) <> "; text that starts with - goes after --")
       why = args_error(args, opts) -> bad_usage(why)
+      match?(["person", "add", _], args) ->
+        if Keyword.drop(opts, [:socket, :dry_run]) != [] or opts[:dry_run] == false,
+          do: bad_usage("person add takes only NAME and an optional --dry-run")
+        add_person(socket, List.last(args), opts[:dry_run] == true)
+      opts[:dry_run] != nil -> bad_usage("--dry-run is for person add only")
       args == ["asked"] and is_nil(explicit) -> bad_usage("asked needs --as NAME or HUB_NAME")
       args == ["asked"] and opts[:takeover] == true -> bad_usage("asked is read-only; it cannot take over a name")
       opts[:timeline] == true and not match?(["status", _], args) ->
@@ -621,7 +628,7 @@ defmodule HubCli do
   @arity %{"agents" => 0, "whoami" => 0, "inbox" => 0, "next" => 0, "mcp" => 0, "ask" => 2,
            "answer" => 2, "progress" => 2, "hold" => 2, "note" => 2, "say" => 2, "cancel" => 1, "status" => 1, "tail" => 0,
            "held" => 0, "asked" => 0, "stats" => 0, "post" => 2, "channel" => 1, "channels" => 0, "export" => 1,
-           "wait-hook" => 0, "doctor" => 0}
+           "wait-hook" => 0, "doctor" => 0, "person" => 2}
 
   @doc false
   # the commands with an arity check, for a test that each has its usage entry (`usage_lines/2`)
@@ -631,6 +638,8 @@ defmodule HubCli do
   def args_error(args, opts \\ [])
   def args_error([], _opts), do: "no command given"
   def args_error(["status"], _opts), do: nil
+  def args_error(["person", "add", _], _opts), do: nil
+  def args_error(["person" | _], _opts), do: "use `hub person add NAME [--dry-run]`"
   def args_error(["listen" | rest], _opts) when length(rest) <= 1, do: nil
   def args_error(["listen", verb, _folder], _opts) when verb in ["off", "on"], do: nil
   def args_error(["listen", "reminders", verb], _opts) when verb in ["off", "on"], do: nil
@@ -678,6 +687,51 @@ defmodule HubCli do
   defp command_hint(typed) do
     known = ["version" | commands() -- ~w(wait-hook mcp)]
     if near = nearest(typed, known), do: "; did you mean `hub #{near}`?", else: ""
+  end
+
+  defp plain_terminal?, do: is_nil(HubNumber.antigravity_env()) and HubNumber.agentless?()
+
+  defp add_person(socket, name, dry?) do
+    unless plain_terminal?(), do: die("run person add in a plain terminal outside an agent session")
+    unless valid_name?(name), do: die("not a hub name: use letters, digits, dot, dash or underscore (max 64), starting with a letter or digit")
+
+    # Ask first, even for a real add: an older hub must refuse before we touch a file.
+    msg = %{type: "person_add", name: name, terminal: true, harness: "cli", dry_run: true}
+    person_request(socket, msg)
+    path = secret_path(socket, name)
+    dir = Path.dirname(path)
+    if File.lstat(dir) != {:error, :enoent} do
+      if why = names_dir_error(dir, false), do: die(why)
+    end
+    unless File.lstat(path) == {:error, :enoent}, do: die("cannot claim #{path}; choose a fresh name")
+
+    if dry? do
+      print("Would register #{name} as a local person and save a new secret in #{path}. Nothing written.")
+    else
+      # No takeover can recover a lost person secret. Save it before registering and
+      # keep it even if the reply is lost: the hub may have committed the name.
+      secret = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
+      case write_secret(path, name, secret, :fresh) do
+        {:ok, ^secret} ->
+          person_request(socket, Map.merge(msg, %{dry_run: false, secret: secret}))
+          print("Registered #{name} as a local person. Read questions with `hub --as #{name} asked`.")
+
+        {:error, why} -> die(why)
+      end
+    end
+  end
+
+  defp person_request(socket, msg) do
+    sock = connect!(socket)
+    if why = trust_error(socket), do: die(untrusted(socket, why))
+    with :ok <- send_line(sock, msg), {:ok, %{"type" => "person_ok"}} <- recv(sock, 60_000) do
+      :gen_tcp.close(sock)
+    else
+      {:ok, %{"type" => "rejected", "reason" => "hello or attach first"}} ->
+        die("this hub does not know person add; restart it on the current version")
+      {:ok, %{"type" => "rejected", "reason" => why}} -> die(why)
+      _ -> die("no confirmation from the hub; check `hub agents --all` before trying again")
+    end
   end
 
   defp cli(socket, plan, opts, args) do
@@ -728,7 +782,7 @@ defmodule HubCli do
     # (unless the name is being taken over)
     register? = (tool not in ~w(agents whoami status asked channel) and blocks == []) or opts[:takeover] == true
     a = %{harness: opts[:harness] || "cli", description: opts[:description], register: register?,
-          takeover: opts[:takeover] == true}
+          takeover: opts[:takeover] == true, check_terminal: plan.source in ["as", "env"] and tool != "next"}
 
     plan = HubName.settle(plan, socket)
     if tool == "next" do
@@ -1655,7 +1709,8 @@ defmodule HubCli do
         "block" => a[:block], "hook" => a[:hook], "published" => a[:published],
         # which client build runs it, and for one that lives on (an MCP server, a listener)
         # what it is, for `hub.doctor`'s line on clients older than the install
-        "role" => a[:role], "client" => client_build()}
+        "role" => a[:role], "client" => client_build(),
+        "terminal" => if(a[:check_terminal] && plain_terminal?(), do: true)}
       |> Map.merge(Map.new(a[:numbered] || %{}, fn {k, v} -> {Atom.to_string(k), v} end))
       |> Map.reject(fn {_, v} -> is_nil(v) end)
 
@@ -1759,7 +1814,7 @@ defmodule HubCli do
       else: {:error, "cannot save the secret: not a hub name"}
   end
 
-  defp write_secret(path, name, secret) do
+  defp write_secret(path, name, secret, mode \\ :replace) do
     dir = Path.dirname(path)
     tmp = path <> "~" <> Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
 
@@ -1767,9 +1822,14 @@ defmodule HubCli do
          {:ok, :ok} <- File.open(tmp, [:write, :exclusive, :binary], fn io ->
                          with :ok <- File.chmod(tmp, 0o600), do: IO.binwrite(io, secret)
                        end),
-         :ok <- File.rename(tmp, path) do
+         :ok <- if(mode == :fresh, do: File.ln(tmp, path), else: File.rename(tmp, path)),
+         :ok <- if(mode == :fresh, do: File.rm(tmp), else: :ok) do
       {:ok, secret}
     else
+      error when mode == :fresh ->
+        unless is_binary(error), do: File.rm(tmp)
+        {:error, "cannot save a new secret for #{name} in #{dir} (#{inspect(error)}); no person registered"}
+
       why when is_binary(why) ->
         {:error, "not saving the secret for #{name}: #{why}; " <>
                    "the name is yours on the hub, but the next attach will need --takeover"}

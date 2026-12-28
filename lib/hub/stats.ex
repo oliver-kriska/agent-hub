@@ -25,7 +25,7 @@ defmodule Hub.Stats do
     progress in the last `older_minutes`;
   - `retried`: requests with at least `attempts` delivery attempts, open now or asked in the
     window;
-  - `unheard`: names online with nothing listening and something waiting
+  - `unheard`: names online, other than people, with nothing listening and something waiting
     (`Hub.Presence.listening/1`, `Hub.waiting/0`);
   - `directory`: names known, online, offline, and offline names unseen for 7 days;
   - `reclaimed_often`: folder names taken again more than 10 times in the last hour
@@ -227,7 +227,7 @@ defmodule Hub.Stats do
         ),
       line_shown: line_shown(lines, shown),
       line_delay: line_delay(lines, shown, quiet_lines(since)),
-      taken: taken(requests, how),
+      taken: taken(requests, how, harness),
       open_old: open_old(now, o.older_minutes),
       retried: retried(since, o.attempts, now),
       unheard: unheard(),
@@ -329,7 +329,7 @@ defmodule Hub.Stats do
   defp shared_side("unknown"), do: "unknown"
   defp shared_side(side), do: shared_harness(side, nil)
 
-  @shared_harnesses ~w(claude amp codex antigravity opencode cli)
+  @shared_harnesses ~w(claude amp codex antigravity opencode cli person)
 
   # A harness is what its client says it is (`hub mcp --harness X`), so it can be a name of the
   # person's own: only the known ones are given.
@@ -909,7 +909,7 @@ defmodule Hub.Stats do
 
   # -- taken late --------------------------------------------------------------------------------
 
-  defp taken(requests, how) do
+  defp taken(requests, how, harness) do
     # taken when first delivered: a request delivered again keeps its first time and taker
     taken =
       for c <- requests, c.delivered_at do
@@ -919,6 +919,7 @@ defmodule Hub.Stats do
           id: c.id,
           to_name: c.to_name,
           to_kind: c.to_kind,
+          to_harness: harness[c.to_name],
           asked_at: c.inserted_at,
           taken_at: at,
           how: meta
@@ -964,12 +965,16 @@ defmodule Hub.Stats do
   `hub_run` (an Amp or Codex thread: the hub runs a turn), `claude_code`,
   `codex_push` (taken by a Codex session's push), `codex_inbox` (taken by a Codex session
   by `inbox` or a wait: a plain `codex`, or one whose push was not on), `amp`,
-  `antigravity`, `other` (another harness), `unknown` (the ledger does not say: rows from
+  `antigravity`, `person` (a registered person reading by CLI), `other` (another harness),
+  `unknown` (the ledger does not say: rows from
   before the harness was kept, or a connection that named none, as a `hub` command run from a
   plain shell).
   """
   def taken_kind(%{to_kind: kind}, _how) when kind in ~w(amp_thread codex_thread),
     do: "hub_run"
+
+  # The taking connection says `cli`; only the registered name tells us it is a person.
+  def taken_kind(%{to_kind: "session", to_harness: "person"}, _how), do: "person"
 
   def taken_kind(_call, %{"harness" => "codex"} = how),
     do: if(how["how"] == "push", do: "codex_push", else: "codex_inbox")
@@ -979,6 +984,7 @@ defmodule Hub.Stats do
       "claude" -> "claude_code"
       "amp" -> "amp"
       "antigravity" -> "antigravity"
+      "person" -> "person"
       _ -> "other"
     end
   end
@@ -1205,6 +1211,10 @@ defmodule Hub.Stats do
           is_integer(n) and n > 0,
           Hub.Presence.listening(name) == "none",
           do: %{name: name, waiting: n}
+
+    # People check manually; no listener is expected, even during a CLI connection.
+    harness = Hub.harnesses(Enum.map(names, & &1.name))
+    names = Enum.reject(names, &(harness[&1.name] == "person"))
 
     %{names: Enum.take(names, @listed), more: max(length(names) - @listed, 0)}
   end

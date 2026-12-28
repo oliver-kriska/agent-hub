@@ -4,6 +4,9 @@ defmodule Hub.ListingTest do
   use Hub.DataCase, async: false
 
   import Hub.Test.Helpers
+  alias Hub.Test.QueryPlans
+
+  @compile {:no_warn_undefined, AgentList}
 
   setup do
     stop_connections()
@@ -31,6 +34,104 @@ defmodule Hub.ListingTest do
   end
 
   defp names(json), do: Enum.map(json["endpoints"], & &1["name"])
+
+  defp person(name) do
+    assert :ok =
+             Hub.Tools.add_person(%{
+               "type" => "person_add",
+               "name" => name,
+               "terminal" => true,
+               "harness" => "cli",
+               "secret" => String.duplicate("x", 43),
+               "dry_run" => false
+             })
+  end
+
+  test "a person stays listed offline, even when compact, but not for peers or unrelated filters" do
+    person("mira")
+    offline("past", 8 * 86_400)
+    seen = DateTime.add(DateTime.utc_now(), -8, :day)
+    Hub.repo().update_all(Ecto.Query.where(Hub.Endpoint, name: "mira"), set: [last_seen_at: seen])
+
+    for opts <- [[], [full: true], [harness: "person"]] do
+      assert %{"endpoints" => [row]} = Hub.directory_json(opts) |> Jason.decode!()
+
+      assert %{
+               "name" => "mira",
+               "kind" => "session",
+               "harness" => "person",
+               "person" => true,
+               "online" => false,
+               "open_questions" => 0
+             } = row
+
+      refute Map.has_key?(row, "oldest_question_at")
+    end
+
+    assert {[], 0} = Hub.listing(here: true, project: "/p/proj")
+    assert {[%{name: "past"}], 0} = Hub.listing(all: true, harness: "claude")
+    assert {[%{name: "past"}], 0} = Hub.listing(all: true, local_only: true)
+    assert {[], 1} = Hub.listing(local_only: true)
+  end
+
+  test "people's open questions include read ones, in one indexed query and without a stuck alarm" do
+    compile_client!(Path.expand("../../priv/hub/hub.exs", __DIR__))
+    person("mira")
+    person("teva")
+    Hub.Presence.register("mira", false, [])
+    now = DateTime.utc_now()
+    oldest = DateTime.add(now, -1500)
+
+    for {to, status, seconds, attrs} <- [
+          {"mira", "pending", -60, []},
+          {"mira", "delivered", -1500, [delivered_at: DateTime.add(now, -120)]},
+          {"mira", "delivered", -1600,
+           [delivered_at: DateTime.add(now, -400), held_at: DateTime.add(now, -300)]},
+          {"mira", "pending", -1700, [deadline_at: DateTime.add(now, -10)]},
+          {"mira", "answered", -1800,
+           [delivered_at: DateTime.add(now, -500), answered_at: DateTime.add(now, -300)]},
+          {"mira", "said", -1750, []},
+          {"teva", "pending", -3600, []}
+        ] do
+      Hub.repo().insert!(
+        struct!(
+          %Hub.Call{
+            from_name: "nix",
+            from_kind: "session",
+            to_name: to,
+            to_kind: "session",
+            body: "private question",
+            status: status,
+            inserted_at: DateTime.add(now, seconds),
+            deadline_at: DateTime.add(now, 3600)
+          },
+          attrs
+        )
+      )
+    end
+
+    {json, queries} = QueryPlans.capture(fn -> Hub.directory_json() end)
+    assert [query] = Enum.filter(queries, &(&1.sql =~ "held_at" and &1.sql =~ "deadline_at"))
+
+    assert Enum.any?(
+             QueryPlans.plan(query),
+             &(&1 =~ "USING INDEX hub_calls_to_name_status_index")
+           )
+
+    refute json =~ "private question"
+
+    assert %{"endpoints" => [mira, teva]} = Jason.decode!(json)
+    assert %{"name" => "mira", "open_questions" => 2} = mira
+    assert mira["oldest_question_at"] == DateTime.to_iso8601(DateTime.truncate(oldest, :second))
+    assert %{"name" => "teva", "open_questions" => 1} = teva
+    assert %{oldest_question_at: ^oldest} = Enum.find(Hub.directory(), &(&1.name == "mira"))
+    assert Hub.Stats.summary().unheard == %{names: [], more: 0}
+
+    text = AgentList.text(json, now)
+    assert text =~ ~r/mira +person +none +2 questions, oldest 25 min ago/
+    assert text =~ ~r/teva +person +none +1 question, oldest 1 h ago/
+    refute text =~ "!"
+  end
 
   test "a directory of 150 ended sessions: the listing keeps who matters, counts the rest" do
     # 150 sessions that ended a week or more ago, as the live hub had

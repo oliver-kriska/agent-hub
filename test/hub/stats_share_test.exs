@@ -16,7 +16,7 @@ defmodule Hub.StatsShareTest do
            [{"USER", "#{@mark}-user"}, {"LOGNAME", "#{@mark}-user"}]
   @first_id 770_000_001
   # all that either output may call a harness
-  @known ~w(claude amp codex antigravity opencode cli other unknown)
+  @known ~w(claude amp codex antigravity opencode cli person other unknown)
 
   # its functions are called here, not only the command run
   setup_all do
@@ -190,6 +190,55 @@ defmodule Hub.StatsShareTest do
     assert length(share.days) == Date.diff(Date.from_iso8601!(to), Date.from_iso8601!(from)) + 1
     assert share.days |> Enum.map(& &1.requests) |> Enum.sum() == 6
     assert share.days |> Enum.map(& &1.answered) |> Enum.sum() == 4
+  end
+
+  test "a person's requests and answers keep their harness but never their name in --share", %{
+    now: now
+  } do
+    assert :ok =
+             Hub.Tools.add_person(%{
+               "type" => "person_add",
+               "name" => name("sela"),
+               "terminal" => true,
+               "harness" => "cli",
+               "secret" => String.duplicate("x", 43),
+               "dry_run" => false
+             })
+
+    c =
+      call(1,
+        from_via: "amp",
+        to_name: name("sela"),
+        to_session: nil,
+        body: "#{@mark} question",
+        inserted_at: later(now, -120),
+        delivered_at: later(now, -100),
+        answered_at: later(now, -60)
+      )
+
+    event(c, "delivered", c.delivered_at, %{"how" => "inbox", "harness" => "cli"})
+    event(c, "answered", c.answered_at)
+
+    stats = Hub.Stats.summary(%{now: now})
+    assert %{taken: 1, answered: 1} = stats.answers_by_harness["person"]
+    assert %{taken: 1} = stats.taken.by_kind["person"]
+    assert %{messages: 2, across: 2, unknown: 0, pairs: pairs} = stats.between_harnesses
+
+    assert [%{from: "amp", to: "person", requests: 1}, %{from: "person", to: "amp", answers: 1}] =
+             pairs
+
+    share = Hub.Stats.share(%{now: now})
+    assert %{"requests" => 1, "answered" => 1} = share.harnesses["person"]
+    assert share.between_harnesses == stats.between_harnesses
+    assert share.all_time.between_harnesses == %{messages: 2, across: 2, unknown: 0}
+    json = JSON.encode!(share)
+    refute json =~ @mark
+
+    compile_client!(Path.expand("../../priv/hub/hub.exs", __DIR__))
+    out = HubStats.shared(JSON.decode!(json))
+    assert out =~ "| Amp | Person | 1 | 0 |"
+    assert out =~ "| Person | Amp | 0 | 1 |"
+    refute out =~ @mark
   end
 
   test "between harnesses: two of the person's own are both other, and one not known says so", %{

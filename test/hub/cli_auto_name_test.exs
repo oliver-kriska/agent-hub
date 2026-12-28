@@ -144,6 +144,50 @@ defmodule Hub.CliAutoNameTest do
 
   defp run(ctx, chain, args, env \\ []), do: start(ctx, chain, args, env) |> collect()
 
+  test "person add checks without claiming, then only a plain terminal can use that name", ctx do
+    name = "person-shell"
+    path = Path.join([Path.dirname(Hub.Socket.socket_path()), "hub", "names", name])
+    add = ["person", "add", name]
+    as = ["--as", name]
+    env = [{"ANTIGRAVITY_CONVERSATION_ID", nil}]
+    assert {_, 2} = run(ctx, [], add ++ ["--takeover"], env)
+    assert {_, 1} = run(ctx, [], ["person", "add", "../bad", "--dry-run"], env)
+    assert {_, 1} = run(ctx, ["claude"], add, env)
+    assert {preview, 0} = run(ctx, [], add ++ ["--dry-run"], env)
+    assert preview =~ path
+    refute File.exists?(path)
+    assert {:error, _} = Hub.resolve(name)
+
+    assert {result, 0} = run(ctx, [], add, env)
+    assert result =~ "hub --as #{name} asked"
+    refute Hub.Presence.online?(name)
+    assert Bitwise.band(File.stat!(path).mode, 0o777) == 0o600
+    secret = File.read!(path)
+    assert byte_size(secret) == 43
+    refute result =~ secret
+    assert {_, 1} = run(ctx, [], add, env)
+    assert {_, 1} = run(ctx, [], as ++ ["inbox", "--takeover"], env)
+    assert {reason, 1} = run(ctx, ["claude"], as ++ ["asked"], env)
+    assert reason =~ "outside an agent session"
+    assert File.read!(path) == secret
+
+    caller = attach("questioner")
+
+    {sent, false} =
+      Hub.Test.Helpers.call_tool(caller, "ask", %{"to" => name, "request" => "Which day?"})
+
+    [_, id] = Regex.run(~r/call (\d+)/, sent)
+    assert {list, 0} = run(ctx, [], as ++ ["asked", "--json"], env)
+    assert list =~ "Which day?"
+    assert {status, 0} = run(ctx, [], as ++ ["status", id], env)
+    assert JSON.decode!(status)["status"] == "pending"
+    assert {mail, 0} = run(ctx, [], as ++ ["inbox"], env)
+    assert mail =~ "Which day?"
+    assert {_, 0} = run(ctx, [], as ++ ["answer", id, "Tuesday"], env)
+    assert {reply, false} = Hub.Test.Helpers.call_tool(caller, "status", %{"call_id" => id})
+    assert JSON.decode!(reply)["answer"] == "Tuesday"
+  end
+
   # `start/4`, returning once the client has read the names file without its agent and asked
   # the hub, which holds no name for it (`Hub.Tools.unbound/0`): it polls the file from then
   # on, so whatever a test writes next is late for it, however long its start took

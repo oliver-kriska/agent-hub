@@ -146,6 +146,7 @@ defmodule Hub.Test.Helpers do
         "type" => "attach",
         "name" => name,
         "harness" => Keyword.get(opts, :harness, "test"),
+        "terminal" => Keyword.get(opts, :terminal),
         "push" => Keyword.get(opts, :push, false),
         "register" => Keyword.get(opts, :register, true),
         "secret" => Keyword.get(opts, :secret, secret(name)),

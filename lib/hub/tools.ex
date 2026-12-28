@@ -76,6 +76,9 @@ defmodule Hub.Tools do
     agent = agent(msg["agent"])
 
     cond do
+      msg["harness"] == "person" ->
+        {:error, "person is reserved; use `hub person add NAME` from a plain terminal"}
+
       msg["name"] in [nil, ""] and agent != nil ->
         with {:ok, ep, info} <- auto_attach(msg, agent),
              do:
@@ -117,6 +120,66 @@ defmodule Hub.Tools do
   defp source(%{"source" => s}) when s in @sources, do: s
   defp source(_), do: nil
 
+  # A guard against acting as a person by accident, not authentication. Older clients
+  # cannot distinguish a plain shell from an agent without a session number.
+  defp terminal(msg) do
+    if msg["terminal"] == true and msg["harness"] == "cli" and
+         msg["source"] in [nil, "as", "env"] and
+         not Enum.any?(
+           ~w(agent session session_agent session_from session_root shared role push listen hook holder takeover),
+           &msg[&1]
+         ) do
+      :ok
+    else
+      {:error,
+       "a person's name needs a current hub CLI in a plain terminal outside an agent session; no listener or takeover"}
+    end
+  end
+
+  defp protect(%Endpoint{harness: "person"}, msg), do: terminal(msg)
+  defp protect(_, _), do: :ok
+
+  @doc "Check or register a fresh local person without attaching a session."
+  def add_person(msg) do
+    name = msg["name"]
+    secret = msg["secret"]
+
+    with :ok <- terminal(msg) do
+      cond do
+        not (is_binary(name) and Regex.match?(Hub.name_format(), name)) ->
+          {:error,
+           "use a name starting with a letter or digit, then letters, digits, dot, dash or underscore (max 64)"}
+
+        Hub.repo().exists?(from e in Endpoint, where: e.name == ^name) ->
+          {:error, "#{name} is already registered; choose a fresh name"}
+
+        msg["dry_run"] == true ->
+          :ok
+
+        msg["dry_run"] == false and is_binary(secret) and byte_size(secret) == 43 ->
+          %Endpoint{harness: "person", secret_hash: hash(secret)}
+          |> Endpoint.changeset(%{name: name, kind: "session"})
+          |> Hub.repo().insert()
+          |> case do
+            {:ok, ep} ->
+              Hub.log(nil, "endpoint_registered", registry(), nil, %{
+                name: name,
+                kind: ep.kind,
+                harness: "person"
+              })
+
+              :ok
+
+            {:error, cs} ->
+              {:error, errors(cs)}
+          end
+
+        true ->
+          {:error, "person add needs a new secret or --dry-run"}
+      end
+    end
+  end
+
   defp named_attach(msg) do
     name = msg["name"]
 
@@ -127,8 +190,10 @@ defmodule Hub.Tools do
       msg["register"] == false ->
         ep = Hub.repo().get_by(Endpoint, name: name)
 
-        {:ok, ep || %Endpoint{name: name, kind: "session"},
-         %{authenticated: is_nil(ep) or owner?(ep, msg["secret"])}}
+        with :ok <- protect(ep, msg) do
+          {:ok, ep || %Endpoint{name: name, kind: "session"},
+           %{authenticated: is_nil(ep) or owner?(ep, msg["secret"])}}
+        end
 
       true ->
         # Claim/prove/take over and the attribute update commit together, so a refused or
@@ -305,6 +370,7 @@ defmodule Hub.Tools do
     Hub.repo().one(
       from e in Endpoint,
         where: e.agent_key == ^key and e.kind == "session" and not is_nil(e.secret_hash),
+        where: is_nil(e.harness) or e.harness != "person",
         order_by: [desc: e.updated_at],
         limit: 1
     )
@@ -353,6 +419,9 @@ defmodule Hub.Tools do
           :conflict -> claim(name, msg, agent, tries - 1)
           result -> result
         end
+
+      ep.harness == "person" ->
+        :taken
 
       # this agent's own (a racing attach of the same agent bound it first)
       ep.agent_key == agent.key and ep.kind == "session" and is_binary(ep.secret_hash) ->
@@ -622,6 +691,7 @@ defmodule Hub.Tools do
 
   defp attach_owned(name, msg) do
     with {:ok, ep} <- endpoint(name, msg),
+         :ok <- protect(ep, msg),
          %{valid?: true} = cs <- refresh(ep, msg),
          {:ok, info} <- own(ep, msg, 1) do
       {Hub.repo().update!(cs), info}
@@ -675,6 +745,11 @@ defmodule Hub.Tools do
   # public for the race tests: `ep` may be a stale read
   def own(ep, msg, retries) do
     cond do
+      ep.harness == "person" ->
+        if is_binary(ep.secret_hash) and owner?(ep, msg["secret"]),
+          do: {:ok, %{hash: ep.secret_hash}},
+          else: {:error, "#{ep.name} needs its original person secret; a takeover is not allowed"}
+
       is_nil(ep.secret_hash) ->
         swap(ep, msg, retries, %{})
 
@@ -743,6 +818,10 @@ defmodule Hub.Tools do
     end)
     |> Enum.map_join("; ", fn {k, v} -> "#{k} #{Enum.join(v, ", ")}" end)
   end
+
+  # A person's terminal folder and description do not belong in the directory.
+  defp refresh(%Endpoint{harness: "person"} = ep, _msg),
+    do: Endpoint.changeset(ep, %{last_seen_at: DateTime.utc_now()})
 
   defp refresh(ep, msg) do
     attrs =
@@ -1194,6 +1273,11 @@ defmodule Hub.Tools do
   #
   # `if_idle` (the same listener): it can look whether its session sits idle, and what it saw
   # (`idle_line/4`).
+  def handle("inbox", %{"wait_seconds" => seconds}, %Endpoint{harness: "person"})
+      when seconds not in [nil, 0],
+      do:
+        {:reply, "a person reads with inbox or asked, without a listener; leave out --wait", true}
+
   def handle("inbox", args, ep) do
     Hub.Presence.idle_unknown(args["idle"] == "unknown")
     number = Hub.Numbers.of(ep)
@@ -1410,6 +1494,9 @@ defmodule Hub.Tools do
   # then one result that says to read `inbox`; never an empty return on a timer (every return
   # is a model step). The connection holds it (`Hub.Conn`): it checks at once, at each offer
   # to the name, when the wake cap frees, and every `@listen_poll_ms` for what no offer brings.
+  def handle("listen", _, %Endpoint{harness: "person"}),
+    do: {:reply, "a person reads with inbox or asked, without a listener", true}
+
   def handle("listen", args, ep) do
     poll = Keyword.get(Hub.config(), :listen_poll_ms, @listen_poll_ms)
 

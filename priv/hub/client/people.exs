@@ -727,14 +727,26 @@ defmodule AgentList do
 
   defp row(e, now) do
     last = if e["online"] == true, do: online(e, now), else: ago(seen(e), now)
-    waiting = if stuck?(e), do: "#{e["waiting"]} !", else: count(e["waiting"])
-    waiting =
-      case waiting && DateTime.from_iso8601(to_string(e["waiting_since"])) do
-        {:ok, at, _} -> "#{waiting} " <> String.replace_suffix(ago(at, now), " ago", "")
-        _ -> waiting
-      end
+    Enum.map([e["name"], e["harness"], e["listening"], waiting(e, now), e["folder"], last], &cell/1)
+  end
 
-    Enum.map([e["name"], e["harness"], e["listening"], waiting, e["folder"], last], &cell/1)
+  # A person reads manually. The oldest question can already have been read.
+  defp waiting(%{"person" => true, "open_questions" => n} = e, now) when is_integer(n) do
+    questions = if n == 1, do: "1 question", else: "#{n} questions"
+
+    case DateTime.from_iso8601(to_string(e["oldest_question_at"])) do
+      {:ok, at, _} -> "#{questions}, oldest #{ago(at, now)}"
+      _ -> questions
+    end
+  end
+
+  defp waiting(e, now) do
+    waiting = if stuck?(e), do: "#{e["waiting"]} !", else: count(e["waiting"])
+
+    case waiting && DateTime.from_iso8601(to_string(e["waiting_since"])) do
+      {:ok, at, _} -> "#{waiting} " <> String.replace_suffix(ago(at, now), " ago", "")
+      _ -> waiting
+    end
   end
 
   # The endpoint's row, and with a SESSION column one line per session when it has several.
@@ -820,6 +832,8 @@ defmodule AgentList do
 
   defp count(n) when is_integer(n) and n > 0, do: n
   defp count(_), do: nil
+
+  defp stuck?(%{"person" => true}), do: false
 
   # online, nothing listening for requests, and something waiting for it
   defp stuck?(e),
@@ -974,7 +988,7 @@ defmodule HubStats do
   end
 
   @harnesses %{"claude" => "Claude Code", "amp" => "Amp", "codex" => "Codex", "antigravity" => "Antigravity",
-               "opencode" => "OpenCode", "cli" => "command line"}
+               "opencode" => "OpenCode", "cli" => "command line", "person" => "Person"}
 
   @doc "The summary for showing to others (`--share`), as Markdown."
   def shared(s) do
@@ -1092,7 +1106,7 @@ defmodule HubStats do
   end
 
   @kinds [{"claude_code", "Claude Code"}, {"codex_push", "Codex push"}, {"codex_inbox", "Codex inbox"}, {"amp", "Amp"},
-          {"antigravity", "Antigravity"}, {"hub_run", "hub-run"}, {"other", "other"}, {"unknown", "unknown"}]
+          {"antigravity", "Antigravity"}, {"person", "Person"}, {"hub_run", "hub-run"}, {"other", "other"}, {"unknown", "unknown"}]
 
   @doc """
   The summary for a person. By default one screen: the window, the whole ledger, the requests

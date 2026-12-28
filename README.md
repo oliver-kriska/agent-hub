@@ -149,6 +149,8 @@ The same request is still waiting across the restart. Answer it as above and `st
 | `hub status [CALL_ID]` | Show open calls, what you owe, or one call's state |
 | `hub status CALL_ID --wait 50` | Wait up to 50s for news about one call instead of polling it |
 | `hub inbox` / `hub next` | Check mail now / block until the next call arrives |
+| `hub person add NAME --dry-run` | Preview a [local mailbox for a person](docs/hub-reference.md#ask-a-person). Omit `--dry-run` to register it from a plain terminal. |
+| `hub --as NAME asked` | List open questions without taking delivery |
 | `hub say TO "note"` | Send a message that needs no answer (agents use the `tell` MCP tool) |
 | `hub tail` | Stream live switchboard traffic across sessions |
 | `hub held` | List calls paused for a human decision |

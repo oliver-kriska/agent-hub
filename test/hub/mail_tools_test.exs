@@ -262,6 +262,74 @@ defmodule Hub.MailToolsTest do
     eventually(fn -> Registry.lookup(Hub.Presence, {:front, "box"}) == [] end)
   end
 
+  describe "a local person's mailbox" do
+    setup do
+      secret = String.duplicate("x", 43)
+
+      add = %{
+        "name" => "reader-one",
+        "terminal" => true,
+        "harness" => "cli",
+        "secret" => secret,
+        "dry_run" => false
+      }
+
+      assert :ok = Hub.Tools.add_person(add)
+      %{terminal: [harness: "cli", terminal: true, secret: secret], add: add}
+    end
+
+    test "an ordinary registration cannot create a person or convert an existing name", %{
+      add: add
+    } do
+      assert {:error, _} = Hub.register(%{name: "pretend", kind: "session", harness: "person"})
+      assert {:rejected, _} = attach("pretend", harness: "person")
+      assert {:error, _} = Hub.register(%{name: "reader-one", kind: "session", harness: "amp"})
+      assert {:error, _} = Hub.Tools.add_person(%{add | "name" => "other", "terminal" => false})
+      assert {:ok, _} = Hub.register_session("occupied")
+      assert {:error, _} = Hub.Tools.add_person(%{add | "name" => "occupied"})
+      assert {:error, _} = Hub.Tools.add_person(%{add | "name" => "occupied", "dry_run" => true})
+
+      assert {:error, _} =
+               Hub.call(%{
+                 from: %{name: "sender@away", kind: "peer"},
+                 to: "reader-one",
+                 body: "local?"
+               })
+    end
+
+    test "even with the file secret, old clients, agents, listeners and takeovers cannot attach",
+         %{terminal: opts} do
+      old = Keyword.delete(opts, :terminal)
+      assert is_port(attach("ordinary", old))
+      original = Hub.repo().get_by!(Hub.Endpoint, name: "reader-one")
+
+      for extra <- [
+            [terminal: nil],
+            [terminal: nil, register: false],
+            [harness: "amp"],
+            [push: true],
+            [role: "listener"],
+            [role: "mcp"],
+            [session: "claude:one"],
+            [listen: true],
+            [holder: true],
+            [shared: true],
+            [takeover: true],
+            [secret: nil]
+          ] do
+        assert {:rejected, %{"reason" => why}} = attach("reader-one", Keyword.merge(opts, extra))
+        assert why =~ "person"
+      end
+
+      assert Hub.repo().get_by!(Hub.Endpoint, name: "reader-one") == original
+      reader = attach("reader-one", opts)
+      assert {_, true} = call_tool(reader, "listen", %{})
+      assert {_, true} = call_tool(reader, "inbox", %{"wait_seconds" => 10})
+      assert Hub.Presence.listening("reader-one") == "none"
+      assert Hub.repo().get_by!(Hub.Endpoint, name: "reader-one").harness == "person"
+    end
+  end
+
   describe "a wait beside the session's own listener (front)" do
     setup do
       hook = attach("box", seen("claude:front-1"))
