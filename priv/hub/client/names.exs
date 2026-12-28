@@ -1084,7 +1084,7 @@ defmodule HubProcs do
       [["-A", "-o", "pid=,ppid=,lstart=,comm="],
        # -ww: whole command lines, whatever COLUMNS says (the option checks read them)
        ["-A", "-ww", "-o", "pid=,args="]]
-      |> Enum.map(fn args -> Task.async(fn -> ps_out(args, env) end) end)
+      |> Enum.map(fn args -> Task.async(HubCli.child(fn -> ps_out(args, env) end)) end)
       |> Enum.map(&Task.await(&1, :infinity))
 
     with {out, 0} <- table,
@@ -1215,7 +1215,7 @@ defmodule HubProcs do
     with bin when is_binary(bin) <- Enum.find(["/usr/sbin/lsof", "/usr/bin/lsof"], &File.regular?/1) do
       # linked: a raise in the task must not take this process down
       task =
-        Task.async(fn ->
+        Task.async(HubCli.child(fn ->
           try do
             System.cmd(bin, ["-b", "-w", "-a", "-p", to_string(pid), "-d", "cwd", "-Fn"],
               env: [{"LC_ALL", "C"}],
@@ -1226,7 +1226,7 @@ defmodule HubProcs do
           catch
             :exit, _ -> :error
           end
-        end)
+        end))
 
       case Task.yield(task, 2_000) || Task.shutdown(task, :brutal_kill) do
         {:ok, {out, 0}} ->

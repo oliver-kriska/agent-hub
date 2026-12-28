@@ -234,7 +234,7 @@ defmodule HubMcp do
 
   def main(socket, plan, opts) do
     parent = self()
-    spawn_link(fn -> stdin_loop(parent) end)
+    spawn_link(HubCli.child(fn -> stdin_loop(parent) end))
 
     # A pane's name still being saved: wait for it (bounded) before the first attach.
     plan = HubName.settle(plan, socket)

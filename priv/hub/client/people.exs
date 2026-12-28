@@ -558,7 +558,9 @@ defmodule RexActivity do
   defp fallback(rex, targets, deadline) do
     if System.monotonic_time(:millisecond) < deadline do
       targets
-      |> Task.async_stream(fn {b, h} -> {b, status(rex, b, h, deadline)} end, max_concurrency: 6, ordered: false)
+      |> Task.async_stream(fn {b, h} ->
+        HubCli.child(fn -> {b, status(rex, b, h, deadline)} end).()
+      end, max_concurrency: 6, ordered: false)
       |> then(fn results -> for {:ok, {b, activity}} <- results, into: %{}, do: {b, activity} end)
     else
       Map.new(targets, fn {b, _} -> {b, unknown("timeout")} end)

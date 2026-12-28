@@ -3119,7 +3119,7 @@ defmodule WaitHook do
 
   # The hook's JSON on stdin: read when there is some within 2 s, never required.
   defp read_input do
-    task = Task.async(fn -> IO.read(:stdio, :eof) end)
+    task = Task.async(HubCli.child(fn -> IO.read(:stdio, :eof) end))
 
     case Task.yield(task, 2_000) || Task.shutdown(task, :brutal_kill) do
       {:ok, text} when is_binary(text) ->

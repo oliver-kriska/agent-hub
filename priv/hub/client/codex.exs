@@ -680,7 +680,7 @@ defmodule CodexPush do
 
           # not linked: a crash here ends push (its connection closes, so the session stops
           # counting as listening), never the MCP server
-          spawn(fn -> run(st) end)
+          spawn(HubCli.child(fn -> run(st) end))
         else
           {:skip, why} ->
             log("no push to this Codex session: #{why}; requests wait in `inbox`")

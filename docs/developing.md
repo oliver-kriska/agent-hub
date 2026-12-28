@@ -301,9 +301,12 @@ same way, then runs the client on your `elixir`)
 **Clients that outlive an upgrade.** The release starts `Hub.ClientStart` directly, skipping
 evaluation of the daemon's `runtime.exs` and the launcher's script. Keep its socket choice in
 step with `config/runtime.exs` (`hub_client_build_test.exs`). Before a long wait, `HubCli.preload/0`
-loads the libraries needed after Homebrew removes the old release, including protocol implementations
-that a list of direct calls would miss. When adding a tool or delivery path, exercise it in
-`test/hub/client_preload_test.exs`: the client loses its code path before it even attaches.
+loads the runtime from the four applications the client uses, including protocol implementations
+and exceptions. `test/hub/client_preload_test.exs` checks the client's BEAM imports against
+what a fresh VM actually loaded and cuts its code path before the first attach. Exercise new
+delivery paths there too. Wrap work spawned during a wait in `HubCli.child/1`: Erlang's
+undefined-call handler is per process. If the old keg is gone and a runtime module is missing,
+the client names the module on stderr and exits instead of leaving a dead connection behind.
 
 ## How the hub fares in real sessions
 

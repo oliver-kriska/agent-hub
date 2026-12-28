@@ -37,7 +37,7 @@ defmodule HubMcpRouted do
 
   def main(socket, explicit, opts) do
     parent = self()
-    spawn_link(fn -> HubMcp.stdin_loop(parent) end)
+    spawn_link(HubCli.child(fn -> HubMcp.stdin_loop(parent) end))
     opts = Keyword.put(opts, :push, false)
     opts = if opts[:harness] == "opencode", do: Keyword.delete(opts, :listen), else: opts
     chain = HubProcs.chain()
@@ -171,7 +171,7 @@ defmodule HubMcpRouted do
     parent = self()
     keys = holder_keys(state.agy, listen?(state))
     opts = state.opts |> Keyword.put(:number, keys) |> Keyword.put(:notify, parent)
-    {pid, _} = spawn_monitor(fn -> HubMcp.serve(HubMcp.init(state.socket, state.plan, opts)) end)
+    {pid, _} = spawn_monitor(HubCli.child(fn -> HubMcp.serve(HubMcp.init(state.socket, state.plan, opts)) end))
     # `--takeover` is the first start's: a process connection started again (it ended) must
     # not take the name from the conversations that hold it with the secret it handed on
     %{state | holder: pid, opts: Keyword.delete(state.opts, :takeover)}
@@ -413,7 +413,7 @@ defmodule HubMcpRouted do
   # The plugin replays the set on reconnect. No mail or agent text crosses this pipe.
   def opencode_listen(socket, explicit) do
     parent = self()
-    spawn_link(fn -> stdin_loop(parent) end)
+    spawn_link(HubCli.child(fn -> stdin_loop(parent) end))
     chain = HubProcs.chain()
     with {:ok, agent} <- host("opencode", chain),
          nil <- HubCli.socket_path_error(socket),
@@ -574,7 +574,7 @@ defmodule HubMcpRouted do
           state = await_held(state)
           opts = state.opts |> Keyword.put(:number, keys) |> Keyword.put(:quiet, true) |> Keyword.delete(:takeover)
           opts = if state.secret, do: Keyword.put(opts, :secret, state.secret.()), else: opts
-          {pid, _} = spawn_monitor(fn -> HubMcp.serve(HubMcp.init(state.socket, state.plan, opts)) end)
+          {pid, _} = spawn_monitor(HubCli.child(fn -> HubMcp.serve(HubMcp.init(state.socket, state.plan, opts)) end))
           {pid, put_in(state.convs[number], pid)}
       end
 

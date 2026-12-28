@@ -387,34 +387,91 @@ defmodule HubCli do
   def preload do
     client_build()
 
-    # Include indirect calls (protocol implementations, socket drivers and errors),
-    # not the compiler or the rest of OTP. client_preload_test.exs removes the code
-    # path before the first attach, so a new dependency must work without the keg.
-    _ = :code.ensure_modules_loaded([
-      Access, Atom, Base, Calendar, Calendar.ISO, Calendar.UTCOnlyTimeZoneDatabase, Date, DateTime,
-      NaiveDateTime, Time, Float, Integer, List, Map, MapSet, Keyword, Range, Regex, String,
-      String.Break, String.Unicode, String.Chars, String.Chars.Atom, String.Chars.BitString,
-      String.Chars.Float, String.Chars.Integer, String.Chars.List, List.Chars, List.Chars.BitString,
-      Protocol, Enumerable, Enumerable.List, Enumerable.Map, Enumerable.MapSet, Enumerable.Range,
-      Enumerable.Function, Collectable, Collectable.BitString, Collectable.List, Collectable.Map,
-      Collectable.MapSet, File, File.Stat, File.Error, File.RenameError, Path, Port, Process,
-      GenServer, Task, Task.Supervised,
-      IO, IO.Stream, Enumerable.IO.Stream, StringIO, JSON, JSON.DecodeError, JSON.Encoder,
-      JSON.Encoder.Atom, JSON.Encoder.BitString, JSON.Encoder.Float, JSON.Encoder.Integer,
-      JSON.Encoder.List, JSON.Encoder.Map,
-      Exception, ArgumentError, RuntimeError, ErlangError, MatchError, FunctionClauseError,
-      CaseClauseError, KeyError, Protocol.UndefinedError, UndefinedFunctionError,
-      Inspect, Inspect.Algebra, Inspect.Opts, Inspect.Any, Inspect.Atom, Inspect.BitString,
-      Inspect.Float, Inspect.Integer, Inspect.List, Inspect.Map, Inspect.PID, Inspect.Port,
-      # Inspect.Atom uses Macro.inspect_atom/2 even for a plain :closed.
-      Inspect.Reference, Inspect.Tuple, Kernel, Macro, Code.Identifier, String.Tokenizer,
-      String.Tokenizer.ScriptSet, :elixir_config, :elixir_utils, :erl_posix_msg,
+    # A client's imports do not name the implementation a protocol will dispatch to,
+    # or the exception a rare error will raise. Read the exports without loading the
+    # compiler. Include every implementation and exception in this Elixir install.
+    dynamic =
+      for mod <- Application.spec(:elixir, :modules),
+          {:ok, {^mod, [exports: exports]}} = :beam_lib.chunks(:code.which(mod), [:exports]),
+          {:__impl__, 1} in exports or {:exception, 1} in exports,
+          do: mod
+
+    # client_preload_test.exs checks direct imports against the loaded set, then
+    # exercises indirect calls with no code path (including socket drivers and errors).
+    runtime = [
+      Access, Application, Atom, Base, Calendar, Calendar.ISO, Calendar.UTCOnlyTimeZoneDatabase,
+      Date, DateTime, NaiveDateTime, Time, Enum, Float, Integer, List, Map, MapSet, Keyword,
+      OptionParser, Range, Regex, Stream, String, String.Break, String.Unicode, String.Chars,
+      List.Chars, Protocol, Enumerable, Collectable, File, File.Stat, Path, Port, Process,
+      GenServer, System, Task, Task.Supervised, IO, IO.Stream, StringIO, JSON, JSON.Encoder,
+      Exception, Inspect, Inspect.Algebra, Inspect.Opts, Kernel,
+      # Inspect.Atom uses Macro.inspect_atom/2 even for a plain :closed. Compiled
+      # field accesses can call :elixir_erl_pass.no_parens_remote/2 at run time.
+      Macro, Code.Identifier, String.Tokenizer, String.Tokenizer.ScriptSet,
+      :elixir_config, :elixir_utils, :elixir_erl_pass, :erl_posix_msg,
+      :application, :binary, :code, :error_handler, :file, :io, :lists, :logger, :maps,
       # Even a Unix stream socket goes through local_udp:translate_ip/1 on connect.
       :calendar, :crypto, :gen_tcp, :inet, :inet_tcp, :local_tcp, :local_udp, :inet_parse, :prim_inet,
       :io_lib, :io_lib_format, :io_lib_pretty, :json, :re, :string, :unicode, :unicode_util,
       :filelib, :os, :rand, :sets, :shell, :timer, :erl_signal_handler, :gen_event
-    ])
+    ]
+    _ = :code.ensure_modules_loaded(runtime ++ dynamic)
+
+    if root = release_root() do
+      _ = Application.load(:crypto)
+      modules = Enum.flat_map([:kernel, :stdlib, :elixir, :crypto], &Application.spec(&1, :modules))
+      :persistent_term.put({HubCli, :release}, {root, :maps.from_keys(modules, true)})
+      :erlang.process_flag(:error_handler, HubCli)
+    end
     :ok
+  end
+
+  # The VM's undefined-call handler is per process. Install it inside the child,
+  # before a local rescue can turn a missing runtime module into an ordinary error.
+  def child(fun) do
+    if :persistent_term.get({HubCli, :release}, nil) do
+      fn ->
+        :erlang.process_flag(:error_handler, HubCli)
+        fun.()
+      end
+    else
+      fun
+    end
+  end
+
+  def undefined_function(mod, fun, args) do
+    check_module(mod)
+    :error_handler.undefined_function(mod, fun, args)
+  end
+
+  def undefined_lambda(mod, fun, args) do
+    check_module(mod)
+    :error_handler.undefined_lambda(mod, fun, args)
+  end
+
+  # Leave ordinary autoloads, missing functions and protocol fallback probes to OTP.
+  # Do not use Elixir here: the module we are looking for may itself be missing.
+  defp check_module(mod) do
+    {root, modules} = :persistent_term.get({HubCli, :release})
+    if is_map_key(modules, mod) and :code.ensure_loaded(mod) == {:error, :nofile} and
+         :file.read_file_info(root <> "/lib") == {:error, :enoent} do
+      gone(root, :erlang.atom_to_binary(mod))
+    end
+  end
+
+  # Never print arguments: they may contain the name's secret or a user's message.
+  defp gone(root, mod) do
+    detail = if mod, do: "cannot load #{mod}: ", else: ""
+    line = "hub: #{detail}the release this client ran from (#{root}) is gone, most likely " <>
+           "replaced by an upgrade; start the client again\n"
+    # As for a broken MCP pipe, do not wait forever for a host that stopped reading.
+    {_, ref} = spawn_monitor(fn -> :io.request(:standard_error, {:put_chars, :unicode, line}) end)
+    receive do
+      {:DOWN, ^ref, _, _, _} -> :ok
+    after
+      2_000 -> :ok
+    end
+    :erlang.halt(1, flush: false)
   end
 
   @doc """
@@ -443,9 +500,11 @@ defmodule HubCli do
       root = release_root()
 
       if root && not File.dir?(Path.join(root, "lib")) do
-        IO.write(:stderr, "hub: the release this client ran from (#{root}) is gone, most likely " <>
-          "replaced by an upgrade; start the client again\n")
-        :erlang.halt(1, flush_timeout: 5_000)
+        mod = case {reason, stack} do
+          {:undef, [{m, _, _, _} | _]} -> Atom.to_string(m)
+          _ -> nil
+        end
+        gone(root, mod)
       else
         :erlang.raise(kind, reason, stack)
       end
@@ -1555,7 +1614,7 @@ defmodule HubCli do
       end
     end
 
-    task = Task.async(run)
+    task = Task.async(child(run))
 
     # a warning git prints on stderr is not a path: of the absolute lines, the two answers
     case Task.yield(task, 2_000) || Task.shutdown(task, :brutal_kill) do

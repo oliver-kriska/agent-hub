@@ -19,7 +19,11 @@ defmodule Hub.ClientPreloadTest do
     File.mkdir_p!(Path.dirname(dir))
     File.cp_r!(@source, dir)
     script = Path.join(dir, "hub.exs")
-    [head, tail] = String.split(File.read!(script), "  def preload do\n")
+    # Stand in for a deleted keg, without moving the test runner's Erlang install.
+    source =
+      String.replace(File.read!(script), "to_string(:code.root_dir())", "System.user_home!()")
+
+    [head, tail] = String.split(source, "  def preload do\n")
 
     File.write!(script, [
       head,
@@ -29,7 +33,23 @@ defmodule Hub.ClientPreloadTest do
           false = :code.is_loaded(:elixir_compiler)
           false = :code.is_loaded(:compile)
           true = :code.set_path([])
-          :ok
+          case System.get_env("PROBE") do
+            nil -> :ok
+            "loaded" ->
+              modules = for {mod, _} <- :code.all_loaded(), do: Atom.to_string(mod)
+              IO.puts(JSON.encode!(modules))
+              System.halt(0)
+            mode ->
+              true = :code.delete(ArithmeticError)
+              miss = fn -> ArithmeticError.exception(message: "private argument") end
+              case mode do
+                "main" -> miss.()
+                "task" -> Task.await(Task.async(child(miss)))
+                "socket" ->
+                  spawn_monitor(child(miss))
+                  Process.sleep(:infinity)
+              end
+          end
         end
 
         defp load_before_upgrade do
@@ -46,7 +66,48 @@ defmodule Hub.ClientPreloadTest do
                stderr_to_stdout: true
              )
 
-    {:ok, ebin: ebin}
+    {:ok, ebin: ebin, beams: beams}
+  end
+
+  test "the wait keeps all client imports, exceptions and protocol implementations", %{
+    ebin: ebin,
+    beams: beams
+  } do
+    port = start(ebin, stand_in_path(), ~w(next), "loaded")
+    loaded = frame(port)
+    assert detached_status(port) == 0
+
+    # Kernel.ParallelCompiler.require is only for running from a checkout.
+    imports =
+      for beam <- Path.wildcard(Path.join(beams, "*.beam")),
+          {:ok, {_, [imports: imports]}} = :beam_lib.chunks(String.to_charlist(beam), [:imports]),
+          {mod, _, _} <- imports,
+          mod != Kernel.ParallelCompiler,
+          do: mod
+
+    dynamic =
+      for mod <- Application.spec(:elixir, :modules),
+          {:ok, {^mod, [exports: exports]}} = :beam_lib.chunks(:code.which(mod), [:exports]),
+          {:__impl__, 1} in exports or {:exception, 1} in exports,
+          do: mod
+
+    assert Inspect.MapSet in dynamic and ArithmeticError in dynamic
+    assert Enum.map(Enum.uniq(imports ++ dynamic), &Atom.to_string/1) -- loaded == []
+  end
+
+  test "a lost module in the main process or a child ends the client with one safe line", %{
+    ebin: ebin
+  } do
+    for mode <- ~w(main task socket) do
+      port = start(ebin, stand_in_path(), ~w(next), mode)
+      assert_receive {^port, {:data, {:eol, line}}}, child_wait_ms()
+      assert line =~ "hub: cannot load Elixir.ArithmeticError: the release"
+      assert line =~ "start the client again"
+      refute line =~ "private argument"
+      assert_receive {^port, {:exit_status, 0}}, child_wait_ms()
+      assert detached_status(port) == 1
+      refute_received {^port, {:data, _}}
+    end
   end
 
   test "every MCP tool, channel push and protocol error survives an upgrade", %{ebin: ebin} do
@@ -267,7 +328,7 @@ defmodule Hub.ClientPreloadTest do
     {port, sock}
   end
 
-  defp start(ebin, path, args) do
+  defp start(ebin, path, args, probe \\ nil) do
     argv = [
       "+S",
       "2:2",
@@ -311,13 +372,14 @@ defmodule Hub.ClientPreloadTest do
       "/usr/bin/env",
       "-i",
       "HOME=#{Path.dirname(ebin)}",
-      "RELEASE_ROOT=#{:code.root_dir()}",
+      "RELEASE_ROOT=#{Path.dirname(ebin)}",
       "PATH=/usr/bin:/bin",
       "CLAUDE_CODE_ENTRYPOINT=cli",
       "HUB_HOOK_DEBUG=#{path}.log",
       "ERL_CRASH_DUMP_SECONDS=0"
     ]
 
+    env = if probe, do: env ++ ["PROBE=#{probe}"], else: env
     {_, port} = detached_port(env ++ argv, cd: Path.dirname(ebin), line: 1_000_000)
     port
   end
