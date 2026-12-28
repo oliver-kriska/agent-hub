@@ -1623,6 +1623,7 @@ defmodule Hub.Conn do
          %{mode: :attached} = state
        ) do
     unless state.read_only, do: touch(state.ep.name)
+    front? = name == "inbox" and msg["front"] == true and Hub.Tools.waits?(name, msg["args"])
 
     reply =
       try do
@@ -1654,6 +1655,7 @@ defmodule Hub.Conn do
             {:reply, taken_over(state.ep), true}
 
           true ->
+            if front?, do: Hub.Presence.front(state.ep.name, ref)
             Hub.Tools.run(name, msg["args"] || %{}, state.ep)
         end
       rescue
@@ -1661,6 +1663,10 @@ defmodule Hub.Conn do
           Logger.error("hub tool #{tool_name(name)} failed: #{Exception.message(e)}")
           {:reply, "hub error handling #{tool_name(name)}" <> retry_if_busy(e), true}
       end
+
+    # Only an installed wait keeps its priority. This also clears it on a failed read.
+    if front? and not match?({:wait, _, _, _}, reply),
+      do: Hub.Presence.done_waiting(state.ep.name, ref)
 
     case reply do
       {:reply, text, error?} ->
@@ -1817,9 +1823,7 @@ defmodule Hub.Conn do
         timer = Process.send_after(self(), {tick, ref}, ms)
         Enum.each(List.wrap(then_dispatch), &Hub.dispatch_async/1)
         # a wait for anything new hears a new request: `agents` lists the name as waiting
-        # (`front`: the client says its session's own hook listens too, `Hub.Presence.waiting/3`)
-        if wait.type in [:any, :listen],
-          do: Hub.Presence.waiting(state.ep.name, ref, wait.type == :any and msg["front"] == true)
+        if wait.type in [:any, :listen], do: Hub.Presence.waiting(state.ep.name, ref)
 
         wait =
           if wait.type == :any do
@@ -2517,7 +2521,7 @@ defmodule Hub.Conn do
         "say_re" => true,
         "answer_also" => true,
         "status_wait" => true,
-        # an `inbox` that waits may say `front` (`Hub.Presence.waiting/3`): without this, a
+        # an `inbox` that waits may say `front` (`Hub.Presence.front/2`): without this, a
         # client whose session's hook listens lists the inbox and does not wait, as an older
         # hub would hand the same item to both
         "front_wait" => true,

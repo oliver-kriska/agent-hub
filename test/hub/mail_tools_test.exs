@@ -56,6 +56,201 @@ defmodule Hub.MailToolsTest do
 
   defp seen(n), do: [session: n, session_from: "hook"]
 
+  # Stop the inbox after SQLite returned its lines, before the socket installs the wait.
+  defp during_read(conn, sock, extra, fun) do
+    barrier = make_ref()
+    on_exit(fn -> :telemetry.detach(barrier) end)
+
+    :telemetry.attach(
+      barrier,
+      [:hub, :repo, :query],
+      fn _, _, meta, parent ->
+        if self() == conn and meta.source == "hub_calls" and meta.query =~ "$.if_idle" do
+          :telemetry.detach(barrier)
+          send(parent, barrier)
+
+          receive do
+            ^barrier -> :ok
+          after
+            5_000 -> :timeout
+          end
+        end
+      end,
+      self()
+    )
+
+    try do
+      wait(sock, "mine", extra)
+      assert_receive ^barrier, 2_000
+      fun.()
+    after
+      send(conn, barrier)
+    end
+  end
+
+  # Wait for the actual offer, independent of the order of connections in the registry.
+  defp queued_deadline(conn) do
+    eventually(fn ->
+      {:messages, messages} = Process.info(conn, :messages)
+
+      Enum.find_value(messages, fn
+        {:"$gen_call", _, {:offer, _, deadline, _}} -> deadline
+        _ -> nil
+      end)
+    end)
+  end
+
+  defp say_news do
+    {:ok, [line]} = Hub.say(%{from: %{name: "asker", kind: "session"}, body: "news"}, ["box"])
+    Hub.show_lines([line])
+    line
+  end
+
+  test "a waking line queued past its offer deadline stays unread for the next inbox" do
+    put_hub_env(offer_timeout_ms: 100)
+    attach("asker")
+    mine = attach("box")
+    [{conn, _}] = Registry.lookup(Hub.Presence, "box")
+    args = %{"wait_seconds" => 30, "new_only" => true}
+
+    line =
+      during_read(conn, mine, %{"args" => args}, fn ->
+        line = say_news()
+        deadline = queued_deadline(conn)
+        eventually(fn -> System.monotonic_time(:millisecond) > deadline end)
+        line
+      end)
+
+    await_dispatches()
+    refute Hub.line_shown_at(line)
+    send(conn, {:wait_expired, "mine"})
+    assert {"nothing new", false} = await_result(mine, "mine")
+    assert [%{"text" => "news"}] = inbox(mine)["lines"]
+    assert Hub.line_shown_at(line)
+    refute Map.has_key?(inbox(mine), "lines")
+  end
+
+  test "a front wait still reading its inbox takes a line without waking its own hook" do
+    attach("asker")
+    mine = attach("box", seen("claude:front-1"))
+    [{conn, _}] = Registry.lookup(Hub.Presence, "box")
+    hook = attach("box", seen("claude:front-1"))
+    other = attach("box", seen("claude:front-2"))
+    wait(hook, "hook", %{})
+    wait(other, "other", %{})
+    waits("box", 2)
+
+    during_read(conn, mine, %{"front" => true}, fn ->
+      say_news()
+      queued_deadline(conn)
+    end)
+
+    await_dispatches()
+    assert {text, false} = await_result(mine, "mine")
+    assert [%{"text" => "news"}] = JSON.decode!(text)["lines"]
+    assert {text, false} = await_result(other, "other")
+    assert [%{"text" => "news"}] = JSON.decode!(text)["lines"]
+    assert {:error, :timeout} = recv(hook, 100)
+  end
+
+  test "a request arriving during the front read goes only to that wait" do
+    asker = attach("asker")
+    mine = attach("box", seen("claude:front-1"))
+    [{conn, _}] = Registry.lookup(Hub.Presence, "box")
+    hook = attach("box", seen("claude:front-1"))
+    other = attach("box", seen("claude:front-2"))
+    wait(hook, "hook", %{})
+    wait(other, "other", %{})
+    waits("box", 2)
+
+    id =
+      during_read(conn, mine, %{"front" => true, "ack" => true}, fn ->
+        id = ask!(asker, "box")
+        queued_deadline(conn)
+        id
+      end)
+
+    assert {text, false} = await_result(mine, "mine")
+    assert [%{"call_id" => ^id}] = JSON.decode!(text)["requests"]
+    send_line(mine, %{"type" => "ack", "ref" => "mine"})
+    await_dispatches()
+    assert call(id).to_session == "claude:front-1"
+    assert {:error, :timeout} = recv(hook, 0)
+    assert {:error, :timeout} = recv(other, 0)
+  end
+
+  test "a front read that outlasts the offer leaves the line to the hook" do
+    put_hub_env(offer_timeout_ms: 100)
+    attach("asker")
+    mine = attach("box", seen("claude:front-1"))
+    [{conn, _}] = Registry.lookup(Hub.Presence, "box")
+    hook = attach("box", seen("claude:front-1"))
+    wait(hook, "hook", %{})
+    waits("box", 1)
+
+    during_read(conn, mine, %{"front" => true}, fn ->
+      say_news()
+      deadline = queued_deadline(conn)
+      put_hub_env(offer_timeout_ms: 5_000)
+      eventually(fn -> System.monotonic_time(:millisecond) > deadline end)
+    end)
+
+    assert {text, false} = await_result(hook, "hook")
+    assert [%{"text" => "news"}] = JSON.decode!(text)["lines"]
+    await_dispatches()
+    assert [{^conn, "mine"}] = Registry.lookup(Hub.Presence, {:front, "box"})
+    assert {:error, :timeout} = recv(mine, 0)
+  end
+
+  test "an immediate reply and a failed read drop only their own front; timeout ends the last" do
+    attach("asker")
+    mine = attach("box", seen("claude:front-1"))
+    [{conn, _}] = Registry.lookup(Hub.Presence, "box")
+    wait(mine, "first", %{"front" => true})
+    waits("box", 1)
+    assert [{^conn, "first"}] = Registry.lookup(Hub.Presence, {:front, "box"})
+
+    # Stored, but not offered to the first wait.
+    {:ok, [_]} = Hub.say(%{from: %{name: "asker", kind: "session"}, body: "stored"}, ["box"])
+    wait(mine, "found", %{"front" => true})
+    assert {text, false} = await_result(mine, "found")
+    assert [%{"text" => "stored"}] = JSON.decode!(text)["lines"]
+    caught_up(mine)
+    assert [{^conn, "first"}] = Registry.lookup(Hub.Presence, {:front, "box"})
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      Hub.repo().query!("CREATE TEMP TABLE hub_calls (id INTEGER)")
+
+      try do
+        wait(mine, "failed", %{"front" => true})
+        assert {_, true} = await_result(mine, "failed")
+      after
+        Hub.repo().query!("DROP TABLE temp.hub_calls")
+      end
+    end)
+
+    assert [{^conn, "first"}] = Registry.lookup(Hub.Presence, {:front, "box"})
+    send(conn, {:wait_expired, "first"})
+    assert {"inbox is empty", false} = await_result(mine, "first")
+    assert [] = Registry.lookup(Hub.Presence, {:front, "box"})
+  end
+
+  test "closing during the read drops the front without advertising a wait early" do
+    mine = attach("box", seen("claude:front-1"))
+    [{conn, _}] = Registry.lookup(Hub.Presence, "box")
+    monitor = Process.monitor(conn)
+
+    during_read(conn, mine, %{"front" => true}, fn ->
+      assert [{^conn, "mine"}] = Registry.lookup(Hub.Presence, {:front, "box"})
+      assert Hub.Presence.listening("box") == "none"
+      refute Hub.Presence.listened("box", "claude:front-1")
+      :gen_tcp.close(mine)
+    end)
+
+    assert_receive {:DOWN, ^monitor, :process, ^conn, _}, 2_000
+    eventually(fn -> Registry.lookup(Hub.Presence, {:front, "box"}) == [] end)
+  end
+
   describe "a wait beside the session's own listener (front)" do
     setup do
       hook = attach("box", seen("claude:front-1"))

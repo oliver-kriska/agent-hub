@@ -230,15 +230,14 @@ defmodule Hub.Presence do
   end
 
   @doc """
-  The calling connection waits for anything new for `name` (its `ref`). `front`: an `inbox`
-  the session's agent sits in, beside that session's own background listener (a Claude Code
-  hook): it is offered each item first, and alone when it takes it (`offer_each/4`), so the
-  listener does not wake the session for what it is reading already.
+  Give an agent's `inbox` priority over its own hook before the first read. An offer can
+  queue behind that read, and `offer_each/4` takes its snapshot before it queues the offer.
+  This does not count as listening until the connection installs the wait (`waiting/2`).
   """
-  def waiting(name, ref, front? \\ false) do
-    if front?, do: Registry.register(__MODULE__, {:front, name}, ref)
-    Registry.register(__MODULE__, {:waiting, name}, ref)
-  end
+  def front(name, ref), do: Registry.register(__MODULE__, {:front, name}, ref)
+
+  @doc "The calling connection waits for anything new for `name` (its `ref`)."
+  def waiting(name, ref), do: Registry.register(__MODULE__, {:waiting, name}, ref)
 
   @doc "That wait ended."
   def done_waiting(name, ref) do
@@ -800,7 +799,7 @@ defmodule Hub.Presence do
   defp offer_each(name, event, which, to) do
     # One connection at a time, each with its own deadline: a connection stalled on the
     # database does not make the next one (often idle) drop the offer as late.
-    # Those with a `front` wait (`waiting/3`) come first; when one took the item, the other
+    # Those with a `front` wait (`front/2`) come first; when one took the item, the other
     # connections of its session are not offered it (`beside_front?/3`).
     fronts = if which == :waiting, do: MapSet.new(), else: front_pids(name)
     conns = Enum.sort_by(lookup(name), fn {pid, _v} -> not MapSet.member?(fronts, pid) end)
