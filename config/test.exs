@@ -56,4 +56,6 @@ config :hub, :hub,
   idle_told_ms: 15_000,
   reconcile_on_boot: false,
   tail_poll_ms: 100,
-  gone_check_ms: false
+  gone_check_ms: false,
+  # a session under a new name: its askers are told at once, not a minute later
+  renamed_after_ms: 0

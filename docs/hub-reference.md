@@ -235,7 +235,9 @@ started in another tmux window, is not one: it becomes `cli-$USER` and says why.
     a request not bound to its number fails and its asker is told; a call it asked without a
     number is withdrawn, and an answer to one is dropped; lines it had not seen are dropped.
   - The same session in a new process (`claude --resume`, `codex resume`) is not another
-    session: it keeps all of it.
+    session: with the name back, it keeps all of it. When another session has taken the name
+    meanwhile, it comes back under another one (`X-claude-2`); see
+    [A session that comes back under another name](#a-session-that-comes-back-under-another-name).
   - A folder name not seen for 90 days is forgotten: ten minutes after
     its start and once a day, the hub removes its record when nothing holds it (no
     connection, its agent process gone), no call to or from it is open, no answer waits to be
@@ -2161,6 +2163,37 @@ down is never told, and after a hub restart it knows of no ended session until o
 again, so until then neither this notice, nor the `ask` line, nor `previous_session`
 appears.
 
+### A session that comes back under another name
+
+A resumed session (`claude --resume`) gets its folder name back if nobody took it meanwhile.
+Otherwise it comes back as, say, `X-claude-2`; it can also have been given another name. What
+is bound to it stays under the old name, and only that name opens it: a name has a secret, a
+session number is only what a client says. So the hub moves nothing and says where it is.
+
+Its `inbox` says it once per call, under `previous_session` (a waiting `inbox` ends with it),
+and `whoami` each time, under `waiting_elsewhere`:
+
+```text
+Under X-claude, a name this conversation had: 1 request to answer (call 12) and 1 answer to a call of yours (call 13). In a shell of this session, `hub --as X-claude status N` shows one and `hub --as X-claude answer N "TEXT"` answers one.
+```
+
+- Both commands take one call each and leave the rest under that name alone. An answer read
+  this way, once `inbox` has named it, counts as handed back.
+- Do not use `hub --as X-claude inbox` for it: that also takes the requests that wait there
+  for the session that has the name now.
+- `answer` and `status` under the new name refuse such a call and give the command.
+- The session that asked an open request is told the new name once, about a minute after the
+  session is back, in a [quiet line](#speaking-on-the-hub-yourself-hub-say): what it sends to
+  the old name reaches another session, or nobody. It is told again only when that name changes
+  too. The hub goes by the session number the client gives, and the line says so.
+- A note on the call, or its withdrawal, is not brought to the new name;
+  `hub --as X-claude status N` shows both.
+- An answer that comes while the session already waits under its new name does not end that
+  wait: its next `inbox` or `whoami` names it.
+- The hub knows a session again only by its number. A connection that gives none gets none of
+  this: an Amp thread in a terminal when it attaches, or `hub --as NAME mcp` without
+  `--harness`.
+
 ## A note on an open call
 
 The caller can add to a request it already sent, while it is still open. Calls 1 and 2
@@ -2221,9 +2254,12 @@ What to use:
     line after one of its turn's next tool calls, a subagent's not counted, or is woken with it
     once it sits idle.
   - **Anything else:** it is a quiet line, as above. So it is for a session of another harness or
-    one with `--push`, one that does not listen, one with a question open to its user or a shell
-    command running, and whenever the hub cannot tell. `say` tells you which, and
-    `status ID` says why the line still waits.
+    one with `--push`, one that does not listen or is not connected, one with a question open to
+    its user or a shell command running, and whenever the hub cannot tell. `say` tells you why it
+    waits, in one and the same sentence for another harness, `--push` and not listening: nothing
+    there can tell the hub whether the session sits idle. `status ID` says why it still waits.
+  - **Later:** the line can still wake its receiver. Once a Claude Code session listens through the
+    hub hooks and sits idle, it is woken with a line that waited, unless it was shown it before.
   - **How the hub knows:** the session's listener reads the file that
     [the reminder](#an-idle-claude-code-session-the-hub-hooks-opt-in) uses, only when such a line waits, and again just
     before it prints the line. That is what the file said at that moment: a turn that begins

@@ -2413,6 +2413,13 @@ defmodule Hub.Conn do
 
       Hub.Presence.register(ep.name, push?, kinds, number, view)
       Hub.Numbers.named(number.number, ep.name)
+
+      # what lives on under a name says which name its session has now; one command given
+      # another name (`hub --as OLD status N`) does not
+      session = Hub.Numbers.of(ep)
+
+      if msg["role"] in ["mcp", "listener"] and ep.kind == "session" and is_binary(session),
+        do: Hub.renamed_async(ep.name, session)
     end
 
     # A takeover that committed between our claim and our presence found nobody to tell.

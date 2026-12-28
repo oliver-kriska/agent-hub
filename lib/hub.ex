@@ -1944,7 +1944,8 @@ defmodule Hub do
   """
   def answer(call_id, answerer, text, opts \\ []) do
     with {:ok, call} <- get_call(call_id),
-         true <- call.to_name == answerer || {:error, not_addressed(call, answerer)},
+         true <-
+           call.to_name == answerer || {:error, not_addressed(call, answerer, opts[:session])},
          :ok <- not_line(call, "it takes no answer"),
          {:ok, text} <- text(text, "the answer"),
          :ok <- size(text),
@@ -1982,6 +1983,15 @@ defmodule Hub do
       end
     end
   end
+
+  # the same conversation, under the name it had when it took the call (`elsewhere/3`)
+  defp not_addressed(%Call{to_session: session} = c, me, session)
+       when is_binary(session) and c.from_name != me,
+       do:
+         "call #{c.id} is not addressed to #{me}: this conversation has it under #{c.to_name}. " <>
+           "Answer it under that name: `hub --as #{c.to_name} answer #{c.id} \"TEXT\"`"
+
+  defp not_addressed(%Call{} = c, me, _session), do: not_addressed(c, me)
 
   defp not_addressed(%Call{} = c, me) do
     if c.from_name == me,
@@ -4393,6 +4403,233 @@ defmodule Hub do
   end
 
   @doc """
+  What waits for session `number` under another name than `name`, oldest call first: open
+  requests bound to it (`{:request, call}`) and answers to its calls not handed back
+  (`{:answer, call}`).
+
+  A conversation can come back under another name: another session took its folder name, or it
+  was given one. Its mail stays under the old name, whose secret it takes to read and answer
+  it (the number alone is only what a client states), so its new name's `inbox` says that it
+  is there, once per call (`unlisted: true`), and `whoami` each time. Left out: a name a
+  connection of the session is present under now, which gets it; and a child's
+  (`Hub.Numbers.child?/1`).
+  """
+  def elsewhere(name, number, opts \\ [])
+  def elsewhere(_name, nil, _opts), do: []
+
+  def elsewhere(name, number, opts) do
+    if Hub.Numbers.child?(number) do
+      []
+    else
+      names = Enum.uniq([name | Hub.Presence.names_of(number)])
+      unlisted = if opts[:unlisted], do: &not_listed_elsewhere(&1, name, number), else: & &1
+
+      requests =
+        repo().all(
+          unlisted.(
+            from c in Call,
+              as: :call,
+              where:
+                c.to_session == ^number and c.to_name not in ^names and
+                  c.status in ^Call.open_statuses(),
+              order_by: c.id,
+              limit: 50
+          )
+        )
+
+      answers =
+        repo().all(
+          unlisted.(
+            from c in Call,
+              as: :call,
+              where:
+                c.from_session == ^number and c.from_name not in ^names and
+                  c.status in ^Call.closed_statuses() and is_nil(c.answer_delivered_at),
+              order_by: c.id,
+              limit: 50
+          )
+        )
+        |> Enum.reject(&held_answer?(&1.id))
+
+      Enum.sort_by(
+        Enum.map(requests, &{:request, &1}) ++ Enum.map(answers, &{:answer, &1}),
+        fn {_, c} -> c.id end
+      )
+    end
+  end
+
+  # Not listed to this name, as it is now: a late answer comes after the expiry was listed
+  # (`close_late/3`), and one more new name may be another conversation's.
+  defp not_listed_elsewhere(query, name, number) do
+    from c in query,
+      where:
+        not exists(
+          from e in Event,
+            where:
+              e.call_id == parent_as(:call).id and e.kind == "elsewhere_listed" and
+                fragment("json_extract(?, '$.session')", e.meta) == ^number and
+                fragment("json_extract(?, '$.name')", e.meta) == ^name and
+                (is_nil(parent_as(:call).answered_at) or
+                   e.inserted_at >= parent_as(:call).answered_at),
+            select: 1
+        )
+  end
+
+  @doc """
+  Whether the answer to `call`, read just now by session `number`, is one its `inbox` named as
+  waiting under another name (`elsewhere/3`): this read is then how it was handed back.
+  """
+  def read_elsewhere?(%Call{answer_delivered_at: nil, from_session: number} = call, number)
+      when is_binary(number) do
+    call.status in Call.closed_statuses() and not held_answer?(call.id) and
+      repo().exists?(
+        from e in Event,
+          where:
+            e.call_id == ^call.id and e.kind == "elsewhere_listed" and
+              fragment("json_extract(?, '$.session')", e.meta) == ^number
+      )
+  end
+
+  def read_elsewhere?(_call, _number), do: false
+
+  @doc "The answer was read with `status` by the session that waits for it: it is handed back."
+  def answer_read(%Call{from_session: number} = call),
+    do: mark_answer_delivered(call, %{"how" => "status", "session" => number})
+
+  @doc """
+  `renamed/3` in a task: called from a connection, which must not wait on it. After a restart of
+  the hub a session's connections come back one by one, so it looks again a minute later
+  (`renamed_after_ms`) before it tells anyone.
+  """
+  def renamed_async(name, number) do
+    after_ms = Keyword.get(config(), :renamed_after_ms, 60_000)
+
+    if Process.whereis(Hub.TaskSup),
+      do: Task.Supervisor.start_child(Hub.TaskSup, fn -> renamed(name, number, after_ms) end)
+
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc """
+  Session `number` runs under `name` now. The session that asked each open request it has under
+  another name (`elsewhere/3`) is told so, once, in one quiet line for its calls to that
+  session: what it sends to the old name reaches another session, or nobody. Told again only
+  when the name it was told last is not the session's any more, the first name included.
+  Only an asker that is a live session's name: a line reaches no other kind.
+  """
+  def renamed(name, number, after_ms \\ 0) when is_binary(number) do
+    slot = {:renamed, number, name}
+
+    if untold(name, number) != [] and take_slot(slot) do
+      try do
+        if after_ms > 0, do: Process.sleep(after_ms)
+
+        if name in Hub.Presence.names_of(number) do
+          untold(name, number)
+          |> Enum.group_by(&{&1.from_name, &1.from_session, &1.to_name})
+          |> Enum.each(fn {asker, calls} -> tell_renamed(asker, calls, name, number) end)
+        end
+      after
+        :ets.delete(Hub.Leases, slot)
+      end
+    end
+
+    :ok
+  rescue
+    e -> Logger.error("hub: telling the askers of #{name} failed: #{Exception.message(e)}")
+  end
+
+  # The number is only what a client states: one that attaches under name after name with
+  # another's number gets no more than this many lines to an asker of each call.
+  @renamed_lines 5
+
+  # The session's open requests whose askers have its name wrong: sent to another name and
+  # not told of this one, or sent to this one and told another since.
+  defp untold(name, number) do
+    moved = for {:request, c} <- elsewhere(name, number), do: c
+
+    same =
+      repo().all(
+        from c in Call,
+          where:
+            c.to_session == ^number and c.to_name == ^name and
+              c.status in ^Call.open_statuses(),
+          order_by: c.id,
+          limit: 50
+      )
+
+    ids = Enum.map(moved ++ same, & &1.id)
+
+    told =
+      repo().all(
+        from e in Event,
+          where: e.call_id in ^ids and e.kind == "renamed",
+          order_by: e.id,
+          select: {e.call_id, fragment("json_extract(?, '$.name')", e.meta)}
+      )
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    Enum.filter(moved ++ same, fn c ->
+      names = Map.get(told, c.id, [])
+      List.last(names, c.to_name) != name and length(names) < @renamed_lines
+    end)
+  end
+
+  defp tell_renamed({asker, session, old}, calls, name, number) do
+    with {:ok, %{kind: "session"}} <- resolve(asker) do
+      ids = Enum.map(calls, & &1.id)
+
+      {which, them} =
+        if match?([_], ids),
+          do: {"your call #{hd(ids)}", "it"},
+          else: {"your calls #{Enum.join(ids, ", ")}", "them"}
+
+      head =
+        "From the hub, not written by #{name}: the session that has #{which} to #{old} runs as "
+
+      by = "by the session number its client gives"
+
+      body =
+        if name == old,
+          do: head <> "#{name} again, #{by}. Use that name to write to it.",
+          else:
+            head <>
+              "#{name} now, #{by}. It keeps #{them} and can still answer; do not send #{them} " <>
+              "again. To write to that session use #{name}: #{old} is another session's name " <>
+              "now or nobody's, and a `note` on #{them} does not reach it."
+
+      repo().transaction(fn ->
+        line =
+          repo().insert!(%Call{
+            from_name: name,
+            from_kind: "session",
+            from_via: "hub",
+            from_session: number,
+            to_name: asker,
+            to_kind: "session",
+            to_session: session,
+            body: body,
+            status: "said",
+            deadline_at: DateTime.add(DateTime.utc_now(), @line_listed_s, :second)
+          })
+
+        meta = %{to: asker, hop: 1, timeline: true, quiet: true}
+        insert_event(repo(), line.id, "line", system("hub"), body, meta)
+
+        for id <- ids,
+            do:
+              insert_event(repo(), id, "renamed", system("hub"), nil, %{
+                session: number,
+                name: name,
+                line: line.id
+              })
+      end)
+    end
+  end
+
+  @doc """
   The open calls `from_name` made to `to_name` that went to a session of it known to have
   ended (`Hub.Numbers.ended?/1`: moved or gone) and that nothing serves now, while another
   session of it is online (it has a new session): their ids.
@@ -5622,7 +5859,8 @@ defmodule Hub do
   not yet handed back, capped at about 1 MB (answers first), and the notices listed once
   (withdrawn requests, its own calls undelivered, lines to it). Nothing is marked: call
   `taken/1` once the reply reached the client. What it lists as new, `mail/3` counts: keep the
-  two in step.
+  two in step, but for `elsewhere`: what waits under another name is not this name's mail, only
+  said here once (`elsewhere/3`).
   """
   def inbox(name, number \\ nil) do
     requests =
@@ -5664,6 +5902,8 @@ defmodule Hub do
       held: unseen_held(name, number),
       not_running: unseen_not_running(name, number),
       previous: if(child?, do: [], else: previous_answers(name, number)),
+      elsewhere: elsewhere(name, number, unlisted: true),
+      elsewhere_to: name,
       lines: lines,
       notes: Enum.filter(notes, &MapSet.member?(listed, &1.call_id)),
       more: more?,
@@ -5675,13 +5915,18 @@ defmodule Hub do
   What has waited for session `number` of `name` for `older_s` seconds or more, read only:
   `%{requests: [{id, from}], answers: [id], lines: count}`. A session that works through hub
   tools and hears no push learns of it with its next tool result (`Hub.Tools.run/3`).
+  `own?`: only what is bound to the session, for one that reads under a name it lost.
   """
-  def waiting_mail(name, number, older_s \\ 10) do
+  def waiting_mail(name, number, older_s \\ 10, own? \\ false) do
     before = DateTime.add(now(), -older_s, :second)
+
+    of_session = fn query, field ->
+      if own?, do: bound(query, field, number, true), else: by_number(query, field, number, name)
+    end
 
     requests =
       repo().all(
-        from c in by_number(Call, :to_session, number, name),
+        from c in of_session.(Call, :to_session),
           where: c.to_name == ^name and c.status == "pending" and c.inserted_at < ^before,
           order_by: c.id,
           limit: @mail_rows,
@@ -5690,7 +5935,7 @@ defmodule Hub do
 
     answers =
       repo().all(
-        from c in by_number(Call, :from_session, number, name),
+        from c in of_session.(Call, :from_session),
           where:
             c.from_name == ^name and c.status in ^Call.closed_statuses() and
               is_nil(c.answer_delivered_at) and c.answered_at < ^before,
@@ -5705,7 +5950,7 @@ defmodule Hub do
         do: 0,
         else:
           repo().aggregate(
-            from(c in by_number(unseen_lines_query(now(), :loud), :to_session, number, name),
+            from(c in of_session.(unseen_lines_query(now(), :loud), :to_session),
               where: c.to_name == ^name and c.inserted_at < ^before
             ),
             :count
@@ -5978,6 +6223,12 @@ defmodule Hub do
 
     Enum.each(Map.get(batch, :previous, []), fn c ->
       log(c.id, "previous_listed", system("inbox"), nil, %{session: c.from_session})
+    end)
+
+    Enum.each(Map.get(batch, :elsewhere, []), fn {side, c} ->
+      session = if side == :request, do: c.to_session, else: c.from_session
+      meta = %{session: session, name: batch[:elsewhere_to]}
+      log(c.id, "elsewhere_listed", system("inbox"), nil, meta)
     end)
 
     Enum.each(Map.get(batch, :reminded, []), fn c ->

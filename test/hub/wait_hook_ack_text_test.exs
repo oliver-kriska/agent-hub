@@ -59,6 +59,12 @@ defmodule Hub.WaitHookAckTextTest do
              quiet
            ]
 
+    # the hub names each call that waits under another name once: no box's line is dropped
+    [one, two] = for n <- 1..2, do: %{"previous_session" => "Under old: call #{n}."}
+
+    assert HubHeld.merge_all([one, two, one])["previous_session"] ==
+             "Under old: call 1. Under old: call 2."
+
     items = JSON.encode!(%{"requests" => [%{"call_id" => 5, "from" => "x", "request" => "r"}]})
 
     assert WaitHook.header(items, "w", [], false, {3, :quiet}, nil) =~

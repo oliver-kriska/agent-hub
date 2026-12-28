@@ -3844,6 +3844,8 @@ defmodule Hub.WaitHookTest do
       dir =
         start_hook(["--as", "reader", "wait-hook", "--rearm"],
           pair: ["--as", "reader", "wait-hook"],
+          # another session: the one before would be told of its mail under "told"
+          pair_input: input("s-2"),
           input: tool.("Bash")
         )
 
@@ -4199,7 +4201,9 @@ defmodule Hub.WaitHookTest do
       dir =
         start_hook(["--as", "older", "wait-hook"],
           pair: ["--as", "older", "wait-hook", "--rearm"],
-          pair_input: after_tool("Poll"),
+          # another session: the one before would be told of its mail under "seen"
+          input: input("s-2"),
+          pair_input: after_tool("Poll", %{"session_id" => "s-2"}),
           marked: true
         )
 

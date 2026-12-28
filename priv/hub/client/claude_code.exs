@@ -1257,8 +1257,9 @@ defmodule HubHeld do
 
     texts = for %{"text" => t} <- boxes, is_binary(t), do: t
 
-    # the line about a previous session's answers: the latest one (the hub says it once)
-    previous = for %{"previous_session" => p} when is_binary(p) <- boxes, do: p
+    # what waits for a previous session, or under a name the session had: the hub says each
+    # call once, so each box's line, once
+    previous = Enum.uniq(for %{"previous_session" => p} when is_binary(p) <- boxes, do: p)
     # what a session's wake cap held, each line once (a box kept whole keeps its line)
     caps = Enum.uniq(for %{"wake_cap" => w} when is_binary(w) <- boxes, do: w)
     # the hub's reminder, with quiet lines kept here along (never kept itself, `WaitHook`)
@@ -1267,7 +1268,9 @@ defmodule HubHeld do
     lists
     |> Map.reject(fn {_, v} -> v == [] end)
     |> Map.merge(if note = note(boxes), do: %{"note" => note}, else: %{})
-    |> Map.merge(if previous != [], do: %{"previous_session" => List.last(previous)}, else: %{})
+    |> Map.merge(
+      if previous != [], do: %{"previous_session" => Enum.join(previous, " ")}, else: %{}
+    )
     |> Map.merge(if caps != [], do: %{"wake_cap" => Enum.join(caps, "; ")}, else: %{})
     |> Map.merge(if reminder, do: %{"reminder" => reminder}, else: %{})
     |> Map.merge(if texts != [], do: %{"text" => Enum.join(texts, "\n\n")}, else: %{})

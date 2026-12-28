@@ -908,8 +908,10 @@ defmodule Hub.Tools do
 
   # the tool's own work is done: a failed read here only leaves the hint out
   defp mail_waiting(ep) do
+    lost? = lost_name?(ep)
+
     %{requests: requests, answers: answers, lines: lines} =
-      Hub.waiting_mail(ep.name, Hub.Numbers.of(ep))
+      Hub.waiting_mail(ep.name, Hub.Numbers.of(ep), 10, lost?)
 
     [
       if(requests != [],
@@ -927,8 +929,15 @@ defmodule Hub.Tools do
     ]
     |> Enum.reject(&is_nil/1)
     |> case do
-      [] -> ""
-      parts -> "\nWaiting for you on the hub: #{Enum.join(parts, "; ")}. Call `inbox` to read it."
+      [] ->
+        ""
+
+      parts when lost? ->
+        "\nWaiting for you under #{ep.name}: #{Enum.join(parts, "; ")}. " <>
+          "`#{under(ep.name)} status N` shows one."
+
+      parts ->
+        "\nWaiting for you on the hub: #{Enum.join(parts, "; ")}. Call `inbox` to read it."
     end
   rescue
     e in [DBConnection.ConnectionError, Exqlite.Error] ->
@@ -937,6 +946,16 @@ defmodule Hub.Tools do
   end
 
   defp more_than(list, n), do: if(length(list) > n, do: " and more", else: "")
+
+  # A session that acts under a folder or pane name recorded as another session's: it answers
+  # what it took under that name before (`elsewhere_text/1`), and the rest there is not its.
+  defp lost_name?(%Endpoint{name_source: from, agent_session: recorded, agent_key: key} = ep)
+       when from in @chosen and is_binary(recorded) do
+    number = Hub.Numbers.of(ep)
+    is_binary(number) and number != recorded and ep.number_key != key
+  end
+
+  defp lost_name?(_ep), do: false
 
   def handle("whoami", _args, ep) do
     {:reply,
@@ -956,6 +975,13 @@ defmodule Hub.Tools do
        )
      )
      |> then(&Map.merge(&1, number_view(ep)))
+     # each time, where `inbox` says it once
+     |> then(fn view ->
+       case Hub.elsewhere(ep.name, Hub.Numbers.of(ep)) do
+         [] -> view
+         left -> Map.put(view, :waiting_elsewhere, elsewhere_text(left))
+       end
+     end)
      # the Amp desktop thread this name is bound to: its plugin listens per thread only then
      |> then(&if(t = Hub.AgentProc.thread(ep.agent_key), do: Map.put(&1, :thread, t), else: &1))
      |> Jason.encode!(), false}
@@ -1213,6 +1239,7 @@ defmodule Hub.Tools do
            via: ep.harness || "session",
            status: if(args["status"] == "failed", do: "failed", else: "answered"),
            also: also,
+           session: Hub.Numbers.of(ep),
            dispatch: :async
          ) do
       {:ok, call} ->
@@ -1808,6 +1835,7 @@ defmodule Hub.Tools do
         status_reply(view, c, ep, reason)
 
       %Call{from_name: from, to_name: to} = c when ep.name in [from, to] ->
+        c = if reason == :plain, do: read_elsewhere(c, ep), else: c
         notes = Hub.notes([c.id])
 
         view =
@@ -1854,10 +1882,40 @@ defmodule Hub.Tools do
 
         reply
 
-      _ ->
-        {:reply, "no call #{args["call_id"]} of yours", true}
+      other ->
+        {:reply, "no call #{args["call_id"]} of yours" <> had_under(other, ep), true}
     end
   end
+
+  # `status N` is the command a session was given for an answer left under a name it had
+  # (`elsewhere_text/1`): reading it hands it back, and the reply says so
+  defp read_elsewhere(%Call{from_name: name} = c, %{name: name} = ep) do
+    if Hub.read_elsewhere?(c, Hub.Numbers.of(ep)) do
+      Hub.answer_read(c)
+      Hub.repo().get!(Call, c.id)
+    else
+      c
+    end
+  end
+
+  defp read_elsewhere(c, _ep), do: c
+
+  # a call of this conversation from the time it had another name
+  defp had_under(%Call{from_session: n, to_session: m} = c, ep) do
+    number = Hub.Numbers.of(ep)
+
+    case is_binary(number) && number do
+      ^n -> under_other_name(c, c.from_name)
+      ^m -> under_other_name(c, c.to_name)
+      _ -> ""
+    end
+  end
+
+  defp had_under(_other, _ep), do: ""
+
+  defp under_other_name(c, name),
+    do:
+      " under this name; this conversation has it under #{name}: `#{under(name)} status #{c.id}`"
 
   defp status_reply(view, c, ep, :plain) do
     view =
@@ -2078,7 +2136,7 @@ defmodule Hub.Tools do
       inbox.requests == [] and inbox.answers == [] and inbox.cancelled == [] and
         Map.get(inbox, :undelivered, []) == [] and loud_lines(inbox) == [] and
         Map.get(inbox, :held, []) == [] and Map.get(inbox, :not_running, []) == [] and
-        Map.get(inbox, :previous, []) == []
+        Map.get(inbox, :previous, []) == [] and Map.get(inbox, :elsewhere, []) == []
 
     quiet = length(Map.get(inbox, :lines, []))
 
@@ -2164,6 +2222,7 @@ defmodule Hub.Tools do
       answers != [] or cancelled != [] or Map.get(inbox, :undelivered, []) != [] or
         loud_lines(inbox) != [] or Map.get(inbox, :held, []) != [] or
         Map.get(inbox, :not_running, []) != [] or Map.get(inbox, :previous, []) != [] or
+        Map.get(inbox, :elsewhere, []) != [] or
         Enum.any?(requests, &new_request?(&1, since)) or
         Enum.any?(Map.get(inbox, :notes, []), &(not &1.shown))
 
@@ -2516,7 +2575,8 @@ defmodule Hub.Tools do
   defp own_new?(inbox),
     do:
       inbox.answers != [] or Map.get(inbox, :undelivered, []) != [] or
-        Map.get(inbox, :not_running, []) != [] or Map.get(inbox, :previous, []) != []
+        Map.get(inbox, :not_running, []) != [] or Map.get(inbox, :previous, []) != [] or
+        Map.get(inbox, :elsewhere, []) != []
 
   # A wait's batch (`wait_since` set, nil for a wait without `since`) marks a request handed
   # over before this wait and still open: it rides along with what is new and is listed again,
@@ -2617,7 +2677,7 @@ defmodule Hub.Tools do
     notes = Map.get(b, :notes, [])
     undelivered = Map.get(b, :undelivered, [])
     not_running = Map.get(b, :not_running, [])
-    previous = Map.get(b, :previous, [])
+    previous = previous_text(Map.get(b, :previous, []), Map.get(b, :elsewhere, []))
     held = Map.get(b, :held, [])
     lines = Map.get(b, :lines, [])
     more_lines? = Map.get(b, :more_lines, false)
@@ -2721,21 +2781,64 @@ defmodule Hub.Tools do
         do: %{not_running: Enum.map(not_running, &not_running_view/1)},
         else: %{}
     )
-    |> Map.merge(
-      if previous != [],
-        do: %{
-          previous_session:
-            "answers owed to an ended session of this label: " <>
-              Enum.map_join(previous, ", ", & &1.id) <> " (`status N`)"
-        },
-        else: %{}
-    )
+    |> Map.merge(if(previous != "", do: %{previous_session: previous}, else: %{}))
     |> Map.merge(if lines != [], do: %{lines: Enum.map(lines, &line_view/1)}, else: %{})
     |> Map.merge(if held != [], do: %{held: Enum.map(held, &held_item/1)}, else: %{})
     |> Map.merge(wake_cap_notice(Map.get(b, :wake_cap)))
     |> Map.merge(reminder_view(b))
     |> Jason.encode!()
   end
+
+  # One key for both: every client shows `previous_session` as it is, also one of an earlier
+  # release, which would drop a key it does not know from a box it kept.
+  defp previous_text([], elsewhere), do: elsewhere_text(elsewhere)
+
+  defp previous_text(previous, elsewhere) do
+    owed =
+      "answers owed to an ended session of this label: " <>
+        Enum.map_join(previous, ", ", & &1.id) <> " (`status N`)"
+
+    if elsewhere == [], do: owed, else: owed <> ". " <> elsewhere_text(elsewhere)
+  end
+
+  # What waits for this conversation under another name (`Hub.elsewhere/3`), a sentence for each
+  # name, with the commands that read and answer one call. Never `inbox`: under a name another
+  # session holds now it also takes what waits there for that one.
+  defp elsewhere_text(elsewhere) do
+    elsewhere
+    |> Enum.group_by(fn
+      {:request, c} -> c.to_name
+      {:answer, c} -> c.from_name
+    end)
+    |> Enum.sort()
+    |> Enum.map_join(" ", fn {name, items} ->
+      requests = for {:request, c} <- items, do: c.id
+      answers = for {:answer, c} <- items, do: c.id
+
+      what =
+        [
+          counted_ids(requests, "request to answer", "requests to answer"),
+          counted_ids(answers, "answer to a call of yours", "answers to calls of yours")
+        ]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.join(" and ")
+
+      "Under #{name}, a name this conversation had: #{what}. In a shell of this session, " <>
+        "`#{under(name)} status N` shows one" <>
+        if(requests == [],
+          do: ".",
+          else: " and `#{under(name)} answer N \"TEXT\"` answers one."
+        )
+    end)
+  end
+
+  defp counted_ids([], _one, _many), do: nil
+  defp counted_ids([id], one, _many), do: "1 #{one} (call #{id})"
+
+  defp counted_ids(ids, _one, many),
+    do: "#{length(ids)} #{many} (calls #{Enum.join(ids, ", ")})"
+
+  defp under(name), do: "hub#{as(name)}"
 
   # Once per hold, in the batch that ends it: a statement of what the hub did, nothing to do.
   defp wake_cap_notice(notice) do
