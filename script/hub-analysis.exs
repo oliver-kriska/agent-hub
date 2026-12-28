@@ -1,5 +1,5 @@
 # How the hub's deliveries fared in the sessions they went to: a tool for someone who works on
-# the hub. It joins the ledger with Claude Code's transcripts and the hub's log, and reads only:
+# the hub. It reads the ledger and the hub's log. Only --projects adds Claude Code transcripts:
 #
 #   mix run --no-start script/hub-analysis.exs [--since TIME] [--until TIME] [--session WHICH]
 #       [--db FILE] [--log DIR] [--projects DIR] [--json]
@@ -7,10 +7,11 @@
 #   --since, --until   a date (UTC; --until takes that whole day) or an ISO 8601 time with an
 #                      offset; the last 24 hours by default
 #   --session          one session: its id, the id's start, or a hub name it had
-#   --db               the ledger, a copy or the live file (the installed hub's by default,
-#                      HUB_HOME's when set)
+#   --db               the installed ledger in place (HUB_HOME's when set) or a test ledger
 #   --log              the folder of the hub's log (`logs` beside the ledger by default)
-#   --projects         Claude Code's transcripts (~/.claude/projects by default)
+#   --projects         one project's transcript folder, or ~/.claude/projects for all projects
+#                      with the machine owner's permission. Reads tool inputs and message text
+#                      for hub commands, deliveries, call ids and errors. Omit to skip transcripts.
 #   --json             everything as one JSON object
 #
 # The refusals counted in the ledger and the hub's log are the whole hub's, with --session too.
@@ -49,7 +50,7 @@ defmodule HubAnalysis do
       {:ok, opts} ->
         :io.setopts(:standard_io, encoding: :unicode)
         report = report(opts)
-        IO.puts(if opts.json, do: JSON.encode!(report), else: HubAnalysis.Text.render(report))
+        IO.puts(if opts.json, do: JSON.encode!(report), else: HubAnalysis.Text.render(report, opts.projects))
 
       {:help, text} ->
         IO.puts(text)
@@ -69,7 +70,8 @@ defmodule HubAnalysis do
          {:ok, until} <- time(opts[:until], :end, now),
          {:ok, since} <- time(opts[:since], :start, DateTime.add(until, -86_400, :second)),
          db = opts[:db] || Path.join(data_dir(), "hub.db"),
-         {:db, true} <- {:db, File.regular?(db)} do
+         {:db, true} <- {:db, File.regular?(db)},
+         {:projects, true} <- {:projects, is_nil(opts[:projects]) or File.dir?(opts[:projects])} do
       {:ok,
        %{
          since: since,
@@ -77,12 +79,13 @@ defmodule HubAnalysis do
          session: opts[:session],
          db: db,
          log: opts[:log] || Path.join(Path.dirname(db), "logs"),
-         projects: opts[:projects] || Path.join(System.user_home!(), ".claude/projects"),
+         projects: opts[:projects],
          json: opts[:json] == true
        }}
     else
       true -> {:help, usage()}
       {:db, false} -> {:error, "no ledger at #{opts[:db] || Path.join(data_dir(), "hub.db")}"}
+      {:projects, false} -> {:error, "--projects needs a transcript folder"}
       {:error, why} -> {:error, why}
       [unknown | _] -> {:error, "unknown or malformed option: #{unknown} (--help lists them)"}
     end
@@ -163,10 +166,10 @@ defmodule HubAnalysis do
     %{
       since: opts.since,
       until: opts.until,
-      # sessions the ledger's hooks delivered to, with no transcript here: deleted, or kept
-      # elsewhere
+      # Only a search can tell us that a transcript was missing from the selected folders.
       no_transcript:
         for {session, calls} <- Enum.sort(ledger.hooks),
+            opts.projects != nil,
             session not in read,
             wanted?("claude:" <> session, opts.session, ledger) do
           %{
@@ -220,7 +223,7 @@ defmodule HubAnalysis.Ledger do
   @moduledoc false
   # The ledger, opened read-only: no statement here can write, and none holds a lock for longer
   # than its own read. It works on the file of a running hub (its write-ahead log is read too,
-  # so never open it as immutable) as on a copy.
+  # so never open it as immutable) as on a test ledger.
   alias Exqlite.Sqlite3
 
   @hook "json_extract(e.meta, '$.hook') = 1 AND json_extract(e.meta, '$.session') LIKE 'claude:%'"
@@ -339,15 +342,48 @@ defmodule HubAnalysis.Transcript do
   # tools that only hold or wait for others: a run of polls goes on over them
   @containers ~w(REPL Poll)
 
+  def files(nil, _opts, _ledger) do
+    IO.puts(:stderr, "hub-analysis: ledger and log only. Add --projects DIR to read transcripts.")
+    []
+  end
+
   def files(projects, opts, ledger) do
     since = DateTime.to_unix(opts.since)
+    entries = File.ls!(projects)
 
-    # a subagent's transcript lies a folder deeper: the hub's hooks run for the session alone
-    for file <- Path.wildcard(Path.join(projects, "*/*.jsonl")),
-        HubAnalysis.wanted?("claude:" <> Path.basename(file, ".jsonl"), opts.session, ledger),
-        {:ok, stat} <- [File.stat(file, time: :posix)],
-        stat.mtime >= since,
-        do: file
+    # Decide the scope before applying time and session filters. A project with no matches
+    # must not widen the search. Treat the supplied path literally, even if it contains '*'.
+    folders =
+      if Enum.any?(entries, &String.ends_with?(&1, ".jsonl")) do
+        [{projects, entries}]
+      else
+        for entry <- entries,
+            dir = Path.join(projects, entry),
+            {:ok, %{type: :directory}} <- [File.lstat(dir)],
+            {:ok, names} <- [File.ls(dir)],
+            do: {dir, names}
+      end
+
+    files =
+      for {dir, names} <- folders,
+          name <- names,
+          String.ends_with?(name, ".jsonl"),
+          HubAnalysis.wanted?("claude:" <> Path.basename(name, ".jsonl"), opts.session, ledger),
+          file = Path.join(dir, name),
+          {:ok, %{type: :regular, mtime: time}} <- [File.lstat(file, time: :posix)],
+          time >= since,
+          do: file
+
+    count = MapSet.size(MapSet.new(files, &Path.dirname/1))
+
+    IO.puts(
+      :stderr,
+      "hub-analysis: transcript files: #{length(files)}, project folders: #{count}. " <>
+        "Reading tool names, inputs and message text for hub commands, deliveries, call ids and " <>
+        "the hub's error texts. The report gives counts, not message bodies."
+    )
+
+    files
   end
 
   def empty?(s), do: s.deliveries.total == 0 and s.deliveries.no_wake == 0 and s.tools.hub == 0
@@ -761,10 +797,26 @@ defmodule HubAnalysis.Text do
   @moduledoc false
   # The report for a terminal; `--json` has all of it.
 
-  def render(r) do
+  def render(r, projects) do
     [
       "hub analysis from #{time(r.since)} to #{time(r.until)} (UTC)",
       "",
+      if(projects, do: transcripts(r), else: "Limits met in the ledger: #{in_ledger(r.limits.in_ledger)}"),
+      "",
+      "Names that say another harness than their session's",
+      other_harness(r.names.other_harness),
+      "",
+      "Sessions that changed their name, and what was under way for the old one",
+      renamed(r.names.renamed),
+      "",
+      log(r.log)
+    ]
+    |> List.flatten()
+    |> Enum.join("\n")
+  end
+
+  defp transcripts(r) do
+    [
       "Deliveries by hook, by session: shown to the model, or withheld from it by Claude Code",
       deliveries(r.deliveries),
       for(
@@ -783,18 +835,8 @@ defmodule HubAnalysis.Text do
       errors(r.errors),
       "",
       "Limits met: #{r.limits.open_calls} times too many open calls, #{r.limits.hops} times the chain of requests " <>
-        "too long, #{r.limits.a_minute} times too many calls a minute (in the ledger: #{in_ledger(r.limits.in_ledger)})",
-      "",
-      "Names that say another harness than their session's",
-      other_harness(r.names.other_harness),
-      "",
-      "Sessions that changed their name, and what was under way for the old one",
-      renamed(r.names.renamed),
-      "",
-      log(r.log)
+        "too long, #{r.limits.a_minute} times too many calls a minute (in the ledger: #{in_ledger(r.limits.in_ledger)})"
     ]
-    |> List.flatten()
-    |> Enum.join("\n")
   end
 
   defp deliveries([]), do: "  none"

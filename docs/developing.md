@@ -284,35 +284,37 @@ same way, then runs the client on your `elixir`)
 
 ## How the hub fares in real sessions
 
-`hub stats` counts what the ledger knows. Whether the model got to see a delivery is only in
-Claude Code's transcripts, so a tool for developers joins the two, with the hub's log
-(`script/hub-analysis.exs`, its comments):
+`script/hub-analysis.exs` reads the ledger and the hub's log by default. Only `--projects DIR`
+adds Claude Code transcripts. To check what the model saw, give the transcript folder for this
+checkout (replace the example folder with its actual name):
 
 ```sh
-mix run --no-start script/hub-analysis.exs --since 2026-12-01 --until 2026-12-02
+mix run --no-start script/hub-analysis.exs --since 2026-12-01 --until 2026-12-02 \
+  --projects "$HOME/.claude/projects/-work-agent-hub"
 ```
 
-- It reads the installed hub's ledger, or another one with `--db FILE`, opened read-only. It never
-  asks the running hub, and starts none.
-- For each session: hook deliveries shown to the model and those Claude Code withheld from it
+- It opens the installed ledger in place, read-only. Use `--db FILE` for a test ledger. It
+  never asks the running hub, and starts none. The ledger and log show refusals, names that
+  say another harness than their session's, and what a changed name left behind.
+- With transcripts: hook deliveries shown to the model and those Claude Code withheld from it
   ("output withheld"), by the event that armed the listener; how long until a withheld call id
   came up again in the transcript, and which never did.
-- Polling with `status` and `inbox`, the errors the hub gave, the limits met, names that say
-  another harness than their session's, and what a changed name left behind.
-- `--session` takes a session id, its start or a hub name; `--json` prints everything.
+  They also show polling with `status` and `inbox`, errors from the hub and limits met.
+- `--session` filters by session id, its start or a hub name. It does not enable transcript
+  reading. `--json` keeps the same fields; without transcripts, the transcript lists are empty
+  and only `limits.in_ledger` measures refusals.
 - It prints counts, ids, names, times and the hub's own error texts, never a message's text.
 - The records it looks for are Claude Code's own and may change with a version. Many
   deliveries under `no wake` are the sign of it.
 
-**Whose sessions you read.** The ledger and the transcripts on a machine also hold the work of
-other projects. Read the installed ledger in place and make no copy of it; `--db FILE` is for a
-ledger that a test made. The script, as it is, goes through the transcripts of every project
-that changed in the window, unless `--session` names one session: it looks for tool names, hub
-commands and the hub's error texts in them, and prints counts. So run it without `--session`
-only on your own machine, or where its owner has said so. Whoever reads transcripts without
-the script, a person or an agent, reads those of other projects for times, event kinds and ids
-only, never a message's text or a tool's input, and tells the owner of the machine beforehand
-what will be read. A report holds counts, never text taken from another project's session.
+**Whose sessions you read.** Never copy the installed ledger. Tell the machine's owner what
+you will read before reading transcripts. An agent uses only this project's folder unless the
+owner explicitly authorizes all projects. A folder containing `.jsonl` files selects those
+files alone. Otherwise the script looks one level down, so `--projects ~/.claude/projects`
+selects all projects. Before opening transcripts it prints the file and project counts on
+stderr. It searches tool inputs and message text for tool names, hub commands, deliveries,
+call ids and the hub's error texts. Outside the script, read only times, event kinds and ids
+from other projects, never messages or tool inputs. Report counts, never private text.
 
 ## What the logs may hold
 

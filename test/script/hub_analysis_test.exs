@@ -6,6 +6,7 @@ defmodule Script.HubAnalysisTest do
   use Hub.DataCase, async: false
 
   alias Exqlite.Sqlite3
+  import ExUnit.CaptureIO
 
   @moduletag :tmp_dir
   @script Path.expand("../../script/hub-analysis.exs", __DIR__)
@@ -114,15 +115,74 @@ defmodule Script.HubAnalysisTest do
   end
 
   defp report(tmp, args \\ []) do
-    base = ["--db", Path.join(tmp, "hub.db"), "--projects", Path.join(tmp, "projects")]
+    projects = Path.join(tmp, "projects")
+    File.mkdir_p!(projects)
+    base = ["--db", Path.join(tmp, "hub.db"), "--projects", projects]
     range = ["--since", at(0), "--until", at(36_000)]
     assert {:ok, opts} = apply(HubAnalysis, :options, [base ++ range ++ args])
-    apply(HubAnalysis, :report, [opts])
+    {report, _} = with_io(:stderr, fn -> apply(HubAnalysis, :report, [opts]) end)
+    report
   end
 
-  defp text(report), do: apply(HubAnalysis.Text, :render, [report])
+  defp text(report), do: apply(HubAnalysis.Text, :render, [report, "projects"])
 
   # ------------------------------------------------------------------------------------------------
+
+  test "only --projects opts into transcripts, from one folder or the whole root", %{tmp_dir: tmp} do
+    zone_db = Calendar.get_time_zone_database()
+    on_exit(fn -> Calendar.put_time_zone_database(zone_db) end)
+    db = ledger(tmp, [%{id: 1, inserted_at: at(1)}], [{"delivered", 1, @one, 100}])
+    args = ["--db", db, "--since", at(0), "--until", at(300), "--json"]
+    assert {:ok, %{projects: nil}} = apply(HubAnalysis, :options, [args])
+
+    run = fn extra ->
+      {out, notice} =
+        with_io(:stderr, fn ->
+          capture_io(fn -> apply(HubAnalysis, :main, [args ++ extra]) end)
+        end)
+
+      refute out <> notice =~ @text
+      {JSON.decode!(out), notice}
+    end
+
+    {report, notice} = run.(["--session", @one])
+    assert notice =~ "ledger and log only"
+    assert notice =~ "--projects DIR"
+    assert report["no_transcript"] == []
+    assert report["polling"] == []
+
+    {out, _} =
+      with_io(:stderr, fn ->
+        capture_io(fn -> apply(HubAnalysis, :main, [List.delete(args, "--json")]) end)
+      end)
+
+    assert out =~ "Limits met in the ledger"
+    refute out =~ "Polling:"
+
+    one = transcript(tmp, @one, [use_(10, "a", "mcp__hub__inbox", %{})])
+    two = transcript(tmp, @two, [use_(20, "b", "mcp__hub__ask", %{text: @text})])
+    project = Path.dirname(one)
+    root = Path.dirname(project)
+    second = Path.join(root, "-other")
+    File.mkdir!(second)
+    moved = Path.join(second, Path.basename(two))
+    File.rename!(two, moved)
+    File.ln_s!(moved, two)
+    File.ln_s!(second, Path.join(root, "-link"))
+
+    {report, notice} = run.(["--projects", project])
+    assert notice =~ "transcript files: 1, project folders: 1"
+    assert notice =~ "tool names"
+    assert [%{"session" => @one}] = report["polling"]
+
+    {report, notice} = run.(["--projects", root])
+    assert notice =~ "transcript files: 2, project folders: 2"
+    assert Enum.sort(Enum.map(report["polling"], & &1["session"])) == [@one, @two]
+
+    {report, notice} = run.(["--projects", root, "--session", @two])
+    assert notice =~ "transcript files: 1, project folders: 1"
+    assert [%{"session" => @two}] = report["polling"]
+  end
 
   test "a delivery is shown or withheld, by session and event; a withheld id is looked for",
        %{tmp_dir: tmp} do
