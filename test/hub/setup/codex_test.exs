@@ -114,7 +114,8 @@ defmodule Hub.Setup.CodexTest do
 
   # the same refusal with and without --dry-run, and not one byte, mode or path changed
   # A pipe for a test, and `within/1` for what touches it: a read that should never have
-  # started blocks for good, so the test fails after 5 s instead of hanging the suite.
+  # started blocks for good, so the test says so instead of hanging the suite. The limit only
+  # has to end: a setup run on a loaded machine has taken more than 5 s.
   defp fifo!(path) do
     {_, 0} = System.cmd("mkfifo", [path])
     path
@@ -123,7 +124,7 @@ defmodule Hub.Setup.CodexTest do
   defp within(fun) do
     task = Task.async(fun)
 
-    case Task.yield(task, 5_000) do
+    case Task.yield(task, Hub.Test.Helpers.child_wait_ms()) do
       {:ok, result} -> result
       _ -> flunk("it hung, reading a pipe")
     end
@@ -686,7 +687,7 @@ defmodule Hub.Setup.CodexTest do
   end
 
   # a pipe would block the read, and the run with it, if anything read it
-  @tag timeout: 30_000
+  @tag timeout: 3 * Hub.Test.Helpers.child_wait_ms()
   test "a pipe or a device in the Codex home: a plain run says so, --codex refuses", ctx do
     File.mkdir_p!(ctx.codex)
     fifo!(config(ctx))

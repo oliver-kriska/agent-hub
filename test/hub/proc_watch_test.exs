@@ -3,7 +3,7 @@ defmodule Hub.ProcWatchTest do
   # processes; TMPDIR is pointed at this test's directory, so the module is not async.
   use ExUnit.Case, async: false
 
-  import Hub.Test.Helpers, only: [eventually: 1, eventually: 2]
+  import Hub.Test.Helpers, only: [child_wait_ms: 0, eventually: 1, eventually: 2]
   alias Hub.Test.ProcHelpers
   alias Hub.Proc
 
@@ -319,6 +319,7 @@ defmodule Hub.ProcWatchTest do
     assert Hub.Proc.read_head(path <> ".none") == ""
   end
 
+  @tag timeout: 2 * child_wait_ms()
   test "read_head: a link or a FIFO in the file's place is not read" do
     dir =
       Path.join(
@@ -334,8 +335,8 @@ defmodule Hub.ProcWatchTest do
     {_, 0} = System.cmd("/usr/bin/mkfifo", [Path.join(dir, "fifo.err")])
 
     assert Hub.Proc.read_head(Path.join(dir, "link.err")) == ""
-    # an open of a FIFO waits for a writer: the task would never end
+    # an open of a FIFO waits for a writer: the task would never end, however long the wait
     task = Task.async(fn -> Hub.Proc.read_head(Path.join(dir, "fifo.err")) end)
-    assert Task.yield(task, 2_000) == {:ok, ""}
+    assert Task.yield(task, child_wait_ms()) == {:ok, ""}
   end
 end

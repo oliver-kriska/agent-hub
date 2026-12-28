@@ -62,7 +62,8 @@ defmodule Hub.SetupTest do
   end
 
   # A pipe for a test, and `within/1` for what touches it: a read that should never have
-  # started blocks for good, so the test fails after 5 s instead of hanging the suite.
+  # started blocks for good, so the test says so instead of hanging the suite. The limit only
+  # has to end: a setup run on a loaded machine has taken more than 5 s.
   defp fifo!(path) do
     {_, 0} = System.cmd("mkfifo", [path])
     path
@@ -71,7 +72,7 @@ defmodule Hub.SetupTest do
   defp within(fun) do
     task = Task.async(fun)
 
-    case Task.yield(task, 5_000) do
+    case Task.yield(task, Hub.Test.Helpers.child_wait_ms()) do
       {:ok, result} -> result
       _ -> flunk("it hung, reading a pipe")
     end
@@ -2570,7 +2571,7 @@ defmodule Hub.SetupTest do
       assert File.read_link!(settings(ctx)) == @root_json
     end
 
-    @tag timeout: 30_000
+    @tag timeout: 3 * Hub.Test.Helpers.child_wait_ms()
     test "a settings file that is a pipe: a plain run says so, --hooks refuses", ctx do
       File.mkdir_p!(Path.dirname(settings(ctx)))
       fifo!(settings(ctx))
