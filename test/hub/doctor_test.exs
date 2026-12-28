@@ -1655,6 +1655,52 @@ defmodule Hub.DoctorTest do
 
     defp online(ctx), do: Hub.Doctor.checks(opts(ctx, %{socket: Hub.Socket.socket_path()}))
 
+    test "old mail needs a matching listener; an idle name with none gets a separate warning",
+         ctx do
+      now = DateTime.utc_now()
+
+      for {name, seconds, status} <- [
+            {"delayed", 601, "pending"},
+            {"recent", 540, "pending"},
+            {"sibling", 900, "pending"},
+            {"quiet", 800, "answered"}
+          ] do
+        {:ok, _} = Hub.register(%{name: name, kind: "session"})
+        Hub.Presence.register(name, name != "quiet", ["request"], %{number: "session:a"})
+
+        if name == "sibling" do
+          Hub.Presence.register(name, false, [], %{number: "session:b"})
+        end
+
+        Hub.repo().insert!(%Hub.Call{
+          # The old answer to recent cannot wake its request-only listener.
+          from_name: if(status == "answered", do: "recent", else: "asker"),
+          from_kind: "session",
+          to_name: name,
+          to_kind: "session",
+          to_session: if(name == "sibling", do: "session:b", else: "session:a"),
+          body: "private request",
+          status: status,
+          inserted_at: DateTime.add(now, -seconds, :second),
+          answered_at: if(status == "answered", do: DateTime.add(now, -700, :second)),
+          deadline_at: DateTime.add(now, 3600, :second)
+        })
+      end
+
+      checks = online(ctx)
+      assert %{status: :warn, found: delay} = by_id(checks, "sessions.delayed.delayed")
+      assert delay =~ "more than 10 minutes"
+      assert %{status: :warn, found: idle} = by_id(checks, "sessions.idle.quiet")
+      assert idle =~ "nothing listening"
+
+      refute Enum.any?(
+               checks,
+               &(&1.id in ["sessions.delayed.recent", "sessions.delayed.sibling"])
+             )
+
+      refute Hub.Doctor.text(checks) =~ "private request"
+    end
+
     test "a `codex --no-daemon` before its first message: no session yet, and what to do", ctx do
       present!("fresh-codex", "codex", %{role: "mcp", client: "agent-hub 2 (commit abc)"})
 

@@ -727,6 +727,19 @@ defmodule Hub.AgentsFolderTest do
     defp table(endpoints),
       do: AgentList.text(JSON.encode!(%{"endpoints" => endpoints, "host" => "h"}), @now)
 
+    test "the oldest wait sits beside the count without displacing the missing listener mark" do
+      row = %{
+        "name" => "worker",
+        "kind" => "session",
+        "online" => true,
+        "waiting" => 3,
+        "waiting_since" => "2026-11-23T11:35:00Z"
+      }
+
+      assert table([Map.put(row, "listening", "none")]) =~ "3 ! 25 min"
+      assert table([Map.put(row, "listening", "push")]) =~ "3 25 min"
+    end
+
     test "online first, otherwise in the hub's order; a missing value is -" do
       text =
         table([

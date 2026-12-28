@@ -1872,7 +1872,10 @@ not shown to it yet: requests not delivered, answers to its calls not handed bac
 requests it has, and requests withdrawn after it got them. Lines are not counted (they owe
 nothing), nor the notices about its own calls. A session online with nothing listening and
 something waiting comes first, its count marked `!` and its name in a last line: it is
-working, but sees none of it until it checks its inbox. Other machines get no counts.
+working, but sees none of it until it checks its inbox. `3 ! 25 min` means the oldest
+of three items has waited 25 minutes. `waiting_since` is its arrival time in UTC, absent
+when nothing waits. For an answer, note or withdrawal the clock starts when it was sent,
+not when the request was made. Other machines get neither counts nor times.
 
 `online, idle 25 min` (`idle_since` in the JSON, the time of the answer) marks an online
 session that answered its last request 25 minutes ago and has taken none since, with none
@@ -3109,6 +3112,10 @@ What it looks at:
   hub's part may then have been lost, for example with a config file that was replaced. A
   choice recorded for another `CODEX_HOME` or `XDG_CONFIG_HOME` doesn't count. For Antigravity
   it can also mean that setup ran before `~/.gemini/config` was there.
+- **Waiting mail and idle sessions.** The doctor names idle sessions with no listener and
+  separately warns when mail has waited more than 10 minutes and a listener for that
+  session is online now. This does not prove the listener has been running the whole
+  time. Check the inbox and wake cap first.
 - **Who is online** (asked of the hub, which registers nothing for it). One line per
   harness with someone online: how many names, their sessions and how many listen; one
   `sessions` line when nobody is. And, when the Antigravity hook asks for `listen` and an

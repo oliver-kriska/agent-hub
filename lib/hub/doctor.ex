@@ -1679,7 +1679,8 @@ defmodule Hub.Doctor do
           for %{"name" => n} = row when is_binary(n) <- names,
               do: Map.new(row, fn {k, v} -> {k, count_field(k, v)} end)
 
-        per_harness(names) ++ agy_sessions(opts, names) ++ old_clients(opts, names)
+        per_harness(names) ++
+          mail_checks(names) ++ agy_sessions(opts, names) ++ old_clients(opts, names)
 
       {:ok, %{"type" => "rejected", "reason" => reason}} when reason != "hello or attach first" ->
         [check("sessions", :skipped, "the hub refused the question: #{reason}", nil)]
@@ -1706,6 +1707,28 @@ defmodule Hub.Doctor do
   @counts ~w(sessions listening agy agy_listen shared)
   defp count_field(k, v) when k in @counts, do: if(is_integer(v) and v >= 0, do: v, else: 0)
   defp count_field(_k, v), do: v
+
+  defp mail_checks(names) do
+    for %{"name" => name, "mail" => state} when state in ["delayed", "idle"] <- names do
+      case state do
+        "delayed" ->
+          check(
+            "sessions.delayed.#{name}",
+            :warn,
+            "#{name} is listening, but mail has waited more than 10 minutes",
+            "check its inbox and wake cap before restarting the listener"
+          )
+
+        "idle" ->
+          check(
+            "sessions.idle.#{name}",
+            :warn,
+            "#{name} is online and idle with nothing listening",
+            "check its inbox or start a listener there if it should receive requests"
+          )
+      end
+    end
+  end
 
   # one line per harness: its names online, their sessions, and how many listen
   defp per_harness([]), do: [check("sessions", :ok, "no session is online", nil)]

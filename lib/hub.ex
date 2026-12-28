@@ -162,7 +162,7 @@ defmodule Hub do
 
     # what waits for each session, not shown to it yet, and what a session's wake cap holds
     # (one ask of the counter for all rows); a peer never gets these counts
-    waiting = if opts[:local_only], do: %{}, else: waiting()
+    waiting = if opts[:local_only], do: %{}, else: waiting_mail()
     wake_caps = if opts[:local_only], do: %{}, else: Hub.WakeCap.agents_fields()
     endpoints = repo().all(from e in Endpoint, order_by: e.name)
 
@@ -472,12 +472,8 @@ defmodule Hub do
   defp tail(id, n), do: binary_part(id, max(byte_size(id) - n, 0), min(n, byte_size(id)))
 
   # Only a session looks at its inbox itself; a thread's pending requests are the hub's queue.
-  defp waiting_field(%Endpoint{kind: "session", name: name}, waiting) do
-    case waiting do
-      %{^name => n} -> %{waiting: n}
-      _ -> %{}
-    end
-  end
+  defp waiting_field(%Endpoint{kind: "session", name: name}, waiting),
+    do: Map.get(waiting, name, %{})
 
   defp waiting_field(_endpoint, _waiting), do: %{}
 
@@ -5622,18 +5618,36 @@ defmodule Hub do
   out. Only what a session of the name here can take (`takeable?/2`): an item bound to a
   session that ended is no one's here.
   """
-  def waiting do
+  def waiting, do: Map.new(waiting_mail(), fn {name, mail} -> {name, mail.waiting} end)
+
+  defp waiting_mail do
+    for {name, _, _, count, at} <- waiting_groups(), reduce: %{} do
+      acc ->
+        Map.update(acc, name, %{waiting: count, waiting_since: at}, fn mail ->
+          oldest =
+            Enum.min(Enum.reject([mail.waiting_since, at], &is_nil/1), DateTime, fn -> nil end)
+
+          %{waiting: mail.waiting + count, waiting_since: oldest}
+        end)
+    end
+  end
+
+  @doc false
+  # Keep bindings separate until doctor can check which listener could take each group.
+  def waiting_groups do
     requests =
       from c in Call,
         where: c.status == "pending",
         group_by: [c.to_name, c.to_session],
-        select: {c.to_name, c.to_session, count(c.id)}
+        select:
+          {c.to_name, c.to_session, count(c.id), type(min(c.inserted_at), :utc_datetime_usec)}
 
     answers =
       from c in Call,
         where: c.status in ^Call.closed_statuses() and is_nil(c.answer_delivered_at),
         group_by: [c.from_name, c.from_session],
-        select: {c.from_name, c.from_session, count(c.id)}
+        select:
+          {c.from_name, c.from_session, count(c.id), type(min(c.answered_at), :utc_datetime_usec)}
 
     # from the delivered calls (few), then their notes: SQLite keeps a CROSS JOIN's order, where
     # with an inner join it led by the notes and read every note the ledger ever held
@@ -5651,17 +5665,24 @@ defmodule Hub do
                 select: 1
             ),
         group_by: [c.to_name, c.to_session],
-        select: {c.to_name, c.to_session, count(n.id)}
+        select:
+          {c.to_name, c.to_session, count(n.id), type(min(n.inserted_at), :utc_datetime_usec)}
 
     cancels =
       from c in unseen_cancels_query(now()),
         group_by: [c.to_name, c.to_session],
-        select: {c.to_name, c.to_session, count(c.id)}
+        select:
+          {c.to_name, c.to_session, count(c.id), type(min(c.answered_at), :utc_datetime_usec)}
 
-    [requests, answers, notes, cancels]
-    |> Enum.flat_map(fn q -> repo().all(q) end)
-    |> Enum.filter(fn {name, session, _} -> takeable?(name, session) end)
-    |> Enum.reduce(%{}, fn {name, _, n}, acc -> Map.update(acc, name, n, &(&1 + n)) end)
+    for {kind, query} <- [
+          {"request", requests},
+          {"answer", answers},
+          {"note", notes},
+          {"cancelled", cancels}
+        ],
+        {name, session, count, at} <- repo().all(query),
+        takeable?(name, session),
+        do: {name, session, kind, count, at}
   end
 
   @doc """

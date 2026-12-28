@@ -164,10 +164,10 @@ defmodule Hub.Presence do
   def listening(name), do: reach(name, nil).listening
 
   @doc """
-  `listening/1` for a call bound to session `number` (nil: not bound): over the connections
-  such a request is offered to (`reach/2`), "none" when none of them listens.
+  `listening/1` for an event bound to session `number` (nil: not bound): over the connections
+  such an event is offered to, "none" when none of them listens for that kind.
   """
-  def listening_in(name, number), do: reach(name, number).listening
+  def listening_in(name, number, kind \\ "request"), do: reach(name, number, kind).listening
 
   @doc """
   How a request for session `number` (nil: not bound yet) reaches `name` now, over exactly the

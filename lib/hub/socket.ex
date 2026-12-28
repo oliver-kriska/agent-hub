@@ -1974,6 +1974,17 @@ defmodule Hub.Conn do
   defp online_list(state) do
     names = Enum.sort(Hub.Presence.online_names())
     harnesses = Hub.harnesses(names)
+    idle = Hub.idle_since(names)
+    cutoff = DateTime.add(DateTime.utc_now(), -600, :second)
+
+    # A listener on another session of the same name cannot take bound mail. Only
+    # report the symptom to doctor: no session IDs, timestamps or mail contents.
+    delayed =
+      for {name, session, kind, _, %DateTime{} = at} <- Hub.waiting_groups(),
+          DateTime.compare(at, cutoff) == :lt,
+          Hub.Presence.listening_in(name, session, kind) != "none",
+          into: MapSet.new(),
+          do: name
 
     rows =
       for name <- names do
@@ -1989,6 +2000,13 @@ defmodule Hub.Conn do
           # its MCP servers and listeners, each with its client build (`Hub.Presence.clients/1`)
           "clients" => Hub.Presence.clients(name)
         }
+
+        row =
+          cond do
+            name in delayed -> Map.put(row, "mail", "delayed")
+            idle[name] && Hub.Presence.listening(name) == "none" -> Map.put(row, "mail", "idle")
+            true -> row
+          end
 
         if harnesses[name] == "antigravity" do
           agy = Hub.Presence.processes(name)

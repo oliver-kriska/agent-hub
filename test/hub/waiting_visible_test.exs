@@ -39,27 +39,32 @@ defmodule Hub.WaitingVisibleTest do
     {:ok, _} = Hub.note(c1.id, who("wv-caller"), "before it is seen")
     assert Hub.waiting()["wv-callee"] == 2
     assert entry("wv-callee").waiting == 2
+    assert entry("wv-callee").waiting_since == c1.inserted_at
 
     # shown: nothing waits, and the field is left out
     look("wv-callee")
     assert Hub.waiting()["wv-callee"] == nil
     refute Map.has_key?(entry("wv-callee"), :waiting)
+    refute Map.has_key?(entry("wv-callee"), :waiting_since)
 
     # notes on a request it has: one each; an answer to the caller: one for the caller
-    {:ok, _} = Hub.note(c1.id, who("wv-caller"), "also this")
+    {:ok, first} = Hub.note(c1.id, who("wv-caller"), "also this")
     {:ok, _} = Hub.note(c1.id, who("wv-caller"), "and this")
     assert Hub.waiting()["wv-callee"] == 2
+    assert entry("wv-callee").waiting_since == first.inserted_at
 
     # a hold tells the caller once (`held`), a notice about its own call: not counted
     {:ok, :held, _} = Hub.hold_call(c2.id, who("wv-callee"), "which branch?")
     assert Hub.waiting()["wv-caller"] == nil
 
-    {:ok, _} = Hub.answer(c2.id, "wv-callee", "done")
+    {:ok, answer} = Hub.answer(c2.id, "wv-callee", "done")
     assert Hub.waiting()["wv-caller"] == 1
+    assert entry("wv-caller").waiting_since == answer.answered_at
 
     # withdrawn after delivery: the cancel counts once, the two notes on it no longer
-    {:ok, _} = Hub.cancel(c1.id, "wv-caller")
+    {:ok, cancel} = Hub.cancel(c1.id, "wv-caller")
     assert Hub.waiting()["wv-callee"] == 1
+    assert entry("wv-callee").waiting_since == cancel.answered_at
 
     # a line owes nothing: not counted
     {:ok, _} = Hub.say(%{from: who("wv-caller"), body: "fyi"}, ["wv-callee"])
@@ -99,6 +104,7 @@ defmodule Hub.WaitingVisibleTest do
 
     e = Enum.find(list, &(&1.name == "wv-peer-seen"))
     assert e && not Map.has_key?(e, :waiting)
+    refute Map.has_key?(e, :waiting_since)
 
     # what a peer is built from has none: the counts are not even taken for it
     e = Enum.find(Hub.directory(local_only: true), &(&1.name == "wv-peer-seen"))

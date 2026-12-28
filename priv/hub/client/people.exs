@@ -728,6 +728,12 @@ defmodule AgentList do
   defp row(e, now) do
     last = if e["online"] == true, do: online(e, now), else: ago(seen(e), now)
     waiting = if stuck?(e), do: "#{e["waiting"]} !", else: count(e["waiting"])
+    waiting =
+      case waiting && DateTime.from_iso8601(to_string(e["waiting_since"])) do
+        {:ok, at, _} -> "#{waiting} " <> String.replace_suffix(ago(at, now), " ago", "")
+        _ -> waiting
+      end
+
     Enum.map([e["name"], e["harness"], e["listening"], waiting, e["folder"], last], &cell/1)
   end
 
