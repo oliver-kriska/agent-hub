@@ -957,7 +957,7 @@ defmodule Hub do
   :inline`, the default), in a task (`:async`, for socket connections) or not at all (`:none`).
   """
   def call(attrs, opts \\ []) do
-    with :ok <- held_tos(callee(attrs), "no call was opened"),
+    with :ok <- held_tos(callee(attrs), :ask),
          :ok <- rate_limit(repo(), budget(attrs), attrs[:to]) do
       Multi.new()
       |> open_call_multi(:hub_call, attrs)
@@ -982,7 +982,7 @@ defmodule Hub do
     # the rate limit for all of them up front, so its refusal is logged like a single call's
     with :ok <- one_callee(attrs),
          :ok <- distinct(tos),
-         :ok <- held_tos(tos, "no call was opened"),
+         :ok <- held_tos(tos, :ask),
          :ok <- rate_limit(repo(), budget(attrs), nil, adding: length(tos)) do
       indexed
       |> Enum.reduce(Multi.new(), fn {to, i}, multi ->
@@ -1136,15 +1136,34 @@ defmodule Hub do
   # the database's write lock. A name that does not resolve is refused in the transaction. A
   # session that ends between this and the insert leaves a call that fails at the next
   # reclaim or its deadline.
-  defp held_tos(tos, nothing) do
+  defp held_tos(tos, action) do
     Enum.reduce_while(tos, :ok, fn to, :ok ->
       with {:ok, target} <- resolve(to),
            {:error, why} <- held(target) do
-        {:halt, {:error, if(length(tos) > 1, do: "to #{to}: #{why}; #{nothing}", else: why)}}
+        {:halt, refused_to(tos, to, why, action)}
       else
         _ -> {:cont, :ok}
       end
     end)
+  end
+
+  defp refused_to([_], _to, why, _action), do: {:error, why}
+
+  defp refused_to(_tos, to, why, :ask), do: {:error, "to #{to}: #{why}; no call was opened"}
+
+  defp refused_to(tos, to, why, {:say, attrs}) do
+    # Only after a refusal, outside the transaction. A line about a call cannot be redirected.
+    others =
+      for other <- tos,
+          is_nil(attrs[:re_call_id]),
+          other != to,
+          {:ok, %{kind: "session", name: name} = target} <- [resolve(other)],
+          name != attrs.from.name,
+          held(target) == :ok,
+          do: name
+
+    hint = if others == [], do: "", else: ". Other available names: #{Enum.join(others, ",")}"
+    {:error, "to #{to}: #{why}; no line was sent to anyone#{hint}"}
   end
 
   @doc "Whether `name` is a folder name that no session holds now (see `held/1`)."
@@ -2703,7 +2722,7 @@ defmodule Hub do
     indexed = Enum.with_index(tos)
 
     with :ok <- distinct(tos),
-         :ok <- held_tos(tos, "no line was sent"),
+         :ok <- held_tos(tos, {:say, attrs}),
          :ok <- rate_limit(repo(), budget(attrs), nil, adding: length(tos)) do
       indexed
       |> Enum.reduce(Multi.new(), fn {to, i}, multi ->
@@ -2715,11 +2734,7 @@ defmodule Hub do
           {:ok, for({_to, i} <- indexed, do: changes[{:line, i}])}
 
         {:error, {:line, i}, reason, _} ->
-          {:error,
-           if(length(tos) > 1,
-             do: "to #{Enum.at(tos, i)}: #{reason}; no line was sent",
-             else: reason
-           )}
+          refused_to(tos, Enum.at(tos, i), reason, {:say, attrs})
       end
     end
   end

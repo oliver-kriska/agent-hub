@@ -178,6 +178,14 @@ defmodule Hub.ReclaimedNameMailTest do
     assert text =~ "to q-claude: nothing holds q-claude now"
     assert text =~ "no call was opened"
     assert Hub.repo().aggregate(Call, :count) == before
+
+    attach("also-held")
+    names = ~w(held-role q-claude asker-y unknown-role also-held)
+    {text, true} = call_tool(y, "say", %{"to" => names, "text" => "anyone?"})
+
+    assert text =~ "to q-claude: nothing holds q-claude now"
+    assert text =~ "no line was sent to anyone. Other available names: held-role,also-held"
+    assert Hub.repo().aggregate(Call, :count) == before
   end
 
   test "a session between turns (its process alive, no connection) still holds its name" do
