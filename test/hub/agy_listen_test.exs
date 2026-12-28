@@ -407,6 +407,35 @@ defmodule Hub.AgyListenTest do
       assert to_session(c.id) == nil
     end
 
+    test "after restart only a retained pending wake claim gets an end notice" do
+      a = conversation()
+      one = send_call("one", :none)
+      assert %{wake: true, undo: undo, claimed: [id]} = Hub.agy_wake(n(@a))
+      assert id == one.id
+      Hub.agy_wake_unused(n(@a), undo, [id])
+      assert to_session(id) == nil
+      :gen_tcp.close(a)
+      assert eventually(fn -> not Hub.Presence.serving?(n(@a)) end)
+      :ets.delete_all_objects(Hub.Numbers)
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      assert Hub.inbox("boss").not_running == []
+
+      b = conversation(@b)
+      assert %{wake: true, claimed: [^id]} = Hub.agy_wake(n(@b))
+      :gen_tcp.close(b)
+      assert eventually(fn -> not Hub.Presence.serving?(n(@b)) end)
+      :ets.delete_all_objects(Hub.Numbers)
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      assert [%{id: ^id, status: "pending", restart_notice: true}] = Hub.inbox("boss").not_running
+      assert Hub.unseen_notices(["boss"]) == %{"boss" => 1}
+
+      # A hook report is evidence of a return even before a new listener attaches.
+      Hub.Numbers.seen(n(@b), Hub.AgentProc.key(@process))
+      assert Hub.inbox("boss").not_running == []
+      assert Hub.unseen_notices(["boss"]) == %{}
+      assert to_session(id) == n(@b)
+    end
+
     test "a wake given back unbinds what it claimed, and another conversation's listen then wakes for it" do
       config(listen_poll_ms: 100)
       _a = conversation(@a)

@@ -1493,8 +1493,10 @@ defmodule Hub.Tools do
           }
           |> maybe_put(
             :not_running,
-            o[:not_running_at] && not_running_line(c, o.not_running_at)
+            o[:not_running_at] &&
+              not_running_line(%{c | restart_notice: o.restart_notice}, o.not_running_at)
           )
+          |> maybe_put(:process_ended, if(o[:restart_notice], do: true))
           |> maybe_put(:undelivered, open_call_undelivered(c))
           |> Map.put(:request, first_line(c.body))
         end),
@@ -2016,7 +2018,11 @@ defmodule Hub.Tools do
          cancelled: if(kind == "cancelled", do: [c], else: []),
          undelivered: if(kind == "undelivered", do: [c], else: []),
          held: if(kind == "held", do: [c], else: []),
-         not_running: if(kind == "not_running", do: [c], else: []),
+         not_running:
+           if(kind == "not_running",
+             do: [%{c | restart_notice: event["meta"]["notice"] == "restart"}],
+             else: []
+           ),
          lines: if(kind == "line", do: [c], else: []) ++ along,
          notes: notes,
          more: false,
@@ -2761,14 +2767,20 @@ defmodule Hub.Tools do
                 "shows it; cancel it, or leave it until then.",
             else: ""
           ) <>
-          if(not_running != [],
-            do:
+          cond do
+            not_running == [] ->
+              ""
+
+            Enum.any?(not_running, & &1.restart_notice) ->
+              " `not_running` lists open calls. With `process_ended`, the recorded process is gone " <>
+                "after restart; a resumed session can still answer. The call waits until its deadline."
+
+            true ->
               " `not_running` lists your calls whose session is not running now, once: each " <>
                 "stays open and waits for that session until its deadline (one with a `why` " <>
                 "says how it ends). To reach another session, cancel it and ask again; or " <>
-                "tell your human.",
-            else: ""
-          )
+                "tell your human."
+          end
     }
     |> Map.merge(if more? or more_lines?, do: %{more: true}, else: %{})
     |> Map.merge(
@@ -2943,12 +2955,15 @@ defmodule Hub.Tools do
   # Also for a follow-up bound to that session at the ask and still pending (`ask --re N`).
   defp not_running_status(%Call{status: status, from_name: name, to_session: number} = c, name)
        when status == "delivered" or (status == "pending" and is_binary(number)) do
-    case Hub.not_running_times([c])[c.id] do
+    case Hub.not_running_details([c])[c.id] do
       nil ->
         %{}
 
-      at ->
-        %{not_running: not_running_line(c, at), not_running_since: at}
+      %{at: at, restart: restart} ->
+        %{
+          not_running: not_running_line(%{c | restart_notice: restart}, at),
+          not_running_since: at
+        }
     end
   end
 
@@ -2956,6 +2971,10 @@ defmodule Hub.Tools do
 
   defp not_running_line(%Call{status: "pending", to_session: nil} = c, _at),
     do: Hub.unheld_text(c)
+
+  defp not_running_line(%Call{restart_notice: true, to_name: to}, at),
+    do:
+      "after restart, the recorded process for this session of #{to} was gone #{ago(at)}. The call stays open until its deadline. A resumed session can still answer"
 
   # a pending call bound to a session (a follow-up, or `ask --session`) that session has not
   # taken yet
@@ -3000,6 +3019,7 @@ defmodule Hub.Tools do
   defp not_running_view(c),
     do:
       %{call_id: c.id, to: c.to_name, status: c.status}
+      |> maybe_put(:process_ended, if(c.restart_notice, do: true))
       |> maybe_put(:why, if(is_nil(c.to_session), do: Hub.unheld_text(c)))
 
   # The `ask` warning when its callee has a new session: the caller's open calls that went to

@@ -39,6 +39,26 @@ defmodule Hub.LedgerPlansTest do
     end
   end
 
+  test "restart checks select open calls and read only their events by call id" do
+    Hub.repo().insert!(%Hub.Call{
+      from_name: "lp-a",
+      from_kind: "session",
+      to_name: "lp-b",
+      to_kind: "session",
+      to_session: "claude:lp-missing",
+      body: "x",
+      deadline_at: DateTime.add(DateTime.utc_now(), 600)
+    })
+
+    {0, queries} = QueryPlans.capture(fn -> Hub.recover_sessions(DateTime.utc_now(), 0) end)
+    assert QueryPlans.full_scans(queries) == []
+
+    assert Enum.any?(queries, fn query ->
+             query.sql =~ "session_process" and
+               Enum.any?(QueryPlans.plan(query), &(&1 =~ "USING INDEX hub_events_call_id_index"))
+           end)
+  end
+
   test "status reads progress for the 20 listed calls in one query and counts the rest on an index" do
     caller = attach("lp-many")
     now = DateTime.utc_now()

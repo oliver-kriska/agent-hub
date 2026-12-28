@@ -1346,6 +1346,7 @@ defmodule Hub do
         body,
         %{to: target.name, to_kind: target.kind, hop: hop, parent_call_id: parent, timeline: true}
         |> Map.merge(re_meta(call))
+        |> with_processes(call.to_session)
       )
 
       with :ok <- replace(repo, re, call, from), do: {:ok, call}
@@ -3583,6 +3584,7 @@ defmodule Hub do
   end
 
   defp record_delivery(call, how) do
+    how = with_processes(how, call.to_session || how["session"])
     mark(call, "pending", "delivered", [status: "delivered", delivered_at: now()], how)
   end
 
@@ -4074,6 +4076,152 @@ defmodule Hub do
 
   def seen_again?(_number), do: false
 
+  # A name can serve several sessions, and a resume can change both name and process.
+  # Keep all candidates for this number. A missing or malformed identity vetoes a notice.
+  defp with_processes(meta, number) when is_binary(number) do
+    Map.put(meta, "bound_processes", [number, recorded_processes(number)])
+  end
+
+  defp with_processes(meta, _), do: meta
+
+  defp recorded_processes(number),
+    do: Hub.Numbers.processes_by_time(number) |> Enum.map(&Hub.AgentProc.identity/1)
+
+  @doc false
+  # A new process for a number already holding requests, including a resume under a
+  # different name. Index by session, not name. Never write for a read-only connection.
+  def remember_process(number, key) do
+    remember_processes(number, [Hub.AgentProc.identity(key)], Call)
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.warning("hub: could not record session process: #{Exception.message(e)}")
+  end
+
+  defp remember_processes(number, processes, calls) do
+    meta = %{"bound_processes" => [number, processes]}
+    at = now()
+
+    rows =
+      from c in calls,
+        as: :call,
+        where: c.to_session == ^number and c.status in ^Call.open_statuses(),
+        where:
+          not exists(
+            from e in Event,
+              where:
+                e.call_id == parent_as(:call).id and e.kind == "session_process" and
+                  e.meta == ^meta,
+              select: 1
+          ),
+        select: %{
+          call_id: c.id,
+          kind: "session_process",
+          sender_kind: "hub",
+          sender_principal: "hub",
+          meta: type(^meta, :map),
+          inserted_at: type(^at, :utc_datetime_usec)
+        }
+
+    repo().insert_all(Event, rows)
+  end
+
+  # Only bindings from before this start. In particular, don't treat the delivery of a
+  # previously unbound request after startup as evidence of an end during downtime.
+  defp before_restart(started) do
+    from c in Call,
+      as: :call,
+      where:
+        c.status in ^Call.open_statuses() and c.to_kind == "session" and not is_nil(c.to_session),
+      where: c.inserted_at < ^started and (is_nil(c.delivered_at) or c.delivered_at < ^started),
+      where: c.deadline_at > ^now() and not exists(not_running_events())
+  end
+
+  @doc false
+  def restart_calls?(started), do: repo().exists?(before_restart(started))
+
+  @doc """
+  Recover missed end notices only. Never install old numbers or mark them ended: either
+  would affect routing, subsequent asks or previous answers. A live process without a
+  connection is checked again until the session reports itself or the call closes.
+  """
+  def recover_sessions(started, cursor) do
+    page =
+      repo().all(
+        from c in before_restart(started),
+          where: c.id > ^cursor,
+          order_by: c.id,
+          limit: 200,
+          select: {c.id, c.to_session, c.to_name}
+      )
+
+    served = Hub.Presence.served()
+
+    missing =
+      for {_, number, _} = row <- page,
+          number not in served,
+          not Hub.Numbers.current?(number),
+          is_nil(Hub.Numbers.seen_under(number)),
+          do: row
+
+    if missing != [], do: check_missing(missing)
+    if length(page) == 200, do: elem(List.last(page), 0), else: 0
+  end
+
+  defp check_missing(missing) do
+    checked = now()
+    ids = Enum.map(missing, &elem(&1, 0))
+
+    rows =
+      repo().all(
+        from e in Event,
+          hints: ["INDEXED BY hub_events_call_id_index"],
+          where: e.call_id in ^ids and e.kind in ["request", "delivered", "session_process"],
+          select: {e.call_id, e.meta}
+      )
+
+    # Keep evidence for the actual binding only, not a rolled-back listen claim.
+    evidence =
+      for {id, %{"bound_processes" => [number, processes]}} <- rows,
+          reduce: %{} do
+        acc ->
+          keys = if is_list(processes) and processes != [], do: processes, else: [nil]
+          Map.update(acc, {id, number}, keys, &(keys ++ &1))
+      end
+
+    # An old call needs the same name AND number. An alias alone can veto a notice,
+    # never establish whose process took the call.
+    numbers = Enum.map(missing, &elem(&1, 1)) |> Enum.uniq()
+
+    claims =
+      repo().all(
+        from ep in Endpoint,
+          where: ep.agent_session in ^numbers and ep.name_source in ["folder", "pane"],
+          select: {ep.agent_session, ep.name, ep.agent_key}
+      )
+      |> Enum.group_by(&elem(&1, 0), fn {_, name, key} -> {name, Hub.AgentProc.identity(key)} end)
+
+    candidates =
+      for {id, number, name} <- missing,
+          recorded = Map.get(evidence, {id, number}, []),
+          matches = Map.get(claims, number, []),
+          recorded != [] or List.keymember?(matches, name, 0),
+          processes = recorded ++ Enum.map(matches, &elem(&1, 1)),
+          processes != [] and nil not in processes,
+          do: {id, number, processes}
+
+    with [_ | _] <- candidates, snapshot when is_map(snapshot) <- Hub.AgentProc.snapshot() do
+      for {id, number, processes} <- candidates,
+          Enum.all?(processes, fn
+            [pid, at] when is_integer(pid) and pid > 1 and is_integer(at) ->
+              is_nil(snapshot[pid]) or snapshot[pid] > at + 1
+
+            _ ->
+              false
+          end),
+          do: tell_not_running(%Call{id: id}, number, {:restart, checked})
+    end
+  end
+
   # A folder name may go unheld before a session takes the call. That notice is
   # distinct from the later end of the session. Older bound notices have no why.
   defp not_running_events do
@@ -4244,14 +4392,33 @@ defmodule Hub do
 
     if take_slot(slot) do
       try do
-        query =
-          if why == :retry,
-            do: unseen_not_running_query(),
-            else:
-              from(c in Call,
-                as: :call,
-                where: c.status in ^Call.open_statuses() and not exists(not_running_events())
-              )
+        {query, why} =
+          case why do
+            :retry ->
+              {with_restart_notice(unseen_not_running_query()), :retry}
+
+            {:restart, checked} ->
+              # A new report may already have disconnected while ps ran.
+              query =
+                from c in before_restart(checked),
+                  where:
+                    not exists(
+                      from e in Event,
+                        where:
+                          e.call_id == parent_as(:call).id and e.kind == "session_process" and
+                            e.inserted_at >= ^checked,
+                        select: 1
+                    ),
+                  select_merge: %{restart_notice: true}
+
+              {query, :restart}
+
+            _ ->
+              {from(c in Call,
+                 as: :call,
+                 where: c.status in ^Call.open_statuses() and not exists(not_running_events())
+               ), why}
+          end
 
         # Read again in the slot: the call may have closed, been taken or shown,
         # or its session resumed during a liveness check or another offer.
@@ -4297,6 +4464,10 @@ defmodule Hub do
   defp not_running_text(call, :gone),
     do: "#{bound_session(call)} is not running: its process ended"
 
+  defp not_running_text(call, :restart),
+    do:
+      "after restart, the recorded process for #{bound_session(call)} is gone; the session can resume"
+
   defp not_running_text(call, :unheld), do: unheld_text(call)
 
   defp not_running_text(call, :moved),
@@ -4330,12 +4501,13 @@ defmodule Hub do
     if names != [] do
       # Only the routing fields until the slot is ours. A resumed callee or a
       # listener for a different session must not fill the whole retry window.
-      repo().all(
-        from c in unseen_not_running_query(),
-          where: c.from_name in ^names,
-          order_by: c.id,
-          select: struct(c, [:id, :from_name, :from_session, :to_name, :to_session, :status])
+      from(c in unseen_not_running_query(),
+        where: c.from_name in ^names,
+        order_by: c.id,
+        select: struct(c, [:id, :from_name, :from_session, :to_name, :to_session, :status])
       )
+      |> with_restart_notice()
+      |> repo().all()
       |> Stream.filter(fn c ->
         Enum.any?(listeners[c.from_name], fn number ->
           is_nil(number) or number == c.from_session or
@@ -4394,16 +4566,12 @@ defmodule Hub do
 
     # `unseen_not_running/2` leaves a callee seen again out: read with what that needs only
     not_running =
-      repo().all(
-        from c in unseen_not_running_query(),
-          where: c.from_name in ^names and is_nil(c.from_session),
-          select: %{
-            from_name: c.from_name,
-            to_session: c.to_session,
-            to_name: c.to_name,
-            status: c.status
-          }
+      from(c in unseen_not_running_query(),
+        where: c.from_name in ^names and is_nil(c.from_session),
+        select: map(c, [:from_name, :to_session, :to_name, :status])
       )
+      |> with_restart_notice()
+      |> repo().all()
       |> Enum.reject(&not_running_seen_again?/1)
       |> Enum.frequencies_by(& &1.from_name)
       |> Map.to_list()
@@ -4417,13 +4585,23 @@ defmodule Hub do
   # notice says nothing the caller needs.
   defp unseen_not_running(name, number) do
     repo().all(
-      from c in by_number(unseen_not_running_query(), :from_session, number),
+      from c in by_number(with_restart_notice(unseen_not_running_query()), :from_session, number),
         where: c.from_name == ^name,
         order_by: c.id,
         limit: 50
     )
     # The caller's open calls are fewer than the limit (`max_open_calls/0`).
     |> Enum.reject(&not_running_seen_again?/1)
+  end
+
+  defp with_restart_notice(query) do
+    restart =
+      from e in not_running_events(),
+        where: fragment("json_extract(?, '$.why') IS 'restart'", e.meta)
+
+    # SQLite returns 0/1 for EXISTS. Both integers are truthy in a client view.
+    from c in query,
+      select_merge: %{restart_notice: type(fragment("?", exists(restart)), :boolean)}
   end
 
   defp unseen_not_running_query do
@@ -4452,6 +4630,9 @@ defmodule Hub do
   # call bound to no session (`tell_unheld/0`) is left out once its name is held again.
   defp not_running_seen_again?(%{to_session: nil} = c),
     do: c.status != "pending" or Hub.Presence.online?(c.to_name)
+
+  defp not_running_seen_again?(%{restart_notice: true, to_session: number}),
+    do: seen_again?(number) or not is_nil(Hub.Numbers.seen_under(number))
 
   defp not_running_seen_again?(c), do: seen_again?(c.to_session)
 
@@ -4960,11 +5141,12 @@ defmodule Hub do
   # Up to 100 due calls. All three notices resume when the session or name returns.
   defp told_ids(due) do
     back =
-      repo().all(
-        from c in due,
-          where: exists(not_running_events()),
-          select: %{id: c.id, status: c.status, to_name: c.to_name, to_session: c.to_session}
+      from(c in due,
+        where: exists(not_running_events()),
+        select: map(c, [:id, :status, :to_name, :to_session])
       )
+      |> with_restart_notice()
+      |> repo().all()
       |> Enum.filter(&not_running_seen_again?/1)
       |> Enum.map(& &1.id)
 
@@ -5555,6 +5737,14 @@ defmodule Hub do
     {ids, claimed} = claim_unbound(number, ids -- Hub.Numbers.woke(number), ids)
 
     try do
+      if claimed != [] do
+        remember_processes(
+          number,
+          recorded_processes(number),
+          from(c in Call, where: c.id in ^claimed)
+        )
+      end
+
       decide_wake(number, names, ids, claimed)
     rescue
       # a busy database while marking: what was claimed goes back to the name
@@ -6081,7 +6271,7 @@ defmodule Hub do
     ids = Enum.map(owe ++ mine, & &1.id)
     progress = last_progress_at(ids)
     how = first_events(ids, "delivered")
-    not_running = not_running_times(mine)
+    not_running = not_running_details(mine)
     quiet_before = DateTime.add(now(), -quiet_s, :second)
 
     overdue =
@@ -6095,7 +6285,8 @@ defmodule Hub do
               call: c,
               why: :not_running,
               last_sign_at: sign,
-              not_running_at: not_running[c.id]
+              not_running_at: not_running[c.id].at,
+              restart_notice: not_running[c.id].restart
             }
 
           c.status == "delivered" and DateTime.compare(sign, quiet_before) == :lt ->
@@ -6200,7 +6391,7 @@ defmodule Hub do
   end
 
   @doc false
-  def not_running_times(calls) do
+  def not_running_details(calls) do
     ids = for c <- calls, not not_running_seen_again?(c), do: c.id
 
     if ids == [] do
@@ -6216,9 +6407,17 @@ defmodule Hub do
           join: e in Event,
           on: e.call_id == c.id,
           where: e.id == subquery(latest),
-          select: {c.id, e.inserted_at}
+          select:
+            {c.id,
+             %{
+               at: e.inserted_at,
+               restart: type(fragment("json_extract(?, '$.why') IS 'restart'", e.meta), :boolean)
+             }, c.to_session}
       )
-      |> Map.new()
+      |> Map.new(fn {id, details, number} ->
+        resumed = details.restart and not is_nil(Hub.Numbers.seen_under(number))
+        {id, unless(resumed, do: details)}
+      end)
     end
   end
 
@@ -6627,6 +6826,15 @@ defmodule Hub do
     """
     Your call #{c.id} to #{c.to_name}: #{unheld_text(c)}. Hub-stamped: #{meta}
     To reach another session, cancel it and ask again; or tell your human.
+    """
+  end
+
+  def frame_not_running(%Call{restart_notice: true} = c) do
+    meta = Jason.encode!(%{call_id: c.id, to: c.to_name, status: c.status})
+
+    """
+    Your call #{c.id} to #{c.to_name}: #{not_running_text(c, :restart)}. Hub-stamped: #{meta}
+    The call stays open until its deadline. A resumed session can still answer it.
     """
   end
 

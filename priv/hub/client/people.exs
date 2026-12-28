@@ -2818,6 +2818,7 @@ defmodule OwedList do
   defp progress(_, _), do: ""
 
   defp why(%{"why" => "undelivered"} = o), do: "not taken, asked #{cell(o["quiet_for"])}"
+  defp why(%{"why" => "not_running", "process_ended" => true}), do: "recorded process gone after restart; session can resume"
   defp why(%{"why" => "not_running"} = o), do: "its session is not running (last sign #{cell(o["quiet_for"])})"
   defp why(o), do: "quiet, last sign #{cell(o["quiet_for"])}"
 

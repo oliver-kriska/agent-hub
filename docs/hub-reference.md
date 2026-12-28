@@ -2160,10 +2160,20 @@ Codex thread), or the process is gone. The hub looks for that when the process's
 connection closes, and once a minute for every process that holds a session and has no
 connection (one that exited long after its listener stopped, say), so such an end is told
 within a minute or so. A session with no connection for a while (between two turns, in the
-middle of one) has not ended while its process runs. A process that ended while the hub was
-down is never told, and after a hub restart it knows of no ended session until one ends
-again, so until then neither this notice, nor the `ask` line, nor `previous_session`
-appears.
+middle of one) has not ended while its process runs.
+
+After a restart the hub gives clients a minute to reconnect, then checks open calls bound
+to sessions before the restart, up to 200 per minute. It sends the same notice once if all
+recorded processes for the session are gone and it has seen no return. `process_ended: true`
+in `inbox` means just that. A process still running, a failed process check or missing
+evidence is not a reason to send it. The hub records the process ID and UTC start time
+with the binding and on a reported resume. For older calls it can use a folder or pane's
+record only if the session number matches exactly.
+
+A conversation may have resumed in another process while the hub was down. The hub cannot
+see that until it reports. When it does, `status` stops showing the notice and the session
+can still answer. The check restores no ownership or ended-session marks: it does not
+trigger the `ask` line or `previous_session`.
 
 ### A session that comes back under another name
 

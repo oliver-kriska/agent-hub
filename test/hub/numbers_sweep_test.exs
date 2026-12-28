@@ -81,8 +81,146 @@ defmodule Hub.NumbersSweepTest do
 
   # A sweeper of this test only: its calls' sweep never runs (an hour), its numbers' every
   # `ms`. The tests' config starts none.
-  defp sweeper!(ms) do
-    start_supervised!({Hub.Sweeper, interval_ms: 3_600_000, numbers_ms: ms, oban: nil})
+  defp sweeper!(ms, opts \\ []) do
+    start_supervised!({Hub.Sweeper, [interval_ms: 3_600_000, numbers_ms: ms, oban: nil] ++ opts})
+  end
+
+  describe "the first numbers check after a restart" do
+    test "a bound session that died while down is told once without restoring ownership" do
+      caller = attach("caller")
+      number = "amp:" <> @a
+      agent = Map.put(dead(4_000_933), "thread", @a)
+      id = held!(caller, "given", number, agent: agent)
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+
+      sweeper!(150, reconnect_ms: 0)
+      assert eventually(fn -> length(told(id)) == 1 end)
+      assert %Call{status: "delivered", to_session: ^number} = call(id)
+      refute Hub.Numbers.current?(number)
+      refute Hub.Numbers.ended?(number)
+      assert {status, false} = call_tool(caller, "status", %{"call_id" => id})
+      assert Jason.decode!(status)["not_running"] =~ "recorded process"
+      assert {all, false} = call_tool(caller, "status", %{})
+      assert [%{"process_ended" => true, "call_id" => ^id}] = Jason.decode!(all)["overdue"]
+      assert {text, false} = call_tool(caller, "inbox", %{})
+      assert [%{"call_id" => ^id, "process_ended" => true}] = Jason.decode!(text)["not_running"]
+      caught_up(caller)
+      assert {again, false} = call_tool(caller, "inbox", %{})
+      assert Jason.decode!(again)["not_running"] in [nil, []]
+
+      {_, live, _} = sleeper()
+      back = attach("given", session: number, session_from: "plugin", session_agent: live)
+      assert {status, false} = call_tool(caller, "status", %{"call_id" => id})
+      refute Jason.decode!(status)["not_running"]
+      assert {_, false} = call_tool(back, "answer", %{"call_id" => id, "text" => "back"})
+      assert call(id).answer == "back"
+    end
+
+    test "a pending ask explicitly bound to a reused pid is covered too" do
+      caller = attach("caller")
+      number = "claude:chosen"
+      agent = dead(String.to_integer(System.pid()))
+      callee = attach("given", session: number, session_from: "hook", session_agent: agent)
+
+      {reply, false} =
+        call_tool(caller, "ask", %{"to" => "given", "session" => number, "request" => "wait"})
+
+      [_, id] = Regex.run(~r/call (\d+)/, reply)
+      id = String.to_integer(id)
+      :gen_tcp.close(callee)
+      assert eventually(fn -> not Hub.Presence.serving?(number) end)
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+
+      sweeper!(150, reconnect_ms: 0)
+      assert eventually(fn -> length(told(id)) == 1 end)
+      assert %Call{status: "pending", to_session: ^number} = call(id)
+
+      # A listener that missed the first offer gets the same process-only wording.
+      settled!()
+      push = attach("caller", push: true, push_kinds: ["not_running"])
+      Hub.sweep()
+      assert %{"meta" => %{"notice" => "restart"}, "content" => text} = recv(push, 1000)
+      assert text =~ "recorded process"
+      assert Hub.inbox("caller").not_running == []
+    end
+
+    test "a slow reconnect or a resume under another name outweighs an old dead process" do
+      caller = attach("caller")
+      {_pid, live, _key} = sleeper()
+      slow = held!(caller, "slow", "claude:slow", agent: live)
+      resumed = held!(caller, "first", "claude:resume", agent: dead(4_000_934))
+      {_, replacement, _} = sleeper()
+
+      other =
+        attach("second",
+          session: "claude:resume",
+          session_from: "hook",
+          session_agent: replacement
+        )
+
+      :gen_tcp.close(other)
+      assert eventually(fn -> not Hub.Presence.serving?("claude:resume") end)
+      unknown = held!(caller, "unknown", "claude:unknown")
+
+      invalid =
+        held!(caller, "invalid", "claude:invalid", agent: %{"pid" => 45, "started" => "bad"})
+
+      gone = held!(caller, "gone", "claude:gone", agent: dead(4_000_935))
+      settled!()
+      :ets.delete_all_objects(Hub.Numbers)
+
+      sweeper!(150, reconnect_ms: 0)
+      assert eventually(fn -> length(told(gone)) == 1 end)
+      for id <- [slow, resumed, unknown, invalid], do: assert(told(id) == [])
+
+      rows = Hub.Tail.after_id(%{call: resumed, name: nil}, 0, Hub.Tail.last_id())
+      assert Enum.any?(rows, &(&1["kind"] == "delivered"))
+      refute Enum.any?(rows, &(&1["kind"] == "session_process" or &1["meta"]["bound_processes"]))
+    end
+
+    test "old calls require the exact session on a folder or pane, never just its name" do
+      for {name, source, session} <- [
+            {"old", "folder", "claude:old"},
+            {"pane", "pane", "claude:pane"},
+            {"resumed", "folder", "claude:resumed"},
+            {"changed", "folder", "claude:new"},
+            {"given", "as", "claude:given"}
+          ] do
+        Hub.repo().insert!(%Hub.Endpoint{
+          name: name,
+          kind: "session",
+          name_source: source,
+          agent_session: session,
+          agent_key: key(dead(4_000_936))
+        })
+
+        Hub.repo().insert!(%Call{
+          from_name: "caller",
+          from_kind: "session",
+          to_kind: "session",
+          to_name: name,
+          to_session: "claude:" <> name,
+          status: "delivered",
+          body: "wait",
+          deadline_at: DateTime.add(DateTime.utc_now(), 600)
+        })
+      end
+
+      {_, _, live} = sleeper()
+
+      Hub.repo().insert!(%Hub.Endpoint{
+        name: "alias",
+        kind: "session",
+        name_source: "pane",
+        agent_session: "claude:resumed",
+        agent_key: live
+      })
+
+      Hub.recover_sessions(DateTime.utc_now(), 0)
+      assert ["old", "pane"] == Enum.map(Hub.inbox("caller").not_running, & &1.to_name)
+    end
   end
 
   describe "the sweep tells the ends no closing connection showed" do
@@ -102,6 +240,9 @@ defmodule Hub.NumbersSweepTest do
       assert call(id).status == "delivered"
       assert Hub.Numbers.ended?("claude:s1")
       assert Hub.Numbers.current(gone) == nil
+      assert {text, false} = call_tool(caller, "inbox", %{})
+      assert [notice] = Jason.decode!(text)["not_running"]
+      refute Map.has_key?(notice, "process_ended")
     end
 
     test "a slow exit (alive at the gone check, dead later) is told at the next sweep" do

@@ -54,7 +54,8 @@ defmodule Hub.Numbers do
   connection, such as an Amp thread left before). Kept in memory
   beside the current numbers (`ended?/1`) until the number is reported again (a resume). A
   session with no connection (between two hook listeners, or in the middle of a turn) has not
-  ended. After a hub restart nothing is known: nothing has ended and nothing is said.
+  ended. A restart forgets these marks. `Hub.recover_sessions/2` checks the recorded
+  processes of open calls separately, without restoring any number or marking it ended.
   """
 
   import Ecto.Query, only: [from: 2]

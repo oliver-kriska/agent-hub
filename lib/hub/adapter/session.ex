@@ -151,6 +151,7 @@ defmodule Hub.Adapter.Session do
 
   @doc false
   def not_running_notice(%{to_session: nil}), do: %{"notice" => "unheld"}
+  def not_running_notice(%{restart_notice: true}), do: %{"notice" => "restart"}
   def not_running_notice(_call), do: %{}
 
   @doc "Told to the caller once when the callee holds its call for its user (`Hub.hold_call/3`)."

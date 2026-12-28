@@ -97,8 +97,8 @@ end
 defmodule Hub.Sweeper do
   @moduledoc """
   Runs `Hub.sweep/2` on a timer (`sweep: [interval_ms: 15_000]`): expire overdue calls,
-  retry due deliveries and hand-backs. Only releasing lines bound to absent sessions waits
-  a minute after startup, so those sessions can reconnect. Before each pass it reconciles thread turn jobs
+  retry due deliveries and hand-backs. Releasing lines bound to absent sessions and checking
+  pre-start bindings wait a minute for clients to reconnect. Before each pass it reconciles thread turn jobs
   (Amp, Codex) orphaned while the hub kept running (`Hub.Orphans.sweep_thread_turns/2`), so the same tick
   delivers their answers. A failing step is logged and retried on the next tick; it never
   takes anything else down with it.
@@ -116,7 +116,9 @@ defmodule Hub.Sweeper do
   the `ps` it makes per process never holds up the calls' sweep, and a tick while the last
   check still runs starts none. The same task tells the callers of requests bound to no
   session whose folder name nothing holds now (`Hub.tell_unheld/0`, one `ps` per name,
-  at most 50 names a run). With no number held and no such request it starts nothing. A
+  at most 50 names a run). It also checks up to 200 bound requests from before startup
+  against one process snapshot (`Hub.recover_sessions/2`). With no number held and no
+  requests of either kind it starts nothing. A
   check still running after 3 intervals (a `ps` that hangs) is killed and logged, and the
   next tick starts a fresh one; the hung `ps` itself may stay (its port closes with the task, nothing reaps it).
   A check killed in a hung `ps` loses nothing: the entry is forgotten only after its `ps`.
@@ -137,7 +139,7 @@ defmodule Hub.Sweeper do
     Process.send_after(self(), :sweep, interval)
 
     # A saved line may already be old enough to release, but session numbers start empty.
-    free_after = System.monotonic_time(:millisecond) + 60_000
+    free_after = System.monotonic_time(:millisecond) + Keyword.get(opts, :reconnect_ms, 60_000)
 
     sweep = fn ->
       Hub.sweep(DateTime.utc_now(), free_lines: System.monotonic_time(:millisecond) >= free_after)
@@ -150,6 +152,7 @@ defmodule Hub.Sweeper do
 
     numbers = if is_integer(numbers) and numbers > 0, do: numbers
     if numbers, do: Process.send_after(self(), :numbers, numbers)
+    started = DateTime.utc_now()
 
     # folder names unseen for a month (`Hub.prune_endpoints/0`): once the sessions of a
     # restart had time to attach again, then once a day (a test hook, not a setting)
@@ -170,6 +173,9 @@ defmodule Hub.Sweeper do
        oban: Keyword.get(opts, :oban, Oban),
        orphans: %{},
        numbers: numbers,
+       started: started,
+       free_after: free_after,
+       restart_cursor: 0,
        # the running check: `{monitor, pid, started at (monotonic ms)}`, or nil
        numbers_check: nil,
        # what a check runs (tests: one that never returns)
@@ -210,7 +216,7 @@ defmodule Hub.Sweeper do
 
     case state.numbers_check do
       nil ->
-        {:noreply, %{state | numbers_check: check_numbers(state.numbers_fun)}}
+        {:noreply, %{state | numbers_check: check_numbers(state)}}
 
       {_ref, pid, at} ->
         # its `:DOWN` clears the slot; the tick after that starts a fresh check
@@ -239,16 +245,31 @@ defmodule Hub.Sweeper do
     {:noreply, state}
   end
 
+  def handle_info({:restart_cursor, cursor}, state),
+    do: {:noreply, %{state | restart_cursor: cursor}}
+
   def handle_info({:DOWN, ref, :process, _, _}, %{numbers_check: {ref, _, _}} = state),
     do: {:noreply, %{state | numbers_check: nil}}
 
   def handle_info(_other, state), do: {:noreply, state}
 
   # the running check, or nil when there is nothing to check (or no task supervisor)
-  defp check_numbers(fun) do
-    with true <- Hub.Numbers.any?() or Hub.unheld_calls?(),
+  defp check_numbers(%{numbers_fun: fun, started: started, restart_cursor: cursor} = state) do
+    owner = self()
+    settled = System.monotonic_time(:millisecond) >= state.free_after
+
+    with true <-
+           Hub.Numbers.any?() or Hub.unheld_calls?() or (settled and Hub.restart_calls?(started)),
          {:ok, pid} <-
-           Task.Supervisor.start_child(Hub.TaskSup, fn -> guarded("numbers sweep", nil, fun) end) do
+           Task.Supervisor.start_child(Hub.TaskSup, fn ->
+             guarded("numbers sweep", nil, fun)
+
+             if settled do
+               guarded("restart notices", nil, fn ->
+                 send(owner, {:restart_cursor, Hub.recover_sessions(started, cursor)})
+               end)
+             end
+           end) do
       {Process.monitor(pid), pid, System.monotonic_time(:millisecond)}
     else
       _ -> nil

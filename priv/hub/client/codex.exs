@@ -868,6 +868,9 @@ defmodule CodexPush do
         {"not_running", nil} ->
           nil
 
+        {"not_running", call} when :erlang.map_get("notice", meta) == "restart" ->
+          "the recorded process for your call #{call} is gone after restart. The session can resume. The hub `status` tool shows it (call #{call})"
+
         # the call stays open: `status` says what to do (cancel and ask again)
         {"not_running", call} ->
           "your call #{call}#{by(meta["to"], "to")} waits for a session that is not running now. " <>
@@ -942,7 +945,10 @@ defmodule CodexPush do
   number to point at.
   """
   def joined_notice(metas) do
-    items = for m <- metas, m["kind"] in @wakes, call = call_id(m["call_id"]), call != nil, do: {m["kind"], call}
+    items = for m <- metas, m["kind"] in @wakes, call = call_id(m["call_id"]), call != nil do
+      kind = if m["kind"] == "not_running" and m["notice"] == "restart", do: "restart", else: m["kind"]
+      {kind, call}
+    end
     calls = fn kind -> Enum.sort(for({^kind, c} <- items, uniq: true, do: c)) end
     count = fn kind -> Enum.count(items, &(elem(&1, 0) == kind)) end
 
@@ -960,6 +966,7 @@ defmodule CodexPush do
           do: p <> " held for a decision of the callee's own user (nothing to do but wait)"
         ),
         with(p when is_binary(p) <- part(calls.("undelivered"), "your call ", "your calls "), do: p <> " not picked up yet"),
+        with(p when is_binary(p) <- part(calls.("restart"), "your call ", "your calls "), do: p <> " with a recorded process gone after restart (a resume is possible)"),
         with(p when is_binary(p) <- part(calls.("not_running"), "your call ", "your calls "),
           do: p <> " waiting for a session that is not running now"
         )

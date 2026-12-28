@@ -2400,9 +2400,13 @@ defmodule Hub.Conn do
     # A read-only connection states nothing about its session either. One whose process now
     # serves another session (`/clear`, a new thread) leaves the old number not running.
     unless read_only? do
+      previous = Hub.Numbers.current(number.key)
+
       with {:moved, old} <- Hub.Numbers.report(number),
            do: Hub.not_running_async(old, :moved)
 
+      session = Hub.Numbers.of(ep)
+      if is_binary(session) and session != previous, do: Hub.remember_process(session, number.key)
       Hub.Tools.follow_session(ep, number)
 
       view =
@@ -2416,8 +2420,6 @@ defmodule Hub.Conn do
 
       # what lives on under a name says which name its session has now; one command given
       # another name (`hub --as OLD status N`) does not
-      session = Hub.Numbers.of(ep)
-
       if msg["role"] in ["mcp", "listener"] and ep.kind == "session" and is_binary(session),
         do: Hub.renamed_async(ep.name, session)
     end

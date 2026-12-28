@@ -74,6 +74,45 @@ defmodule Hub.AgentProc do
 
   def thread(_), do: nil
 
+  @doc "A PID and UTC start second for restart checks. Never persist an arbitrary client string."
+  def identity(key) when is_binary(key) do
+    with [pid, start] <- key |> String.split("#", parts: 2) |> hd() |> String.split("@", parts: 2),
+         {pid, ""} when pid > 1 and pid <= 2_147_483_647 <- Integer.parse(pid),
+         %DateTime{} = at <- started(key),
+         true <-
+           Enum.join(String.split(start), " ") == Calendar.strftime(at, "%a %b %-d %H:%M:%S %Y") do
+      [pid, DateTime.to_unix(at)]
+    else
+      _ -> nil
+    end
+  end
+
+  def identity(_), do: nil
+
+  @doc "One bounded snapshot for the restart check. A failed or incomplete read proves nothing."
+  def snapshot do
+    with {:ok, out} <- list("pid=,lstart="),
+         rows = String.split(out, "\n", trim: true),
+         true <- Enum.any?(rows) do
+      snapshot =
+        Enum.reduce_while(rows, %{}, fn row, acc ->
+          with [pid, start] <- String.split(String.trim(row), ~r/\s+/, parts: 2),
+               {pid, ""} <- Integer.parse(pid),
+               %DateTime{} = at <- started("#{pid}@#{start}") do
+            {:cont, Map.put(acc, pid, DateTime.to_unix(at))}
+          else
+            _ -> {:halt, :error}
+          end
+        end)
+
+      if is_map(snapshot) and Map.has_key?(snapshot, String.to_integer(System.pid())),
+        do: snapshot,
+        else: :error
+    else
+      _ -> :error
+    end
+  end
+
   @doc """
   Whether the process `key` names still runs. A key that cannot be checked (no `ps`) counts
   as running: a name is then left alone rather than given away.

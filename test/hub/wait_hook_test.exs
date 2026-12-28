@@ -3035,7 +3035,8 @@ defmodule Hub.WaitHookTest do
             "status" => "pending",
             "why" => Hub.unheld_text(unheld)
           },
-          %{"call_id" => 72, "to" => "carol", "status" => "delivered"}
+          %{"call_id" => 72, "to" => "carol", "status" => "delivered"},
+          %{"call_id" => 73, "to" => "dave", "status" => "delivered", "process_ended" => true}
         ]
       })
 
@@ -3044,7 +3045,10 @@ defmodule Hub.WaitHookTest do
       assert head =~ "- your call 71: nothing holds bob-claude now\n"
       assert head =~ "- your call 72: the session of carol it is bound to is not running"
 
-      assert [%{"call_id" => 71, "why" => "nothing holds bob-claude now" <> _}, _] =
+      assert head =~
+               "- your call 73: the recorded process for dave is gone after restart; the session can resume"
+
+      assert [%{"call_id" => 71, "why" => "nothing holds bob-claude now" <> _}, _, _] =
                box["not_running"]
     end
 

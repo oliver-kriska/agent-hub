@@ -524,6 +524,13 @@ defmodule Hub.CodexPushTest do
                "hub: your call 9 waits for a session that is not running now."
 
       assert CodexPush.notice("not_running", %{"call_id" => "x", "to" => "w-2"}) == nil
+
+      restart = %{"kind" => "not_running", "call_id" => "9", "notice" => "restart"}
+
+      assert CodexPush.notice("not_running", restart) =~
+               "recorded process for your call 9 is gone"
+
+      assert CodexPush.joined_notice([restart]) =~ "your call 9 with a recorded process gone"
     end
 
     test "a hold of a call points at `status`: number and checked name only, never the question" do

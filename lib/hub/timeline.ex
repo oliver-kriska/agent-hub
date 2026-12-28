@@ -23,7 +23,7 @@ defmodule Hub.Timeline do
     %{pending: pending, dropped: dropped}
   end
 
-  def diagnostic_kinds, do: ~w(offered acknowledged unconfirmed retry)
+  def diagnostic_kinds, do: ~w(offered acknowledged unconfirmed retry session_process)
 
   # A socket write isn't necessarily a delivery. Never put a database wait between
   # the write and the client's ack (or between that ack and the dispatcher's reply).

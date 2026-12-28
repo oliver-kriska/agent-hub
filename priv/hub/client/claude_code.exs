@@ -2685,8 +2685,11 @@ defmodule WaitHook do
         Enum.map(
           List.wrap(box["not_running"]),
           &("- your call #{id(at(&1, "call_id"))}: " <>
-              if(at(&1, "why"), do: "nothing holds #{who(at(&1, "to"))} now",
-                else: "the session of #{who(at(&1, "to"))} it is bound to is not running"))
+              cond do
+                at(&1, "why") -> "nothing holds #{who(at(&1, "to"))} now"
+                at(&1, "process_ended") -> "the recorded process for #{who(at(&1, "to"))} is gone after restart; the session can resume"
+                true -> "the session of #{who(at(&1, "to"))} it is bound to is not running"
+              end)
         ) ++
         Enum.map(
           List.wrap(box["undelivered"]),

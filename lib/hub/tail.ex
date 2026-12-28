@@ -133,10 +133,11 @@ defmodule Hub.Tail do
     }
   end
 
-  defp public_meta(kind, meta) when kind in ~w(request line), do: Map.delete(meta, "timeline")
+  defp public_meta(kind, meta) when kind in ~w(request line),
+    do: Map.drop(meta, ~w(timeline bound_processes))
 
   defp public_meta(kind, meta) when kind in ~w(delivered answer_delivered),
-    do: Map.delete(meta, "hook")
+    do: Map.drop(meta, ~w(hook bound_processes))
 
   defp public_meta("note_shown", meta), do: Map.delete(meta, "with")
   defp public_meta(_, meta), do: meta
