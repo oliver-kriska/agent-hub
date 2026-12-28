@@ -39,24 +39,36 @@ defmodule Hub.LedgerPlansTest do
     end
   end
 
-  test "status with more open calls than it lists counts the rest on an index" do
+  test "status reads progress for the 20 listed calls in one query and counts the rest on an index" do
     caller = attach("lp-many")
     now = DateTime.utc_now()
 
-    for _ <- 1..21 do
-      Hub.repo().insert!(%Hub.Call{
-        from_name: "lp-many",
-        from_kind: "session",
-        to_name: "lp-else",
-        to_kind: "session",
-        body: "x",
-        status: "pending",
-        deadline_at: DateTime.add(now, 3_600, :second)
-      })
+    for n <- 1..21 do
+      call =
+        Hub.repo().insert!(%Hub.Call{
+          from_name: "lp-many",
+          from_kind: "session",
+          to_name: "lp-else",
+          to_kind: "session",
+          body: "x",
+          status: "pending",
+          deadline_at: DateTime.add(now, 3_600, :second)
+        })
+
+      {:ok, _} = Hub.progress(call.id, %{name: "lp-else", kind: "session"}, "step #{n}")
     end
 
     {{json, false}, queries} = QueryPlans.capture(fn -> call_tool(caller, "status", %{}) end)
-    assert Jason.decode!(json)["open_more"] == 1
+    assert %{"open_more" => 1, "open_calls" => calls} = Jason.decode!(json)
+    assert Enum.map(calls, & &1["progress"]["text"]) == Enum.map(21..2//-1, &"step #{&1}")
+
+    assert [preview] =
+             Enum.filter(
+               queries,
+               &(&1.sql =~ "hub_events" and &1.sql =~ "body" and &1.sql =~ "progress")
+             )
+
+    assert Enum.any?(QueryPlans.plan(preview), &(&1 =~ "USING INDEX hub_events_call_id_index"))
     assert Enum.any?(queries, &(&1.sql =~ ~r/SELECT count/i))
     assert QueryPlans.full_scans(queries) == []
   end

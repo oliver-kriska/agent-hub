@@ -2579,14 +2579,13 @@ defmodule OwedList do
   @moduledoc false
   # `status` without a call id, for a person (stdout a terminal, no --json): what this name
   # owes (requests delivered to it, neither answered nor held), its calls that look stuck, and
-  # its open calls, one line each with the call id, the other name, the age and the request's
-  # first line. Read-only, as the hub's `status` is; piped or with --json, the JSON.
+  # its open calls, with the latest progress underneath. Piped or with --json, the JSON.
 
   @doc "The text for the `status` tool's JSON text, or nil when the text is not that view."
-  def text(json) do
+  def text(json, width \\ elem(Tail.terminal_width(), 0)) do
     case JSON.decode(json) do
       {:ok, %{"open_calls" => open} = v} when is_list(open) ->
-        Enum.join(owe(v) ++ [""] ++ overdue(v) ++ [""] ++ open(v), "\n")
+        Enum.join(owe(v) ++ [""] ++ overdue(v) ++ [""] ++ open(v, width), "\n")
 
       _ ->
         nil
@@ -2624,17 +2623,39 @@ defmodule OwedList do
     end
   end
 
-  defp open(v) do
+  defp open(v, width) do
     case List.wrap(v["open_calls"]) do
       [] -> ["You have no open call."]
       list ->
         ["Your open calls (newest first):"] ++
           Enum.map(list, fn c ->
             mark = if c["on_hold"], do: "  held: #{quoted(c["on_hold"])}", else: if(c["undelivered"], do: "  undelivered", else: "")
-            "  call #{cell(c["call_id"])}  to #{name(c["to"])}  #{cell(c["status"])}  sent #{cell(c["sent"])}#{mark}  #{quoted(c["request"])}"
+            "  call #{cell(c["call_id"])}  to #{name(c["to"])}  #{cell(c["status"])}  sent #{cell(c["sent"])}#{mark}  #{quoted(c["request"])}" <>
+              progress(c["progress"], width)
           end) ++ more(v["open_more"])
     end
   end
+
+  defp progress(%{"age" => age, "text" => text}, width) when is_binary(text) do
+    head = "    progress #{cell(age)}  "
+    text = cell(text)
+    line = head <> JSON.encode!(text)
+
+    # Keep both quotes, even when a wide character or an escaped quote takes two columns.
+    cond do
+      is_nil(width) or :shell.prompt_width(line, :unicode) <= width -> "\n" <> line
+      width < String.length(head) + 3 -> "\n" <> String.slice(head, 0, width - 1) <> "…"
+      true ->
+        room = width - String.length(head) - 3
+        {short, _} = Enum.reduce_while(String.graphemes(text), {"", room}, fn g, {acc, left} = state ->
+          size = :shell.prompt_width(JSON.encode!(g), :unicode) - 2
+          if size > left, do: {:halt, state}, else: {:cont, {acc <> g, left - size}}
+        end)
+        "\n" <> head <> JSON.encode!(short <> "…")
+    end
+  end
+
+  defp progress(_, _), do: ""
 
   defp why(%{"why" => "undelivered"} = o), do: "not taken, asked #{cell(o["quiet_for"])}"
   defp why(%{"why" => "not_running"} = o), do: "its session is not running (last sign #{cell(o["quiet_for"])})"

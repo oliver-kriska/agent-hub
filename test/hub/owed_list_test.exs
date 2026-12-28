@@ -73,6 +73,22 @@ defmodule Hub.OwedListTest do
     assert String.ends_with?(text, "  and 2 more")
   end
 
+  test "progress is quoted below its call, age first, clipped only to the terminal's columns" do
+    progress = %{"age" => "7 min ago", "text" => "read \"表\"\n\e[2Jand started tests"}
+    call = %{"call_id" => 11, "to" => "w", "request" => "review", "progress" => progress}
+    json = JSON.encode!(%{"open_calls" => [call, Map.delete(call, "progress")]})
+    head = "    progress 7 min ago  "
+    full = head <> ~S("read \"表\" and started tests")
+    assert OwedList.text(json, nil) =~ "\"review\"\n#{full}\n  call"
+    assert OwedList.text(json, :shell.prompt_width(full, :unicode)) == OwedList.text(json, nil)
+
+    short = head <> ~S("read \"表\"…")
+    narrow = OwedList.text(json, :shell.prompt_width(short, :unicode))
+    assert narrow =~ "\n#{short}\n  call"
+    assert length(String.split(narrow, "\n    progress ")) == 2
+    assert OwedList.text(json, 16) =~ "\n    progress 7 …\n"
+  end
+
   test "nothing owed, nothing stuck, no open call: one line each" do
     text =
       OwedList.text(

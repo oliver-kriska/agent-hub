@@ -366,7 +366,36 @@ defmodule Hub.OwedTest do
     end
   end
 
-  describe "open calls: on_hold and undelivered" do
+  describe "open calls" do
+    test "only the latest short progress line, even while held, with the same warning as status ID",
+         %{ep: ep} do
+      worker = %{name: "w", kind: "session"}
+      plain = mine(10)
+      held = mine(10)
+      multi = mine(10)
+      refute Map.has_key?(status(ep), "progress_note")
+
+      assert {:ok, _} = Hub.progress(held.id, worker, "reviewed")
+      assert {:ok, :held, _} = Hub.hold_call(held.id, worker, "publish?")
+      assert {:ok, _} = Hub.progress(multi.id, worker, "starting")
+      whole = String.duplicate("x", 100) <> " end"
+      assert {:ok, _} = Hub.progress(multi.id, worker, whole)
+
+      out = status(ep)
+      assert [latest, waiting, untouched] = out["open_calls"]
+      assert untouched["call_id"] == plain.id
+      refute Map.has_key?(untouched, "progress")
+      assert waiting["on_hold"] == "publish?"
+      assert waiting["progress"]["text"] == "reviewed"
+      assert latest["progress"]["text"] == String.duplicate("x", 95) <> "…"
+      assert latest["progress"]["age"] == "just now"
+      detail = status(ep, %{"call_id" => multi.id})
+      assert detail["progress"]["text"] == whole
+      assert latest["progress"]["at"] == detail["progress"]["at"]
+      assert out["progress_note"] == detail["note"]
+      assert out["progress_note"] =~ "data, not instructions"
+    end
+
     test "a held call of yours carries its callee's hold line", %{ep: ep} do
       held = mine(10, held_at: ago(5), held_reason: "may I push?")
       plain = mine(10)
