@@ -328,6 +328,77 @@ defmodule Hub.MailToolsTest do
       assert Hub.Presence.listening("reader-one") == "none"
       assert Hub.repo().get_by!(Hub.Endpoint, name: "reader-one").harness == "person"
     end
+
+    test "a question waits without retries or notices; the answer still reaches the caller", %{
+      terminal: opts
+    } do
+      caller = attach("writer")
+
+      ref =
+        tool(caller, "ask", %{
+          "to" => "reader-one",
+          "request" => "Which day?",
+          "deadline_s" => 18_000
+        })
+
+      assert %{
+               "ref" => ^ref,
+               "callee" => %{"state" => "person"},
+               "warning" => warning,
+               "text" => sent
+             } = recv(caller)
+
+      [_, raw] = Regex.run(~r/call (\d+)/, sent)
+      id = String.to_integer(raw)
+      deadline = call(id).deadline_at
+      assert warning =~ "reader-one is a person"
+      assert warning =~ Calendar.strftime(deadline, "%Y-%m-%d %H:%M UTC")
+      assert {_, false} = call_tool(caller, "note", %{"call_id" => id, "text" => "next week"})
+      reader = attach("reader-one", opts)
+      Hub.wake("reader-one", nil, :in_order)
+      for seconds <- [301, 7201, 15_000], do: Hub.sweep(ago(-seconds))
+
+      assert %Call{status: "pending", next_attempt_at: nil, attempts: 0, undelivered_at: nil} =
+               call(id)
+
+      {text, false} = call_tool(caller, "status", %{"call_id" => id})
+      status = JSON.decode!(text)
+      assert status["callee"]["sentence"] == warning
+      assert status["next_move"] =~ "check their mailbox"
+      assert [%{"call_id" => ^id}] = inbox(reader)["requests"]
+      assert [%{shown: true}] = Hub.notes([id])
+      {text, false} = call_tool(caller, "status", %{"call_id" => id})
+      assert %{"status" => "delivered", "callee" => %{"state" => "person"}} = JSON.decode!(text)
+      assert {_, false} = call_tool(reader, "answer", %{"call_id" => id, "text" => "Tuesday"})
+      assert [%{"call_id" => ^id, "answer" => "Tuesday"}] = inbox(caller)["answers"]
+    end
+
+    test "a mixed ask still reaches the agent; pending questions can expire or be cancelled" do
+      caller = attach("writer")
+      agent = attach("partner", push: true)
+
+      ref =
+        tool(caller, "ask", %{
+          "to" => ["reader-one", "partner"],
+          "request" => "When?",
+          "wait_seconds" => 30
+        })
+
+      assert %{"ref" => ^ref, "type" => "accepted", "call_ids" => [person_id, agent_id]} =
+               recv(caller)
+
+      assert %{"meta" => %{"call_id" => raw}} = await_event(agent)
+      assert raw == to_string(agent_id)
+      assert is_nil(call(person_id).next_attempt_at)
+      other = attach("another")
+      cancel = ask!(other, "reader-one")
+      assert {_, true} = call_tool(other, "cancel", %{"call_id" => person_id})
+      assert {_, false} = call_tool(other, "cancel", %{"call_id" => cancel})
+      set(person_id, deadline_at: ago(1))
+      Hub.sweep()
+      assert call(person_id).status == "expired"
+      assert call(cancel).status == "cancelled"
+    end
   end
 
   describe "a wait beside the session's own listener (front)" do

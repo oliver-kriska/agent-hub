@@ -2023,6 +2023,7 @@ defmodule Hub.Conn do
 
         row =
           cond do
+            harnesses[name] == "person" -> row
             name in delayed -> Map.put(row, "mail", "delayed")
             idle[name] && Hub.Presence.listening(name) == "none" -> Map.put(row, "mail", "idle")
             true -> row

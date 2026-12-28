@@ -1712,6 +1712,18 @@ defmodule Hub.DoctorTest do
              )
 
       refute Hub.Doctor.text(checks) =~ "private request"
+
+      # Same evidence, but a person reads manually, even with a stale presence record.
+      for name <- ["quiet", "delayed"] do
+        Hub.repo().get_by!(Hub.Endpoint, name: name)
+        |> Ecto.Changeset.change(harness: "person")
+        |> Hub.repo().update!()
+      end
+
+      refute Enum.any?(
+               online(ctx),
+               &(&1.id in ["sessions.delayed.delayed", "sessions.idle.quiet"])
+             )
     end
 
     test "a `codex --no-daemon` before its first message: no session yet, and what to do", ctx do

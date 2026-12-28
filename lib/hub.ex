@@ -1371,7 +1371,8 @@ defmodule Hub do
           closed_parent: if(is_nil(parent), do: attrs[:parent_call_id]),
           status: "pending",
           deadline_at: DateTime.add(now, ttl, :second),
-          next_attempt_at: now,
+          # A person reads by hand. Only closing the call schedules delivery (to its caller).
+          next_attempt_at: unless(target[:person], do: now),
           origin_host: attrs[:origin_host],
           origin_call_id: attrs[:origin_call_id],
           from_session: from[:session],
@@ -3178,7 +3179,7 @@ defmodule Hub do
     case dispatch do
       :inline ->
         withdraw_replaced(call)
-        dispatch(call.id)
+        if call.next_attempt_at, do: dispatch(call.id)
 
       :async ->
         dispatch_async(call)
@@ -3524,7 +3525,7 @@ defmodule Hub do
       do:
         Task.Supervisor.start_child(Hub.TaskSup, fn ->
           withdraw_replaced(call)
-          dispatch(call.id)
+          if call.next_attempt_at, do: dispatch(call.id)
         end)
 
     :ok
@@ -3533,6 +3534,7 @@ defmodule Hub do
     :exit, _ -> :ok
   end
 
+  def dispatch_async(%Call{status: "pending", next_attempt_at: nil}), do: :ok
   def dispatch_async(%Call{id: id}), do: dispatch_async(id)
 
   def dispatch_async(call_id) do
@@ -5266,7 +5268,10 @@ defmodule Hub do
   end
 
   # Up to 100 due calls. All three notices resume when the session or name returns.
+  # Questions left for a person have no scheduled delivery to warn about.
   defp told_ids(due) do
+    due = from c in due, where: not is_nil(c.next_attempt_at)
+
     back =
       from(c in due,
         where: exists(not_running_events()),
@@ -5414,7 +5419,8 @@ defmodule Hub do
     "#{waited} (as of #{Calendar.strftime(as_of, "%H:%M")} UTC)"
   end
 
-  defp deadline_text(%Call{deadline_at: at}),
+  @doc false
+  def deadline_text(%Call{deadline_at: at}),
     do: Calendar.strftime(to_dt(at), "%Y-%m-%d %H:%M") <> " UTC"
 
   defp to_dt(%DateTime{} = at), do: at

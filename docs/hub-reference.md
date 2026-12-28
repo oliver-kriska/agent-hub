@@ -2262,7 +2262,10 @@ cannot list or ask the person.
 
 Any local agent can now ask `hub --as atlas ask mira "Which day works?"`. The hub gives
 the caller a call number and keeps the question until its deadline, 24 hours by default.
-There is no notification, listener or external account.
+Both `ask` and `status 1` tell the caller that Mira reads questions when she checks her
+mailbox and give the deadline in UTC. There is no notification, listener or external
+account. The hub does not retry delivery or warn the caller that nobody is listening.
+The caller can still add a note or cancel the question.
 
 Back at the same hub, use the number from your list in place of `1`:
 

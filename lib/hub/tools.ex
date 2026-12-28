@@ -1092,7 +1092,7 @@ defmodule Hub.Tools do
   def handle("ask", %{"to" => [_, _ | _] = tos} = args, ep) do
     with true <- Enum.all?(tos, &is_binary/1) || {:error, "`to` must be names"},
          {:ok, calls} <- Hub.call_many(ask_attrs(args, ep), tos, dispatch: :none) do
-      ids = Enum.map(calls, & &1.id)
+      ids = for c <- calls, c.next_attempt_at, do: c.id
 
       # where each callee stands now (`callee/2`), first: the warning any client prints
       callees =
@@ -1983,10 +1983,10 @@ defmodule Hub.Tools do
           |> Map.put(:next_move, Call.next_move(c))
           |> put_notes(notes, &%{text: &1.text, at: &1.at, shown: &1.shown})
           |> Map.merge(timing(c))
-          |> Map.merge(callee_status(c))
           |> Map.merge(held_status(c))
           |> Map.merge(not_running_status(c, ep.name))
           |> Map.merge(waiting_status(c))
+          |> Map.merge(callee_status(c))
           |> Map.merge(delivery_status(c))
           |> Map.merge(wake_cap_status(c))
           |> Map.merge(reminded_status(c))
@@ -3274,7 +3274,24 @@ defmodule Hub.Tools do
     %{name: to, state: "thread", sentence: sentence}
   end
 
-  def callee(%Call{to_kind: "session", to_name: to, to_session: number} = call, at) do
+  def callee(%Call{to_kind: "session"} = call, at) do
+    if call.status in ["pending", "delivered"] and is_nil(call.next_attempt_at) and
+         Hub.harnesses([call.to_name])[call.to_name] == "person" do
+      %{
+        name: call.to_name,
+        state: "person",
+        sentence:
+          "#{call.to_name} is a person who reads questions when they check their mailbox. " <>
+            "This question stays open until #{Hub.deadline_text(call)}."
+      }
+    else
+      session_callee(call, at)
+    end
+  end
+
+  def callee(_call, _at), do: nil
+
+  defp session_callee(%Call{to_name: to, to_session: number} = call, at) do
     reach = Hub.Presence.reach(to, number)
     online? = if number, do: number in reach.numbers, else: Hub.Presence.online?(to)
     turn = turn(to, number, reach)
@@ -3363,8 +3380,6 @@ defmodule Hub.Tools do
     |> put_some(:listener_ended_at, turn && turn.ended_at)
     |> put_some(:listener_ended, turn && turn.ended)
   end
-
-  def callee(_call, _at), do: nil
 
   # the sentence for a waited `ask`'s `accepted` warning: none when the callee listens
   defp told_while_waiting(%{state: state}) when state in ["waiting", "push"], do: nil
@@ -3757,8 +3772,25 @@ defmodule Hub.Tools do
   # An open request not delivered yet: where its callee stands now (`callee/2`).
   defp callee_status(%Call{status: "pending"} = c) do
     case callee(c, :status) do
-      nil -> %{}
-      callee -> %{callee: callee}
+      %{state: "person"} = callee ->
+        %{
+          callee: callee,
+          next_move: "#{c.to_name} to check their mailbox",
+          waiting: "the question is in #{c.to_name}'s mailbox"
+        }
+
+      nil ->
+        %{}
+
+      callee ->
+        %{callee: callee}
+    end
+  end
+
+  defp callee_status(%Call{status: "delivered", to_kind: "session", next_attempt_at: nil} = c) do
+    case callee(c, :status) do
+      %{state: "person"} = callee -> %{callee: callee}
+      _ -> %{}
     end
   end
 
