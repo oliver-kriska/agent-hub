@@ -55,6 +55,15 @@ stop anything you started that is still listening.
 and never touches your real home. The tests use stand-ins. `script/release-trial.sh` runs a
 release under `env -i` with a throwaway home and data folder.
 
+**A check by hand in a real harness.** Some things show only in a real `claude`, `codex`, `amp`
+or `agy` session. Such a check is run by the person whose login it is, or on their yes after
+they have seen the whole command line. Do not start the session with `--strict-mcp-config`, a
+changed permission mode or changed allow rules: a check that passes only with everything else
+switched off does not show the change in a real session. Where the session has to stay off the
+installed hub (a throwaway hub), use a throwaway config folder or settings of the trial folder
+alone, and write into the trial's note what the session ran with and what the trial therefore
+does not show.
+
 ## Tests
 
 The suite is ExUnit (`test/`) plus Bun tests for the Amp and OpenCode plugins
@@ -283,7 +292,7 @@ Claude Code's transcripts, so a tool for developers joins the two, with the hub'
 mix run --no-start script/hub-analysis.exs --since 2026-12-01 --until 2026-12-02
 ```
 
-- It reads the installed hub's ledger, or a copy with `--db FILE`, opened read-only. It never
+- It reads the installed hub's ledger, or another one with `--db FILE`, opened read-only. It never
   asks the running hub, and starts none.
 - For each session: hook deliveries shown to the model and those Claude Code withheld from it
   ("output withheld"), by the event that armed the listener; how long until a withheld call id
@@ -294,6 +303,13 @@ mix run --no-start script/hub-analysis.exs --since 2026-12-01 --until 2026-12-02
 - It prints counts, ids, names, times and the hub's own error texts, never a message's text.
 - The records it looks for are Claude Code's own and may change with a version. Many
   deliveries under `no wake` are the sign of it.
+
+**Whose sessions you read.** The ledger and the transcripts on a machine also hold the work of
+other projects. Read the installed ledger in place and make no copy of it; `--db FILE` is for a
+ledger that a test made. Of sessions that are not this project's, read times, event kinds and
+ids only, never a message's text or a tool's input, and tell the person whose machine it is
+what you will read before you read it. A report holds counts, never text taken from another
+project's session.
 
 ## What the logs may hold
 
