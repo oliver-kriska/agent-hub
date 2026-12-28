@@ -143,8 +143,10 @@ script/test-lock.sh --who NAME --what "what runs" -m 15m -- mix test test/hub/x_
 - While a gate or another run holds the lock, it refuses with exit 2 and says whose lock it is.
   With `--wait-max TIME` it waits for the lock and takes it when it is free.
 - When a gate starts, a running focused run is stopped (exit 125).
-- One `--who` name keeps a pause between two runs (`--gap`, default 15 minutes). A refusal
-  names the time to try again.
+- Each `--who` name pauses for as long as its last run took, at least one minute and at
+  most 15 minutes. Time waiting for the lock doesn't count. `--gap TIME` overrides the
+  pause before this run. A refusal names the time to try again. A previous run with no
+  recorded duration still costs a 15-minute pause.
 - A lock whose holder is gone, or one over 60 minutes old, is replaced.
 
 A refusal means "not now", not a failure. Make your last edit before you start a run, and

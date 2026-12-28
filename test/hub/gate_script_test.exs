@@ -392,6 +392,44 @@ defmodule Hub.GateScriptTest do
       {2, out} = sh(ctx, "test-lock.sh", ["--who", "w9", "--", "true"])
       assert out =~ ~r/your last run ended at \d\d:\d\d; the next from \d\d:\d\d/
     end
+
+    test "the pause follows the last duration, bounded to 1–15 minutes unless overridden", ctx do
+      # Move only the script's clock. Hold it still for the refusal and the exact boundary.
+      clock = Path.join(ctx.tmp_dir, "clock")
+      date = Path.join(ctx.tmp_dir, "bin/date")
+
+      File.write!(date, """
+      #!/bin/sh
+      if [ "$1" = +%s ]; then cat "$CLOCK"; else exec /bin/date "$@"; fi
+      """)
+
+      File.chmod!(date, 0o755)
+
+      run = fn name, now, args ->
+        File.write!(clock, "#{now}\n")
+        sh(ctx, "test-lock.sh", ["--who", name | args], [{"CLOCK", clock}])
+      end
+
+      for {duration, pause} <- [{3, 60}, {143, 143}, {920, 900}] do
+        name = "worker-#{duration}"
+        finish = 1_700_000_000 + duration
+
+        if duration > 900 do
+          # A stopped command can finish cleaning up after its 15-minute limit.
+          File.write!(ctx.lock <> ".last.#{name}", "#{finish}\n#{duration}\n")
+        else
+          File.write!(clock <> ".end", "#{finish}\n")
+          assert {0, _} = run.(name, 1_700_000_000, ["--", "mv", clock <> ".end", clock])
+        end
+
+        assert {2, _} = run.(name, finish + pause - 1, ["--", "true"])
+        assert {0, _} = run.(name, finish + pause, ["--", "true"])
+      end
+
+      File.write!(ctx.lock <> ".last.old", "1700000000\n")
+      assert {2, _} = run.("old", 1_700_000_120, ["--", "true"])
+      assert {0, _} = run.("old", 1_700_000_120, ["--gap", "0", "--", "true"])
+    end
   end
 
   describe "gate.sh" do

@@ -13,7 +13,7 @@
 # - Otherwise it writes its own lock with its end time (-m, default and at most 15m).
 # - It stops the command (and everything it started) at that end time (exit 124), or when a
 #   gate's "GATE running" lock appears (exit 125), and removes its lock on every exit.
-# - Between two runs of one name it keeps a pause (--gap, default 15m; it refuses before).
+# - One name pauses for the length of its last run (1 to 15 min). --gap overrides the pause.
 # - Otherwise it exits with the command's code.
 #
 # The command runs in the folder this is started from. It does not wait for a calm machine,
@@ -28,7 +28,7 @@ usage() {
 }
 
 limit=15m
-gap=15m
+gap_s=
 wait_max=0
 who=${HUB_NAME:-$(id -un)}
 what=
@@ -36,7 +36,7 @@ what=
 while [ $# -gt 0 ]; do
   case $1 in
     -m) [ $# -ge 2 ] || usage; limit=$2; shift 2 ;;
-    --gap) [ $# -ge 2 ] || usage; gap=$2; shift 2 ;;
+    --gap) [ $# -ge 2 ] || usage; gap_s=$(lock_seconds "$2") || usage; shift 2 ;;
     --wait-max) [ $# -ge 2 ] || usage; wait_max=$2; shift 2 ;;
     --who) [ $# -ge 2 ] || usage; who=$2; shift 2 ;;
     --what) [ $# -ge 2 ] || usage; what=$2; shift 2 ;;
@@ -46,7 +46,6 @@ while [ $# -gt 0 ]; do
 done
 [ $# -gt 0 ] || usage
 limit_s=$(lock_seconds "$limit") || usage
-gap_s=$(lock_seconds "$gap") || usage
 wait_s=$(lock_seconds "$wait_max") || usage
 poll=${CHIEF_GATE_POLL:-20}
 case $poll in '' | *[!0-9]* | 0) echo "test-lock: CHIEF_GATE_POLL takes a whole number of seconds from 1 up" >&2; exit 2 ;; esac
@@ -56,13 +55,23 @@ case $poll in '' | *[!0-9]* | 0) echo "test-lock: CHIEF_GATE_POLL takes a whole 
 }
 what=${what:-$*}
 
-# the pause since this name's last run
+# Keep the end time on line one for older checkouts. A run with no duration on line two
+# was under the old rule: wait the full 15 minutes.
 last="$lock_path.last.$(printf '%s' "$who" | tr -c 'A-Za-z0-9_.-' '_')"
+gap_ok() {
+  [ -f "$last" ] || return 0
+  { read -r ended || return 0; read -r duration || duration=900; } <"$last"
+  case $ended in '' | *[!0-9]*) return 0 ;; esac
+  case $duration in '' | *[!0-9]*) duration=900 ;; esac
+  [ "$duration" -ge 60 ] || duration=60
+  [ "$duration" -le 900 ] || duration=900
+  pause=${gap_s:-$duration}
+  [ $((now - ended)) -lt "$pause" ] || return 0
+  echo "test-lock: not started: your last run ended at $(lock_clock $((ended - now))); the next from $(lock_clock $((ended + pause - now)))" >&2
+  return 1
+}
 now=$(date +%s)
-if [ -f "$last" ] && read -r ended <"$last" && [ $((now - ended)) -lt "$gap_s" ]; then
-  echo "test-lock: not started: your last run ended at $(lock_clock $((ended - now))); the next from $(lock_clock $((ended + gap_s - now)))" >&2
-  exit 2
-fi
+gap_ok || exit 2
 
 # take_lock: 0 taken (`mine` names the file), 1 held (`held` says by what). It writes
 # nothing while the lock is held: a lock line of its own goes in only once it is free.
@@ -133,12 +142,15 @@ while ! take_lock; do
   wait $! || exit 130
 done
 now=$(date +%s)
+# Another run of the same name may have finished while this one waited.
+gap_ok || { lock_drop "$mine"; exit 2; }
 
 finish() {
   trap - INT TERM EXIT
   kill_children
+  ended=$(date +%s)
+  printf '%s\n%s\n' "$ended" "$((ended - now))" >"$last"
   lock_drop "$mine"
-  date +%s >"$last"
   [ -z "$1" ] || echo "test-lock: $1" >&2
   exit "$2"
 }
