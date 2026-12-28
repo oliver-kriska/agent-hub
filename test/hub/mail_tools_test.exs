@@ -426,6 +426,25 @@ defmodule Hub.MailToolsTest do
       assert [%{"call_id" => ^id, "answer" => "Tuesday"}] = inbox(caller)["answers"]
     end
 
+    test "only an unscheduled question to a person skips the undelivered notice" do
+      caller = attach("writer")
+      {:ok, _} = Hub.register_session("ordinary")
+      attrs = %{from: %{name: "writer", kind: "session"}, body: "When?"}
+
+      {:ok, [ordinary, manual]} =
+        Hub.call_many(attrs, ["ordinary", "reader-one"], dispatch: :none)
+
+      set(ordinary.id, next_attempt_at: nil)
+      # A question already pending when the hub upgraded still has a scheduled retry.
+      earlier = ask!(caller, "reader-one")
+      set(earlier, next_attempt_at: ago(-600))
+      Hub.sweep(ago(-301))
+
+      notices = inbox(caller)["undelivered"] || []
+      assert Enum.sort(Enum.map(notices, & &1["call_id"])) == [ordinary.id, earlier]
+      assert is_nil(call(manual.id).undelivered_at)
+    end
+
     test "manual questions stay open without overdue warnings and protect the name until answered",
          %{terminal: opts} do
       caller = attach("writer")

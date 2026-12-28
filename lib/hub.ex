@@ -5293,9 +5293,20 @@ defmodule Hub do
   end
 
   # Up to 100 due calls. All three notices resume when the session or name returns.
-  # Questions left for a person have no scheduled delivery to warn about.
+  # Only manual questions skip notices. A person may still have scheduled calls from
+  # before the upgrade, and a missing retry alone does not identify a person.
   defp told_ids(due) do
-    due = from c in due, where: not is_nil(c.next_attempt_at)
+    due =
+      from c in due,
+        where:
+          not is_nil(c.next_attempt_at) or
+            not exists(
+              from p in Endpoint,
+                where:
+                  p.name == parent_as(:call).to_name and p.kind == "session" and
+                    p.harness == "person",
+                select: 1
+            )
 
     back =
       from(c in due,
