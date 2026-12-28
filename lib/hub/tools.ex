@@ -47,8 +47,8 @@ defmodule Hub.Tools do
   issues a new secret and tells the connections still holding the name that it was taken over.
 
   Returns `{:ok, endpoint, info}`. `info` may carry `:secret` (new secret), `:took_over` (with
-  `:holders`, how many connections held the name) and, for a read-only attach,
-  `:authenticated`.
+  `:holders`, how many connections held the name), `:reclaimed` (a name whose session was
+  gone) and, for a read-only attach, `:authenticated`.
 
   With `"register": false` (the CLI's `agents`, `whoami`, `status`) nothing is written (except
   that an attach with no name, from an agent no name is bound to yet, claims its folder name,
@@ -485,13 +485,22 @@ defmodule Hub.Tools do
     end)
     |> case do
       {:ok, {new, told}} ->
+        count_closed(ep.name, told)
         Hub.reclaim_told(told)
-        {:ok, new, %{secret: secret, hash: hash(secret), previous_hash: ep.secret_hash}}
+
+        {:ok, new,
+         %{secret: secret, hash: hash(secret), previous_hash: ep.secret_hash, reclaimed: true}}
 
       {:error, :changed} ->
         :changed
     end
   end
+
+  # what the claim closed (nil: the same session came back), for `hub doctor` and `hub stats`
+  defp count_closed(_name, nil), do: :ok
+
+  defp count_closed(name, {failed, withdrawn, dropped}),
+    do: Hub.Stats.reclaim_closed(name, length(failed) + length(withdrawn) + dropped)
 
   # Another session's claim (both known) is logged each time; any other (the same session in a
   # new process, or one that states none) at most once an hour a name, with how many it stands

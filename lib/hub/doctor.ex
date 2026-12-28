@@ -562,7 +562,9 @@ defmodule Hub.Doctor do
 
   # A folder name taken again and again in the last hour (`Hub.Stats.reclaimed_often/1`): a
   # program starts the harness in that folder over and over, or a client there keeps starting
-  # anew. Each run is a session of its own, so nothing in the hub is wrong: said, not failed.
+  # anew. Each run is a session of its own, so nothing in the hub is wrong: said, not failed. A
+  # warning only when those claims closed something that waited (`closed`), or when that is not
+  # known (nil, or an older hub that does not say).
   defp reclaims(%{"reclaimed_often" => names} = reply) when is_list(names) do
     over = reply["reclaims_per_hour"] || 10
 
@@ -578,24 +580,46 @@ defmodule Hub.Doctor do
       names ->
         listed =
           Enum.map_join(names, ", ", fn n ->
-            "#{n["name"]} (#{n["harness"] || "harness unknown"}, #{n["last_hour"]} times)"
+            "#{n["name"]} (#{n["harness"] || "harness unknown"}, #{n["last_hour"]} times" <>
+              "#{closed(n["closed"])})"
           end)
 
-        check(
-          "hub.reclaims",
-          :warn,
-          "taken again more than #{over} times in the last hour: #{listed}",
-          "a program starts a session in that folder again and again (a script or a " <>
-            "schedule; for Antigravity, each `agy` run is one), or a client there keeps " <>
-            "starting anew: each time the folder name is taken again, and when it is another " <>
-            "session, a request to the name that waited between two of them fails. Nothing to " <>
-            "change in the hub: check whether that program should run that often"
-        )
+        if Enum.all?(names, &(&1["closed"] == 0)) do
+          check(
+            "hub.reclaims",
+            :ok,
+            "taken again more than #{over} times in the last hour: #{listed}; no waiting " <>
+              "request, answer or line was closed; each run starts a hub client",
+            nil
+          )
+        else
+          reclaims_closing(over, listed)
+        end
     end
   end
 
   defp reclaims(_reply),
     do: check("hub.reclaims", :skipped, "not known: the hub's answer does not say", nil)
+
+  defp reclaims_closing(over, listed) do
+    check(
+      "hub.reclaims",
+      :warn,
+      "taken again more than #{over} times in the last hour: #{listed}",
+      "a program starts a session in that folder again and again (a script or a " <>
+        "schedule; for Antigravity, each `agy` run is one), or a client there keeps " <>
+        "starting anew: each time the folder name is taken again, and when it is another " <>
+        "session, a request to the name that waited between two of them fails. Nothing to " <>
+        "change in the hub: check whether that program should run that often"
+    )
+  end
+
+  defp closed(1), do: ", 1 waiting request, answer or line closed"
+
+  defp closed(n) when is_integer(n) and n > 1,
+    do: ", #{n} waiting requests, answers or lines closed"
+
+  defp closed(_), do: ""
 
   # Whether an idle Claude Code session is reminded of a request it left open
   # (`Hub.still_open/3`), and what the last day's reminders came to. Off is a choice, said and

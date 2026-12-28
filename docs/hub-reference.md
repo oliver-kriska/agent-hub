@@ -2449,14 +2449,18 @@ if it got a reply, so the column can add up to less than `Requests` says are ans
 - names connected now with nothing listening (no push, no waiting listener) and something
   waiting in their inbox, as `agents` counts `waiting`;
 - a folder name (`<folder>-claude`, `<folder>-antigravity`, …) taken by a new session after its
-  holder ended, more than 10 times in the last hour. That is a program that starts a harness in
-  that folder again and again: a script or a schedule (for Antigravity, each `agy` run is a
-  session of its own and takes the name), or a client there that keeps starting anew. Nothing is
-  wrong in the hub, but a request to the name not bound to a session that waited between two runs
-  fails when the next run takes it. `hub doctor` warns about it too (`hub.reclaims`). The hub's
-  event log gets one `endpoint_reclaimed` line when another session takes a name, and else at most
-  one an hour per name, with `times`: how many it stands for. The count here has them all, since
-  the hub started;
+  holder ended, more than 10 times in the last hour, when that closed something that waited: a
+  request to the name not bound to a session that waited between two runs fails when the next
+  run takes it, and an answer or a line for the session before is dropped. That is a program that
+  starts a harness in that folder again and again: a script or a schedule (for Antigravity, each
+  `agy` run is a session of its own and takes the name), or a client there that keeps starting
+  anew. Nothing is wrong in the hub. When nothing was closed, there is no mark: the name is only
+  in the table of `hub stats --full`. `hub doctor` does the same (`hub.reclaims`): a `warn` that
+  says how many were closed, else `ok` with the name and the count. Where the event log has claims
+  from before the hub's last start, what they closed is not known, and both mark the name. The
+  hub's event log gets one `endpoint_reclaimed` line when another session takes a name, and else at most
+  one an hour per name, with `times`: how many it stands for. The count here has them all, and
+  what they closed, since the hub started;
 - crashes, errors and starts after a sudden end in the hub's log of the window.
 
 Without a mark: what went wrong in the window, such as requests that failed or expired, asks
@@ -2853,8 +2857,8 @@ What it looks at:
 - **The hub.** The socket (there, yours, mode 600, its folders), whether the hub answers
   within a second, the hub's build against this install's, which names are at their wake
   cap, and which folder names were taken again more than 10 times in the last hour
-  (`hub.reclaims`, a `warn`: see "Needs Attention" under
-  [`hub stats`](#is-the-hub-working-hub-stats)).
+  (`hub.reclaims`, a `warn` only when that closed something that waited: see "Needs Attention"
+  under [`hub stats`](#is-the-hub-working-hub-stats)).
   `hub.idle_reminder` says whether idle sessions are reminded of a request they left open, how
   to turn that on or off, and how many reminders the last day had. It is a `warn` when reminders
   are on and some listening sessions cannot tell how long they have sat idle.

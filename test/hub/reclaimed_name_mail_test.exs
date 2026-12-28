@@ -261,6 +261,35 @@ defmodule Hub.ReclaimedNameMailTest do
     assert Hub.repo().get!(Call, numbered).from_session == "claude:C"
   end
 
+  test "how much a claim closed is counted, for the doctor and `hub stats`" do
+    :ets.delete_all_objects(Hub.Stats.Reclaims)
+    on_exit(fn -> :ets.delete_all_objects(Hub.Stats.Reclaims) end)
+    # a name is listed from its 11th claim in an hour
+    for _ <- 1..10, do: Hub.Stats.reclaim_logged("n-claude", false)
+    counted = fn -> Enum.find(Hub.Stats.reclaimed_often(), &(&1.name == "n-claude")) end
+
+    y = attach("asker-y")
+    a = live_agent("n-claude")
+    {sa, %{"type" => "welcome", "name" => "n-claude"}} = attach_as(a)
+    # a request and a line for the first session, an open ask of its own and an answer to one
+    ask(y, "n-claude", "for the first")
+    {_, false} = call_tool(y, "say", %{"to" => "n-claude", "text" => "a line for the first"})
+    ask(sa, "asker-y", "still thinking?")
+    answered = ask(sa, "asker-y", "what is 6 times 7?")
+    {_, false} = call_tool(y, "answer", %{"call_id" => answered, "text" => "42"})
+    eventually(fn -> Hub.repo().get!(Call, answered).status == "answered" end)
+    gone(a, sa, "n-claude")
+
+    b = live_agent("n-claude")
+    {sb, %{"type" => "welcome", "name" => "n-claude"}} = attach_as(b)
+    assert %{last_hour: 11, closed: 4} = counted.()
+    gone(b, sb, "n-claude")
+
+    # nothing waited for this one
+    {_sc, %{"type" => "welcome", "name" => "n-claude"}} = attach_as(live_agent("n-claude"))
+    assert %{last_hour: 12, closed: 4} = counted.()
+  end
+
   test "the same session in a new process (a resume) keeps all of it" do
     y = attach("asker-y")
     z = attach("callee-z")

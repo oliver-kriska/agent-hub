@@ -25,7 +25,7 @@ defmodule Hub.Stats do
     (`Hub.Presence.listening/1`, `Hub.waiting/0`);
   - `directory`: names known, online, offline, and offline names unseen for 7 days;
   - `reclaimed_often`: folder names taken again more than 10 times in the last hour
-    (`reclaimed_often/1`), with their harness;
+    (`reclaimed_often/1`), with their harness and how much those claims closed;
   - `all_time`: how much the hub was used since its first message (`all_time/1`);
   and how the hub is used, from `Hub.Usage`: `used` (how often, per day and name), `ignored`
   (what got no reaction within `overdue_minutes`) and `trouble` (failed, refused, crashed).
@@ -49,7 +49,8 @@ defmodule Hub.Stats do
   # (`reclaimed_often/1`): on a working hub a name is taken again a few times a day at most;
   # a program that starts a harness in one folder every minute makes 30 or more an hour.
   @reclaims_per_hour 10
-  # the claims of each name in the last hour (`reclaim_logged/2`), and how many are kept
+  # the claims of each name in the last hour (`reclaim_logged/2`), and how many are kept; and
+  # under `{:closed, name, second}` how much a claim closed (`reclaim_closed/2`)
   @reclaims Module.concat(__MODULE__, Reclaims)
   @claims_kept 200
   # the late requests whose callee is looked up at once
@@ -532,17 +533,20 @@ defmodule Hub.Stats do
   The folder names taken again more than #{@reclaims_per_hour} times in the hour before `now`
   (a claim by `Hub.Tools` of a name whose holder is gone: another session's, or the same
   session's in a new process), most first, each
-  `%{name, harness, last_hour}`, at most #{@listed}. A program that starts a harness in one
-  folder again and again (a script or a schedule running `agy -p`): each run is a new session
-  and takes the name, and a request to the name that waited between two runs fails
-  (`Hub.reclaimed/1`). Not every claim has its `endpoint_reclaimed` event
+  `%{name, harness, last_hour, closed}`, at most #{@listed}. A program that starts a harness in
+  one folder again and again (a script or a schedule running `agy -p`): each run is a new
+  session and takes the name, and a request to the name that waited between two runs fails
+  (`Hub.reclaimed/1`). `closed` is how many requests, answers and lines those claims closed
+  (`reclaim_closed/2`), 0 when none; nil when not known: the events have claims this hub did
+  not count, from before it started. Not every claim has its `endpoint_reclaimed` event
   (`reclaim_logged/2`): the count is the larger of the hour's events, read by the
   `(kind, inserted_at)` index, and the claims this hub counted since it started.
   """
   def reclaimed_often(now \\ DateTime.utc_now()) do
     hour_ago = DateTime.add(now, -3600, :second)
+    counted = reclaims_counted(DateTime.to_unix(now))
 
-    counts =
+    logged =
       repo().all(
         from e in Event,
           where:
@@ -555,15 +559,22 @@ defmodule Hub.Stats do
         _ -> []
       end)
       |> Enum.frequencies()
-      |> Map.merge(reclaims_counted(DateTime.to_unix(now)), fn _, logged, counted ->
-        max(logged, counted)
-      end)
+
+    counts =
+      logged
+      |> Map.merge(counted, fn _, a, b -> max(a, b) end)
       |> Enum.filter(fn {_, n} -> n > @reclaims_per_hour end)
       |> Enum.sort_by(fn {name, n} -> {-n, name} end)
       |> Enum.take(@listed)
 
     harness = counts |> Enum.map(&elem(&1, 0)) |> Hub.harnesses()
-    for {name, n} <- counts, do: %{name: name, harness: harness[name], last_hour: n}
+    closed = reclaims_closed(DateTime.to_unix(now))
+
+    for {name, n} <- counts do
+      none = if Map.get(logged, name, 0) <= Map.get(counted, name, 0), do: 0
+
+      %{name: name, harness: harness[name], last_hour: n, closed: Map.get(closed, name, none)}
+    end
   end
 
   @doc false
@@ -597,6 +608,33 @@ defmodule Hub.Stats do
   rescue
     # no hub tree (a mix task): nothing counted
     ArgumentError -> 1
+  end
+
+  @doc """
+  Count what a claim of `name` closed: requests failed or withdrawn, answers and lines dropped
+  (`Hub.reclaimed/1`). In memory and for an hour, as the claims are.
+  """
+  def reclaim_closed(name, n, now \\ System.system_time(:second))
+  def reclaim_closed(_name, 0, _now), do: :ok
+
+  def reclaim_closed(name, n, now) do
+    old = [{{{:closed, :_, :"$1"}, :_}, [{:"=<", :"$1", now - 3600}], [true]}]
+    :ets.select_delete(@reclaims, old)
+    key = {:closed, name, now}
+    :ets.update_counter(@reclaims, key, n, {key, 0})
+    :ok
+  rescue
+    # no hub tree (a mix task): nothing counted
+    ArgumentError -> :ok
+  end
+
+  defp reclaims_closed(now) do
+    for {{:closed, name, at}, n} <- :ets.tab2list(@reclaims),
+        at > now - 3600 and at <= now,
+        reduce: %{},
+        do: (closed -> Map.update(closed, name, n, &(&1 + n)))
+  rescue
+    ArgumentError -> %{}
   end
 
   defp reclaims_counted(now) do

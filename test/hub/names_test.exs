@@ -226,6 +226,56 @@ defmodule Hub.NamesTest do
       assert_receive {:DOWN, ^ref, _, _, _}, 5_000
     end
 
+    test "a short run that took a folder name nobody held: said, no warning; the next run " <>
+           "takes the name" do
+      Logger.put_module_level(Hub.Conn, :info)
+      on_exit(fn -> Logger.delete_module_level(Hub.Conn) end)
+      :ets.delete_all_objects(Hub.Stats.Reclaims)
+
+      # a process of our own as the run's agent, and a run before it that has ended
+      run = fn ->
+        port = Port.open({:spawn_executable, "/bin/sleep"}, [:binary, args: ["60"]])
+        {:os_pid, pid} = Port.info(port, :os_pid)
+        on_exit(fn -> System.cmd("kill", ["#{pid}"], stderr_to_stdout: true) end)
+        {:ok, started} = Hub.AgentProc.started_at(pid)
+        %{"pid" => pid, "started" => started, "base" => "run-antigravity"}
+      end
+
+      ended = fn agent ->
+        System.cmd("kill", ["#{agent["pid"]}"], stderr_to_stdout: true)
+        eventually(fn -> not Hub.AgentProc.alive?(Hub.AgentProc.key(agent)) end, 300)
+      end
+
+      first = run.()
+      attach = %{"type" => "attach", "harness" => "antigravity", "agent" => first}
+      {:ok, %{name: "run-antigravity"}, info} = Hub.Tools.attach(attach)
+      refute info[:reclaimed]
+      hash = endpoint("run-antigravity").secret_hash
+      ended.(first)
+
+      second = run.()
+
+      log =
+        capture_log(fn ->
+          lost_welcome(nil, %{"agent" => second, "harness" => "antigravity"})
+        end)
+
+      assert log =~
+               "[info] hub: the session that took run-antigravity closed its connection before " <>
+                 "the hub's answer reached it; its new secret was withdrawn, and no running " <>
+                 "session held the name"
+
+      refute log =~ "[warning]"
+      # the claim was made, and its secret is withdrawn
+      assert %{agent_key: key, secret_hash: ^hash} = endpoint("run-antigravity")
+      assert key == Hub.AgentProc.key(second)
+      ended.(second)
+
+      {:ok, %{name: "run-antigravity"}, info} = Hub.Tools.attach(%{attach | "agent" => run.()})
+      assert info.reclaimed
+      assert endpoint("run-antigravity").secret_hash == sha256(info.secret)
+    end
+
     test "a first claim is undone, so the next attach claims the name" do
       {:ok, _} = Hub.register_session("alice", nil)
       log = capture_log(fn -> lost_welcome("alice", %{}) end)

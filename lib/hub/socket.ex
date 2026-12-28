@@ -1881,7 +1881,12 @@ defmodule Hub.Conn do
   defp with_reclaims(reply) do
     rows =
       for r <- Hub.Stats.reclaimed_often() do
-        %{"name" => r.name, "harness" => r.harness, "last_hour" => r.last_hour}
+        %{
+          "name" => r.name,
+          "harness" => r.harness,
+          "last_hour" => r.last_hour,
+          "closed" => r.closed
+        }
       end
 
     Map.merge(reply, %{
@@ -2464,8 +2469,13 @@ defmodule Hub.Conn do
       lost_welcome(ep.name, info, "the hub took too long")
       reject(state, "the hub took too long to attach #{ep.name} (database busy)" <> @retry)
     else
-      if write(state.sock, welcome) != :ok and info[:secret],
-        do: lost_welcome(ep.name, info, "the write failed")
+      with {:error, reason} <- write(state.sock, welcome), true <- is_binary(info[:secret]) do
+        # a claim of a folder name nobody held, by a session that has ended already
+        ended? =
+          info[:reclaimed] == true and reason in [:closed, :epipe, :enotconn, :econnreset]
+
+        lost_welcome(ep.name, info, "the write failed", ended?)
+      end
 
       attached_state(ep, info, state, read_only?, push?)
     end
@@ -2482,19 +2492,32 @@ defmodule Hub.Conn do
     }
   end
 
-  defp lost_welcome(name, info, why) do
-    if Hub.Tools.undo_rotation(name, info) do
-      Logger.warning(
-        "hub: the welcome for #{name} did not reach the client (#{why}); its new secret was " <>
-          "withdrawn and the name's previous owner (if any) holds it again",
-        plain: true
-      )
-    else
-      Logger.warning(
-        "hub: the welcome for #{name} did not reach the client (#{why}); " <>
-          "the name has changed hands since, nothing to undo",
-        plain: true
-      )
+  # `ended?`: a short run took a folder name whose session was gone, and closed its connection
+  # before the welcome. No running session loses the name by it: said, not warned of.
+  defp lost_welcome(name, info, why, ended? \\ false) do
+    undone? = Hub.Tools.undo_rotation(name, info)
+
+    cond do
+      undone? and ended? ->
+        Logger.info(
+          "hub: the session that took #{name} closed its connection before the hub's answer " <>
+            "reached it; its new secret was withdrawn, and no running session held the name",
+          plain: true
+        )
+
+      undone? ->
+        Logger.warning(
+          "hub: the welcome for #{name} did not reach the client (#{why}); its new secret was " <>
+            "withdrawn and the name's previous owner (if any) holds it again",
+          plain: true
+        )
+
+      true ->
+        Logger.warning(
+          "hub: the welcome for #{name} did not reach the client (#{why}); " <>
+            "the name has changed hands since, nothing to undo",
+          plain: true
+        )
     end
   rescue
     e in [DBConnection.ConnectionError, Exqlite.Error] ->

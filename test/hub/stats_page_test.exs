@@ -401,6 +401,30 @@ defmodule Hub.StatsPageTest do
     assert HubStats.text(s, [full: true], @look) =~ "\n         and 4 more (listed below)\n"
   end
 
+  test "folder names taken again are marked only when something was closed, or that is not known" do
+    page = fn closed ->
+      names =
+        for {n, i} <- Enum.with_index(closed),
+            do: %{"name" => "n#{i}", "harness" => "amp", "last_hour" => 20 + i, "closed" => n}
+
+      quiet() |> Map.put("reclaimed_often", %{"over_per_hour" => 10, "names" => names})
+    end
+
+    rows = &(&1 |> page.() |> HubStats.text([], @look) |> part("Needs Attention"))
+    assert rows.([0, 0]) == rows.([])
+    assert rows.([0, 3]) == ["!    21  sessions took one folder name in an hour: n1"]
+
+    assert rows.([1, 0, nil]) == [
+             "!     2  folder names, each taken by more than 10 sessions in an hour:",
+             "         n0  20 sessions",
+             "         n2  22 sessions"
+           ]
+
+    # the full view's table has them all
+    full = HubStats.text(page.([0, 3]), [full: true], @look)
+    assert full =~ ~r/\nn0 +Amp +20\nn1 +Amp +21\n|\nn1 +Amp +21\nn0 +Amp +20\n/
+  end
+
   test "requests that wait for a person are listed without a mark, after what is stuck" do
     held = for i <- 1..2, do: Map.put(call(i, "boss", "w"), "held", true)
 

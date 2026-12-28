@@ -685,8 +685,10 @@ defmodule Hub.StatsTest do
       for i <- 1..12, do: reclaimed("r-old", 3_700 + i * 60)
 
       assert Hub.Stats.reclaimed_often() == [
-               %{name: "r-gone", harness: nil, last_hour: 12},
-               %{name: "r-loop", harness: "antigravity", last_hour: 11}
+               # claims only the events have, from before this hub started: what they closed
+               # is not known
+               %{name: "r-gone", harness: nil, last_hour: 12, closed: nil},
+               %{name: "r-loop", harness: "antigravity", last_hour: 11, closed: nil}
              ]
 
       assert %{over_per_hour: 10, names: [%{name: "r-gone"}, %{name: "r-loop"}]} =
@@ -700,7 +702,7 @@ defmodule Hub.StatsTest do
                "type" => "held_list",
                "reclaims_per_hour" => 10,
                "reclaimed_often" => [
-                 %{"name" => "r-gone", "harness" => nil, "last_hour" => 12},
+                 %{"name" => "r-gone", "harness" => nil, "last_hour" => 12, "closed" => nil},
                  %{"name" => "r-loop", "harness" => "antigravity", "last_hour" => 11}
                ]
              } = recv(sock)
@@ -722,6 +724,41 @@ defmodule Hub.StatsTest do
       assert Hub.Stats.reclaim_logged("r-minute", true, now) == 1
     end
 
+    test "how much the claims of a name closed, in the last hour only" do
+      now = System.system_time(:second)
+      for name <- ["r-mail", "r-quiet"], i <- 11..1//-1, do: reclaim_at(name, now - i * 60)
+
+      closed = fn at ->
+        for r <- Hub.Stats.reclaimed_often(DateTime.from_unix!(at)),
+            into: %{},
+            do: {r.name, r.closed}
+      end
+
+      assert closed.(now) == %{"r-mail" => 0, "r-quiet" => 0}
+
+      # two claims that closed something, and one that closed nothing
+      :ok = Hub.Stats.reclaim_closed("r-mail", 1, now - 3_000)
+      :ok = Hub.Stats.reclaim_closed("r-mail", 2, now)
+      :ok = Hub.Stats.reclaim_closed("r-quiet", 0, now)
+      assert closed.(now) == %{"r-mail" => 3, "r-quiet" => 0}
+
+      # the doctor is told
+      {:ok, sock} = connect()
+      send_line(sock, %{"type" => "held"})
+      assert %{"reclaimed_often" => told} = recv(sock)
+      assert Enum.map(told, &{&1["name"], &1["closed"]}) == [{"r-mail", 3}, {"r-quiet", 0}]
+
+      # 11 min on the first of them is over an hour old, the name's claims are not
+      assert closed.(now + 660) == %{"r-mail" => 2, "r-quiet" => 0}
+
+      # what is out of the window is forgotten at the next one
+      :ok = Hub.Stats.reclaim_closed("r-quiet", 1, now + 660)
+      assert :ets.lookup(Hub.Stats.Reclaims, {:closed, "r-mail", now - 3_000}) == []
+      assert [{_, 2}] = :ets.lookup(Hub.Stats.Reclaims, {:closed, "r-mail", now})
+    end
+
+    defp reclaim_at(name, at), do: Hub.Stats.reclaim_logged(name, false, at)
+
     test "reads only the last hour's claims, by the (kind, inserted_at) index" do
       for i <- 1..11, do: reclaimed("r-plan", i * 60)
       {_, queries} = Hub.Test.QueryPlans.capture(fn -> Hub.Stats.reclaimed_often() end)
@@ -733,7 +770,16 @@ defmodule Hub.StatsTest do
 
     test "stats prints them for a person" do
       endpoint("r-print", "antigravity", 0)
-      for i <- 1..12, do: reclaimed("r-print", i * 60)
+      now = System.system_time(:second)
+      for i <- 12..1//-1, do: reclaim_at("r-print", now - i * 60)
+
+      # nothing waited for the name: in the table, no mark
+      {out, 0} = hub(["stats"])
+      refute out =~ "r-print"
+      {out, 0} = hub(["stats", "--full"])
+      assert out =~ "\nr-print  Antigravity     12\n"
+
+      :ok = Hub.Stats.reclaim_closed("r-print", 1)
       {out, 0} = hub(["stats"])
 
       assert flat(out) =~

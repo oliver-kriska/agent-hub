@@ -1171,8 +1171,9 @@ defmodule Hub do
       the new holder.
 
   What else is bound to the old session's number is left as it is: it never reaches another
-  number (`not_running/2` tells its asker). Returns what `reclaim_told/1` tells once the
-  transaction has committed. Raises when a row cannot be closed: the claim is rolled back.
+  number (`not_running/2` tells its asker). Returns `{failed, withdrawn, dropped}`: what
+  `reclaim_told/1` tells once the transaction has committed, and how many answers and lines
+  were dropped. Raises when a row cannot be closed: the claim is rolled back.
   """
   def reclaimed(name) do
     gone = "#{name} is another session's now"
@@ -1244,13 +1245,13 @@ defmodule Hub do
 
     for id <- lines, do: log(id, "line_dropped", system("hub"), gone)
 
-    {failed, withdrawn}
+    {failed, withdrawn, length(dropped) + length(lines)}
   end
 
   @doc "After the claim of `reclaimed/1` committed: its askers and callees are told."
   def reclaim_told(nil), do: :ok
 
-  def reclaim_told({failed, withdrawn}) do
+  def reclaim_told({failed, withdrawn, _dropped}) do
     Enum.each(failed, &dispatch_async/1)
     Enum.each(withdrawn, &after_cancel/1)
   end

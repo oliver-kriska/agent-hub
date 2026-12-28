@@ -1521,13 +1521,21 @@ defmodule HubStats do
 
   defp unheard_now(_, _where), do: []
 
-  defp reclaimed_now(%{"names" => [u]}, _where),
-    do: [{u["last_hour"], "sessions took one folder name in an hour", [{[name(u["name"])], ""}]}]
+  # only the names whose claims closed something that waited, or where that is not known (an
+  # older hub does not say); the others are in the full view's table
+  defp reclaimed_now(%{"names" => names} = r, where) when is_list(names) do
+    case Enum.reject(names, &(&1["closed"] == 0)) do
+      [] ->
+        []
 
-  defp reclaimed_now(%{"names" => [_ | _] = names} = r, where) do
-    n = length(names)
-    below = for u <- Enum.take(names, @shown), do: {[name(u["name"])], "#{num(u["last_hour"])} sessions"}
-    [{n, "folder names, each taken by more than #{r["over_per_hour"] || 10} sessions in an hour", and_more(below, n, n, where)}]
+      [u] ->
+        [{u["last_hour"], "sessions took one folder name in an hour", [{[name(u["name"])], ""}]}]
+
+      names ->
+        n = length(names)
+        below = for u <- Enum.take(names, @shown), do: {[name(u["name"])], "#{num(u["last_hour"])} sessions"}
+        [{n, "folder names, each taken by more than #{r["over_per_hour"] || 10} sessions in an hour", and_more(below, n, n, where)}]
+    end
   end
 
   defp reclaimed_now(_, _where), do: []

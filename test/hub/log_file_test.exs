@@ -110,8 +110,8 @@ defmodule Hub.LogFileTest do
           call <- marked_calls(File.read!(path)),
           do: {Path.relative_to(path, root), call}
 
-    # the lines marked on 2026-12-11; one more or one fewer moves this
-    assert length(calls) == 10, inspect(calls, pretty: true)
+    # the lines marked on 2026-12-28; one more or one fewer moves this
+    assert length(calls) == 11, inspect(calls, pretty: true)
 
     for {path, {opts, message}} <- calls do
       assert opts == [plain: true], "#{path}: the mark is not a literal plain: true"

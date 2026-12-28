@@ -639,6 +639,56 @@ defmodule Hub.DoctorTest do
     assert fix =~ "Nothing to change in the hub"
   end
 
+  test "a folder name taken again and again: ok while nothing waited for it, else a warning",
+       ctx do
+    checks = fn names ->
+      # a new listener each time
+      File.rm(Path.join(ctx.data, "hub.sock"))
+
+      fake_hub(ctx, %{
+        "type" => "held_list",
+        "build" => "agent-hub 9",
+        "reclaimed_often" =>
+          for(
+            {name, times, closed} <- names,
+            do: %{
+              "name" => name,
+              "harness" => "antigravity",
+              "last_hour" => times,
+              "closed" => closed
+            }
+          ),
+        "reclaims_per_hour" => 10
+      })
+
+      by_id(Hub.Doctor.checks(opts(ctx)), "hub.reclaims")
+    end
+
+    # the name and the count are said all the same
+    assert %{status: :ok, found: found, fix: nil} = checks.([{"proj-antigravity", 38, 0}])
+
+    assert found ==
+             "taken again more than 10 times in the last hour: proj-antigravity (antigravity, 38 " <>
+               "times); no waiting request, answer or line was closed; each run starts a hub " <>
+               "client"
+
+    assert %{status: :ok, found: found} = checks.([{"a", 38, 0}, {"b", 12, 0}])
+
+    assert found =~ "a (antigravity, 38 times), b (antigravity, 12 times); no waiting request, "
+
+    # one of them closed something: a warning, with how many
+    assert %{status: :warn, found: found, fix: fix} = checks.([{"a", 38, 0}, {"b", 12, 3}])
+
+    assert found ==
+             "taken again more than 10 times in the last hour: a (antigravity, 38 times), " <>
+               "b (antigravity, 12 times, 3 waiting requests, answers or lines closed)"
+
+    assert fix =~ "Nothing to change in the hub"
+
+    assert %{status: :warn, found: found} = checks.([{"b", 12, 1}])
+    assert found =~ "b (antigravity, 12 times, 1 waiting request, answer or line closed)"
+  end
+
   test "a hub that does not say how often names are taken: skipped", ctx do
     fake_hub(ctx, %{"type" => "held_list", "build" => "agent-hub 9"})
 
