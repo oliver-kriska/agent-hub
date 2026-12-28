@@ -125,42 +125,17 @@ root="$(CDPATH='' cd "$(dirname "$self")/.." && pwd -P)"
 # with a beam that does not load, says so in one line and exits 1. The last line is hub.exs's
 # own last line.
 script='
-  Application.load(:hub)
-  socket =
-    case System.get_env("HUB_SOCKET") do
-      s when s in [nil, ""] -> Application.fetch_env!(:hub, :hub_socket)
-      s -> s
-    end
-  System.put_env("HUB_SOCKET", socket)
-  dir = Application.app_dir(:hub, "priv/hub")
-  ebin = Path.join(dir, "ebin")
-  beams =
-    case File.ls(ebin) do
-      {:ok, files} -> for f <- files, Path.extname(f) == ".beam", do: String.to_atom(Path.rootname(f))
-      {:error, _} -> []
-    end
-  # ebin is in a folder named hub: on the code path, OTP takes it for the :hub application
-  # (a folder name up to its first "-" names one), so app_dir(:hub) above comes first and
-  # nothing after this line asks for a folder of :hub (test/hub/app_boundary_test.exs).
-  loaded = HubCli in beams and Code.prepend_path(ebin) == true and :code.ensure_modules_loaded(beams) == :ok
-  if not loaded do
-    IO.puts(:stderr, "hub: this install of agent-hub has no usable hub client in #{ebin}: reinstall agent-hub")
-    System.halt(1)
-  end
-  :persistent_term.put({HubCli, :dir}, dir)
+  Hub.ClientStart.load!()
   HubCli.run_or_gone(fn -> HubCli.main(System.argv()) end)
 '
 
 # The runtime is started here as `bin/hubd eval` starts it, without the three scripts between
 # (bin/hubd with its env.sh, the release's elixir, erts' erl): they ran about ten small
 # programs, about 60 ms of every command's 200, and a hook is a command (Antigravity waits for
-# its hook before every model call). The same emulator, boot file, config and arguments as the
-# line `ELIXIR_CLI_DRY_RUN=1 bin/hubd eval` prints, less the cookie (a client never starts
-# distribution), with the environment the client reads: RELEASE_ROOT (the client and
-# config/runtime.exs take this install as a release only when it is :code.root_dir(), which
-# ROOTDIR makes it) and RELEASE_SYS_CONFIG (the config provider looks it up), both this
-# install's own whatever the environment holds (a client started under another release
-# inherits that one's). Anything not as expected before the exec (a file
+# its hook before every model call). Use the emulator, boot file and VM flags from
+# `ELIXIR_CLI_DRY_RUN=1 bin/hubd eval`, without its cookie (no distribution), config
+# provider or eval step. Set this install's own RELEASE_ROOT and RELEASE_SYS_CONFIG:
+# a client started under another release inherits that one's. Anything not as expected before the exec (a file
 # missing, a sys.config that bin/hubd would copy first) goes the long way, as before.
 direct() {
   erts='' vsn='' runtime=
@@ -173,14 +148,17 @@ direct() {
   [ "$runtime" = "%% RUNTIME_CONFIG=false" ] || return 1
   ROOTDIR="$root" BINDIR="$bindir" EMU=beam PROGNAME=erl RELEASE_ROOT="$root" RELEASE_SYS_CONFIG="$rel/sys"
   export ROOTDIR BINDIR EMU PROGNAME RELEASE_ROOT RELEASE_SYS_CONFIG
-  # The fallback goes through hubd's env.sh. runtime.exs clears our setting in either case.
+  # The fallback goes through hubd's env.sh. HubCli.run_or_gone clears our setting.
   unset HUB_MALLOC_SET
   if [ -z "${MallocSpaceEfficient+x}" ] && [ "${HUB_MALLOC:-}" != default ] && [ "$(PATH=/usr/bin:/bin uname -s)" = Darwin ]; then
     export MallocSpaceEfficient=1 HUB_MALLOC_SET=1
   fi
-  # unquoted, as the elixir script has it: the options are words
-  exec "$bindir/erlexec" -noshell $ELIXIR_ERL_OPTIONS -s elixir start_cli -config "$rel/sys" \
+  # Do not compile runtime.exs or the fallback script in every client. The clean boot
+  # still starts Elixir. Keep the script as a marker in ps for Hub.Leftovers; main/0
+  # reads only the arguments after --. Unquoted as in elixir: the options are words.
+  exec "$bindir/erlexec" -noshell $ELIXIR_ERL_OPTIONS -s Elixir.Hub.ClientStart main \
+    -config "$rel/sys" -elixir config_provider_init nil \
     -boot "$rel/start_clean" -boot_var RELEASE_LIB "$root/lib" -args_file "$rel/vm.args" \
-    -extra --eval "$script" -- "$@"
+    -extra "$script" -- "$@"
 }
 direct "$@" || exec "$root/bin/hubd" eval "$script" "$@"

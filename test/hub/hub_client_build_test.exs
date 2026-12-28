@@ -40,11 +40,11 @@ defmodule Hub.HubClientBuildTest do
       String.replace(
         launcher_code(),
         "HubCli.run_or_gone(",
-        "IO.puts(\"dir=\#{HubCli.dir()} loaded=\#{Enum.all?(File.ls!(ebin), &(:code.is_loaded(String.to_atom(Path.rootname(&1))) != false))}\")\nHubCli.run_or_gone("
+        "ebin = Path.join(HubCli.dir(), \"ebin\")\nIO.puts(\"dir=\#{HubCli.dir()} loaded=\#{Enum.all?(File.ls!(ebin), &(:code.is_loaded(String.to_atom(Path.rootname(&1))) != false))}\")\nHubCli.run_or_gone("
       )
 
     {out, 0} =
-      System.cmd("elixir", ["-pa", Path.join(lib, "ebin"), "-e", probe, "--", "--help"],
+      System.cmd("elixir", ["-pa", launcher_path(lib), "-e", probe, "--", "--help"],
         cd: elsewhere,
         env: [{"HUB_SOCKET", nil}, {"HUB_NAME", nil}, {"HUB_HOME", nil}],
         stderr_to_stdout: true
@@ -147,7 +147,7 @@ defmodule Hub.HubClientBuildTest do
       )
 
     {out, 0} =
-      System.cmd("elixir", ["-pa", Path.join(lib, "ebin"), "-e", probe, "--", "--help"],
+      System.cmd("elixir", ["-pa", launcher_path(lib), "-e", probe, "--", "--help"],
         cd: tmp,
         env: [{"HUB_SOCKET", nil}, {"HUB_NAME", nil}, {"HUB_HOME", nil}],
         stderr_to_stdout: true
@@ -211,7 +211,7 @@ defmodule Hub.HubClientBuildTest do
       {out, code} =
         System.cmd(
           "elixir",
-          ["-pa", Path.join(lib, "ebin"), "-e", launcher_code(), "--", "--help"],
+          ["-pa", launcher_path(lib), "-e", launcher_code(), "--", "--help"],
           cd: tmp,
           env: [{"HUB_SOCKET", nil}, {"HUB_NAME", nil}, {"HUB_HOME", nil}],
           stderr_to_stdout: true
@@ -333,7 +333,7 @@ defmodule Hub.HubClientBuildTest do
     assert String.split(out) == ~w(unset:unset unset:unset 1:unset 1:unset)
   end
 
-  test "bin/hub starts the release's runtime itself, with the line bin/hubd eval would run",
+  test "bin/hub starts the release's runtime with the compiled entry and no config evaluation",
        %{tmp_dir: tmp} do
     root = release_tree(tmp)
     hub = Path.join(root, "bin/hub")
@@ -368,10 +368,13 @@ defmodule Hub.HubClientBuildTest do
                flags ++
                [
                  "-s",
-                 "elixir",
-                 "start_cli",
+                 "Elixir.Hub.ClientStart",
+                 "main",
                  "-config",
                  "#{rel}/sys",
+                 "-elixir",
+                 "config_provider_init",
+                 "nil",
                  "-boot",
                  "#{rel}/start_clean",
                  "-boot_var",
@@ -380,7 +383,6 @@ defmodule Hub.HubClientBuildTest do
                  "-args_file",
                  "#{rel}/vm.args",
                  "-extra",
-                 "--eval",
                  code,
                  "--",
                  "agents",
@@ -415,7 +417,14 @@ defmodule Hub.HubClientBuildTest do
     # an Elixir outside a release finds its own lib with these two; a release's elixir (its
     # ERTS_BIN set) has it in the boot file and adds neither
     line = String.replace(line, ~r/\A-noshell -elixir_root \S+ -pa \S+ /, "-noshell ")
-    assert line == Enum.join(args, " ")
+
+    expected =
+      line
+      |> String.replace("-s elixir start_cli", "-s Elixir.Hub.ClientStart main")
+      |> String.replace(" -boot ", " -elixir config_provider_init nil -boot ")
+      |> String.replace("-extra --eval ", "-extra ")
+
+    assert expected == Enum.join(args, " ")
 
     # the environment's options come after the client's own, so they win
     {out, 0} = run_hub(hub, ["agents"], [{"ELIXIR_ERL_OPTIONS", "+P 131072"}])
@@ -563,14 +572,12 @@ defmodule Hub.HubClientBuildTest do
 
     # A fresh VM sees this HOME from boot. Run bin/hub's socket selection before
     # HubCli.socket/1, without contacting a hub or changing the test VM's socket.
-    [select_socket, _] = String.split(launcher_code(), "  dir = Application.app_dir", parts: 2)
-
     probe = """
     System.put_env("RELEASE_ROOT", to_string(:code.root_dir()))
     config = Config.Reader.read!("config/runtime.exs", env: :prod)[:hub]
     Application.put_env(:hub, :hub_socket, config[:hub_socket])
     doctor = Hub.Doctor.context(System.user_home!(), File.cwd!())
-    #{select_socket}
+    System.put_env("HUB_SOCKET", Hub.ClientStart.socket())
     for path <- [config[Hub.Repo][:database], config[:log_dir], Hub.Setup.data_dir(),
                  doctor.data_dir, doctor.socket, HubCli.socket(nil)], do: IO.puts(path)
     """
@@ -621,6 +628,12 @@ defmodule Hub.HubClientBuildTest do
     assert out =~ "rc=127\n"
     {out, 0} = run_rearm(hub, ["wait-hook"], env, nil)
     assert out =~ "rc=127\n"
+  end
+
+  defp launcher_path(lib) do
+    ebin = Path.join(lib, "ebin")
+    File.cp!(:code.which(Hub.ClientStart), Path.join(ebin, "Elixir.Hub.ClientStart.beam"))
+    ebin
   end
 
   # The elixir code bin/hub runs (its `script`, in single quotes in sh).

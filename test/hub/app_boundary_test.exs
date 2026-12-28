@@ -68,7 +68,7 @@ defmodule Hub.AppBoundaryTest do
 
     assert hits == [], "the client asks for an application's folder:\n" <> Enum.join(hits, "\n")
 
-    bin = File.read!(Path.join(@root, "rel/overlays/bin/hub"))
+    bin = File.read!(Path.join(@root, "lib/hub/client_start.ex"))
     assert [before, rest] = String.split(bin, "Code.prepend_path(", parts: 2)
     assert before =~ ~r/Application\.app_dir\(:hub, "priv\/hub"\)/
     refute rest =~ @folder_calls

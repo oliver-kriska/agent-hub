@@ -298,6 +298,13 @@ scripts, and with tables and schedulers sized for a client. Anything not as expe
 long way. (`rel/overlays/bin/hub`, its comments; a checkout's `bin/hub` looks for the mark the
 same way, then runs the client on your `elixir`)
 
+**Clients that outlive an upgrade.** The release starts `Hub.ClientStart` directly, skipping
+evaluation of the daemon's `runtime.exs` and the launcher's script. Keep its socket choice in
+step with `config/runtime.exs` (`hub_client_build_test.exs`). Before a long wait, `HubCli.preload/0`
+loads the libraries needed after Homebrew removes the old release, including protocol implementations
+that a list of direct calls would miss. When adding a tool or delivery path, exercise it in
+`test/hub/client_preload_test.exs`: the client loses its code path before it even attaches.
+
 ## How the hub fares in real sessions
 
 `script/hub-analysis.exs` reads the ledger and the hub's log by default. Only `--projects DIR`

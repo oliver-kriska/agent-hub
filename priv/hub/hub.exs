@@ -376,7 +376,7 @@ defmodule HubCli do
   def dir, do: :persistent_term.get({__MODULE__, :dir}, __DIR__)
 
   @doc """
-  Load now every module a long wait can need. `bin/hubd eval` loads modules on first use, and
+  Load now every module a long wait can need. The VM loads modules on first use, and
   an upgrade can delete the release this runs from while `next`, `mcp` or a `--wait` waits
   (`brew upgrade` removes the old keg at once): the first module not yet used would then be
   missing. This file needs only the Elixir standard library, kernel, stdlib and crypto (for a
@@ -387,15 +387,33 @@ defmodule HubCli do
   def preload do
     client_build()
 
-    modules =
-      for app <- [:kernel, :stdlib, :elixir, :crypto],
-          Application.load(app) in [:ok, {:error, {:already_loaded, app}}],
-          {:ok, mods} = :application.get_key(app, :modules),
-          mod <- mods,
-          do: mod
-
-    # Some modules cannot load on this system (another OS's); the rest are what matters.
-    _ = :code.ensure_modules_loaded(modules)
+    # Include indirect calls (protocol implementations, socket drivers and errors),
+    # not the compiler or the rest of OTP. client_preload_test.exs removes the code
+    # path before the first attach, so a new dependency must work without the keg.
+    _ = :code.ensure_modules_loaded([
+      Access, Atom, Base, Calendar, Calendar.ISO, Calendar.UTCOnlyTimeZoneDatabase, Date, DateTime,
+      NaiveDateTime, Time, Float, Integer, List, Map, MapSet, Keyword, Range, Regex, String,
+      String.Break, String.Unicode, String.Chars, String.Chars.Atom, String.Chars.BitString,
+      String.Chars.Float, String.Chars.Integer, String.Chars.List, List.Chars, List.Chars.BitString,
+      Protocol, Enumerable, Enumerable.List, Enumerable.Map, Enumerable.MapSet, Enumerable.Range,
+      Enumerable.Function, Collectable, Collectable.BitString, Collectable.List, Collectable.Map,
+      Collectable.MapSet, File, File.Stat, File.Error, File.RenameError, Path, Port, Process,
+      GenServer, Task, Task.Supervised,
+      IO, IO.Stream, Enumerable.IO.Stream, StringIO, JSON, JSON.DecodeError, JSON.Encoder,
+      JSON.Encoder.Atom, JSON.Encoder.BitString, JSON.Encoder.Float, JSON.Encoder.Integer,
+      JSON.Encoder.List, JSON.Encoder.Map,
+      Exception, ArgumentError, RuntimeError, ErlangError, MatchError, FunctionClauseError,
+      CaseClauseError, KeyError, Protocol.UndefinedError, UndefinedFunctionError,
+      Inspect, Inspect.Algebra, Inspect.Opts, Inspect.Any, Inspect.Atom, Inspect.BitString,
+      Inspect.Float, Inspect.Integer, Inspect.List, Inspect.Map, Inspect.PID, Inspect.Port,
+      # Inspect.Atom uses Macro.inspect_atom/2 even for a plain :closed.
+      Inspect.Reference, Inspect.Tuple, Kernel, Macro, Code.Identifier, String.Tokenizer,
+      String.Tokenizer.ScriptSet, :elixir_config, :elixir_utils, :erl_posix_msg,
+      # Even a Unix stream socket goes through local_udp:translate_ip/1 on connect.
+      :calendar, :crypto, :gen_tcp, :inet, :inet_tcp, :local_tcp, :local_udp, :inet_parse, :prim_inet,
+      :io_lib, :io_lib_format, :io_lib_pretty, :json, :re, :string, :unicode, :unicode_util,
+      :filelib, :os, :rand, :sets, :shell, :timer, :erl_signal_handler, :gen_event
+    ])
     :ok
   end
 
