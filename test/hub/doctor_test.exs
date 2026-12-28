@@ -1009,12 +1009,26 @@ defmodule Hub.DoctorTest do
       assert %{status: :fail, found: "SessionStart runs " <> rest} = by_id(checks, "claude.hooks")
       assert rest =~ "which is not there"
 
-      assert %{fix: "hubctl hub.setup --remove-hooks, then hubctl hub.setup --hooks"} =
-               by_id(checks, "claude.hooks")
+      repair = "hubctl hub.setup --remove-hooks, then hubctl hub.setup --hooks"
+      assert by_id(checks, "claude.hooks").fix == repair
 
       assert %{status: :warn, found: found} = by_id(checks, "claude.skill")
       assert found =~ "dangling"
       assert %{status: :warn, fix: "hubctl hub.setup --hooks"} = by_id(checks, "claude.mcp")
+
+      settings = opts(ctx).settings
+
+      for {file, tier, suffix} <- [
+            {settings, "read", " --allow-tools=read"},
+            {settings, "reply", " --allow-tools"},
+            {settings, "all", " --allow-tools=all"},
+            {settings, "unknown", ""},
+            {Path.join(ctx.tmp_dir, "other/settings.json"), "all", ""}
+          ] do
+        choice = %{"claude_allow" => %{"file" => file, "tier" => tier}}
+        Hub.Release.write_record!(Path.join(ctx.data, "hub-setup.json"), Jason.encode!(choice))
+        assert by_id(Hub.Doctor.checks(opts(ctx)), "claude.hooks").fix == repair <> suffix
+      end
     end
 
     test "the listener's hooks without the one after each tool call: a warning naming the command that adds it",
@@ -1169,6 +1183,16 @@ defmodule Hub.DoctorTest do
 
       for id <- ~w(claude claude.skill claude.mcp claude.hooks),
           do: assert(%{status: :ok} = by_id(checks, id))
+
+      # A setup without --copy would replace the outdated copy with a symlink.
+      copy = opts(ctx, %{mode: :copy})
+      ExUnit.CaptureIO.capture_io(fn -> Hub.Setup.run(%{copy | dry_run: false}) end)
+      File.write!(Path.join(ctx.rel, "skills/hub/SKILL.md"), "new skill")
+
+      assert %{status: :warn, found: found, fix: "hubctl hub.setup --copy"} =
+               by_id(Hub.Doctor.checks(copy), "claude.skill")
+
+      assert found =~ "an outdated copy"
     end
   end
 

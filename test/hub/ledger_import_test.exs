@@ -1333,7 +1333,7 @@ defmodule Hub.LedgerImportTest do
 
       assert why =~
                "a hub answers on #{new}/hub.sock (this install's): the import goes before the " <>
-                 "new hub's first start (install, import, start). Stop it"
+                 "new hub's first start (install, import, start). Stop it (`#{Hub.CLI.command("hub.stop")}`)"
 
       assert File.ls!(new) == ["hub.sock"]
     end

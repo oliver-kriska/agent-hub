@@ -271,8 +271,8 @@ defmodule Hub.LedgerImport do
     |> refuse_if(
       Hub.Socket.live(plan.to_socket) != nil,
       "a hub answers on #{plan.to_socket} (this install's): the import goes before the new " <>
-        "hub's first start (install, import, start). Stop it (`mix chief.stop`), run the " <>
-        "import, then start it"
+        "hub's first start (install, import, start). Stop it (`#{Hub.CLI.command("hub.stop")}`), " <>
+        "run the import, then start it"
     )
   end
 

@@ -1268,23 +1268,24 @@ defmodule Hub.Doctor do
           path != opts.client and not Hub.Setup.same_file?(path, opts.client),
           do: {event, path}
 
-    # setup counts a hook of its own as there whatever client it runs: taking them out and
-    # adding them again is what renews the path
-    fix = "#{opts.command} --remove-hooks, then #{opts.command} --hooks"
-
     case Enum.find(others, fn {_, path} -> not File.exists?(path) end) do
       {event, path} ->
         check(
           "claude.hooks",
           :fail,
           "#{event} runs #{path}, which is not there: no session listens through it",
-          fix
+          hook_path_fix(opts)
         )
 
       nil ->
         case others do
           [{event, path} | _] ->
-            check("claude.hooks", :warn, "#{event} runs #{path}, another install's client", fix)
+            check(
+              "claude.hooks",
+              :warn,
+              "#{event} runs #{path}, another install's client",
+              hook_path_fix(opts)
+            )
 
           [] ->
             check(
@@ -1295,6 +1296,26 @@ defmodule Hub.Doctor do
             )
         end
     end
+  end
+
+  # Only removing and adding the hooks renews the path. Removal also takes out setup's
+  # allow rules, so repeat the choice recorded for this settings file.
+  defp hook_path_fix(opts) do
+    {record, _} =
+      Hub.Setup.Allow.trusted(
+        :claude,
+        Hub.Setup.record(opts.data_dir)["claude_allow"],
+        opts.settings
+      )
+
+    allow =
+      case record do
+        %{"tier" => "reply"} -> " --allow-tools"
+        %{"tier" => tier} when tier in ["read", "all"] -> " --allow-tools=#{tier}"
+        _ -> ""
+      end
+
+    "#{opts.command} --remove-hooks, then #{opts.command} --hooks#{allow}"
   end
 
   # Which hub tools a harness lets a session use without asking (`hub.setup --allow-tools`,
@@ -2244,7 +2265,7 @@ defmodule Hub.Doctor do
 
         check(id, :warn, "#{dest}: missing", fix)
 
-      {:replace, _, dest, _, what} ->
+      {:replace, mode, dest, _, what} ->
         found =
           cond do
             String.starts_with?(what, "a copy") -> "an outdated copy"
@@ -2252,7 +2273,8 @@ defmodule Hub.Doctor do
             true -> "#{what}: another install's"
           end
 
-        check(id, :warn, "#{dest}: #{found}", setup)
+        fix = if mode == :copy, do: "#{setup} --copy", else: setup
+        check(id, :warn, "#{dest}: #{found}", fix)
 
       {:refuse, dest, what} ->
         found =
