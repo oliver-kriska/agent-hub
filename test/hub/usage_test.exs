@@ -178,8 +178,22 @@ defmodule Hub.UsageTest do
       assert %{total: 3, still: 1, later: 1, closed: 1, more: 0} = s
 
       assert s.calls == [
-               %{kind: :still, call_id: still.id, from: "boss", to: "w", silent_s: 5400},
-               %{kind: :closed, call_id: closed.id, from: "boss", to: "w", silent_s: 11_400}
+               %{
+                 kind: :still,
+                 call_id: still.id,
+                 from: "boss",
+                 to: "w",
+                 silent_s: 5400,
+                 open_old: true
+               },
+               %{
+                 kind: :closed,
+                 call_id: closed.id,
+                 from: "boss",
+                 to: "w",
+                 silent_s: 11_400,
+                 open_old: false
+               }
              ]
 
       # the threshold is the question's: with 5 minutes the ones that got a sign later count too
@@ -187,6 +201,20 @@ defmodule Hub.UsageTest do
                summary(%{overdue_minutes: 5}).ignored.silent
 
       assert summary(%{overdue_minutes: 200}).ignored.silent.total == 0
+    end
+
+    test "the ones also open for long are counted before the lists are cut" do
+      for _ <- 1..52, do: call(asked: 90, taken: 90)
+      for _ <- 1..3, do: call(asked: 50, taken: 50)
+      s = summary()
+
+      assert %{calls: old, more: 2} = s.open_old
+      assert %{still: 55, still_not_old: 3, calls: silent, more: 5} = s.ignored.silent
+      assert length(old) == 50 and length(silent) == 50
+      # the longest silent first: none of the three is in the list
+      assert Enum.all?(silent, & &1.open_old)
+      assert summary(%{older_minutes: 100}).ignored.silent.still_not_old == 55
+      assert summary(%{older_minutes: 40}).ignored.silent.still_not_old == 0
     end
 
     test "a note is no sign: only the caller writes one" do
@@ -392,39 +420,81 @@ defmodule Hub.UsageTest do
       :ok
     end
 
-    test "stats: a few lines on use, silence and trouble" do
+    test "stats: use, silence and trouble, in short and with every number" do
+      flat = fn out -> out |> String.split() |> Enum.join(" ") end
       {out, 0} = hub(["stats"])
-      assert out =~ "\nused      by 1 names in 0 sessions: 0 answers, 0 notes, 0 channel posts"
+      assert out =~ ~r/\nActive: +1 name, 0 sessions\n/
+      # the one open for long is listed as that, not once more as silent
+      assert out =~
+               ~r/\n!     1  request open for more than 60 min:\n         \d+  boss -> w  taken, not answered, asked 1 h 30 min ago\n/
+
+      refute out =~ "no sign since"
 
       assert out =~
-               "\nignored   1 requests taken, then no answer, progress or hold for 30 min or more: " <>
-                 "0 got one later, 0 closed without, 1 open without (--by problem)\n"
+               "\n      1  request still undelivered, there or back: the callee was not there (1)\n"
 
-      assert out =~ "\ntrouble   0 requests failed, 1 met a delivery problem (1 not over)"
-      assert out =~ "\n  the hub's log: none to read\n"
       refute out =~ @text
 
-      {out, 0} = hub(["stats", "--overdue", "100"])
-      assert out =~ "\nignored   0 requests taken, then no answer, progress or hold for 100 min"
+      # not old enough for the first list: silent
+      {out, 0} = hub(["stats", "--older", "120"])
+
+      assert out =~
+               ~r/\n!     1  request taken, no sign since for 30 min or more:\n         \d+  boss -> w  silent for 1 h 30 min\n/
+
+      {out, 0} = hub(["stats", "--full"])
+
+      assert flat.(out) =~
+               "Silent: 1 request taken, then no answer, progress or hold for 30 min or more: " <>
+                 "0 got one later, 0 closed without, 1 open without"
+
+      assert flat.(out) =~
+               "On the way: 1 request met a delivery problem, there or back: " <>
+                 "0 taken or closed since, 1 still undelivered; most often the callee was not there (1)"
+
+      assert out =~ ~r/\nHub's log: +none to read\n/
+
+      {out, 0} = hub(["stats", "--full", "--overdue", "100"])
+
+      assert flat.(out) =~
+               "Silent: 0 requests taken, then no answer, progress or hold for 100 min"
+    end
+
+    test "a request withdrawn before anyone took it is over, and no page says that it arrived" do
+      asked = DateTime.add(DateTime.utc_now(), -600, :second)
+      call = call(inserted_at: asked, last_error: "w is not connected")
+      assert {:ok, _} = Hub.cancel(call.id, "boss")
+      {out, 0} = hub(["stats", "--full"])
+      out = out |> String.split() |> Enum.join(" ")
+      # the other one is the setup's, which still waits
+      assert out =~
+               "On the way: 2 requests met a delivery problem, there or back: 1 taken or closed since, 1 still undelivered;"
+
+      refute out =~ "arrived"
+      {out, 0} = hub(["stats", "--by", "problem"])
+      assert out =~ ~r/\nWhat +Requests +Undelivered\n\S+\nthe callee was not there +2 +1\n/
+      refute out =~ "arrived"
     end
 
     test "--by day, name and problem: one table each" do
       {out, 0} = hub(["stats", "--by", "day"])
-      assert [head, titles | rows] = String.split(out, "\n", trim: true)
-      assert head =~ ~r/^hub stats by day for .+: the last 1 day \(since /
-      assert titles =~ ~r/^  day +requests  lines  notes  posts  answers  names  sessions$/
+      assert [head, _, period, titles, _ | rows] = String.split(out, "\n", trim: true)
+      assert head =~ ~r/^Hub Stats By Day \(.+\)$/
+      assert period =~ ~r/^Period: +the last 24 h \(since /
+      assert titles =~ ~r/^Day +Requests  Lines  Notes  Posts  Answers  Names  Sessions$/
       # one row, or two around midnight
-      assert length(rows) in 1..2 and Enum.all?(rows, &(&1 =~ ~r/^  \d{4}-\d\d-\d\d +[12] +0 /))
+      assert length(rows) in 1..2 and Enum.all?(rows, &(&1 =~ ~r/^\d{4}-\d\d-\d\d +[12] +0 /))
 
       {out, 0} = hub(["stats", "--by", "name"])
-      assert out =~ ~r/\n  name  harness +sent  received  answered  silent  median answer /
-      assert out =~ ~r/\n  boss  unknown +2 +0 +0 +0 +none /
-      assert out =~ ~r/\n  w     unknown +0 +2 +0 +1 +none /
+      assert out =~ ~r/\nName  Harness +Sent  Received  Answered  Silent  Median answer /
+      assert out =~ ~r/\nboss  unknown +2 +0 +0 +0 +- /
+      assert out =~ ~r/\nw     unknown +0 +2 +0 +1 +- /
 
       {out, 0} = hub(["stats", "--by", "problem"])
-      assert out =~ ~r/\n  call \d+  boss -> w  open  silent 1 h 30 min\n/
-      assert out =~ "\n  1  the callee was not there (1 not over)\n"
-      assert out =~ "\nthe hub's log: none to read"
+      assert out =~ ~r/\nSilent: 1\n/
+      assert out =~ ~r/\n\d+ +boss  w   open  1 h 30 min\n/
+      assert out =~ ~r/\nthe callee was not there +1 +1\n/
+      assert out =~ "\nNone: failed, refused\n"
+      assert out =~ ~r/\nHub's Log\n\S+\nnone to read\n/
       refute out =~ @text
     end
 
@@ -449,7 +519,7 @@ defmodule Hub.UsageTest do
 
       File.chmod!(path, 0o600)
       on_exit(fn -> :gen_tcp.close(l) end)
-      stats = summary() |> Map.drop([:used, :ignored, :trouble])
+      stats = summary() |> Map.drop([:used, :ignored, :trouble, :all_time])
 
       spawn(fn ->
         for _ <- 1..3 do
@@ -462,8 +532,10 @@ defmodule Hub.UsageTest do
       end)
 
       {out, 0} = hub(["stats"], path)
-      assert out =~ "\nnames     "
-      refute out =~ "\nused " or out =~ "\nignored " or out =~ "\ntrouble "
+      assert out =~ "\nNames:  "
+      # a window's lines, but no sum of messages without what the answers and notes are
+      assert out =~ ~r/\nLines: +\d/
+      refute out =~ "\nMessages:" or out =~ "\nActive:" or out =~ "\nAll Time"
 
       {out, 1} = hub(["stats", "--by", "day"], path)
       assert out =~ "the hub at #{path} runs a version that does not count by day"

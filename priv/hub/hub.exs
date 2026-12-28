@@ -68,15 +68,16 @@
 #   hub.exs held [--json]   (for people: every call held now for a person's decision, oldest
 #                         first, with the session that holds it; read-only, takes no name)
 #   hub.exs stats [--days N | --since TIME] [--older MIN] [--attempts N] [--overdue MIN]
-#                         [--by day|name|problem | --share] [--json]   (for people: is the hub
-#                         working; requests, lines and their times for the last N days (1)
-#                         or since TIME (today's local HH:MM or an ISO time with an offset,
-#                         within the last 90 days),
-#                         open calls older than MIN minutes (60), requests with N delivery
-#                         attempts or more (10), names with mail nobody takes, the directory;
-#                         how often it is used, what got no reaction in --overdue MIN minutes
-#                         (30), what failed; --by: one table, per day, per name, or the
-#                         problems with their calls, reasons and the hub's log;
+#                         [--full | --by day|name|problem | --share | --json]   (for people: is
+#                         the hub working, on one screen: the last N days (1) or since TIME
+#                         (today's local HH:MM or an ISO time with an offset, within the last
+#                         90 days), the whole ledger, the requests by the harness they went to,
+#                         and what needs attention: requests open for more than MIN minutes
+#                         (60), names with mail nobody takes, what got no reaction in
+#                         --overdue MIN minutes (30), what failed;
+#                         --full: every number, those with N delivery attempts or more (10)
+#                         too; --by: one table, per day, per name, or the problems with their
+#                         calls, reasons and the hub's log;
 #                         --share: a Markdown block to show to others, with no name, folder,
 #                         host or call id in it (with --json one object, for a chart);
 #                         counts, times and names only; read-only, takes no name)
@@ -308,6 +309,8 @@ defmodule HubCli do
       opts[:by] != nil and args != ["stats"] -> bad_usage("--by is an option of stats only")
       why = opts[:by] && HubStats.by_error(opts[:by]) -> bad_usage(why)
       opts[:share] != nil and args != ["stats"] -> bad_usage("--share is an option of stats only")
+      opts[:full] == true and args == ["stats"] and (opts[:by] != nil or opts[:share] == true or opts[:json] == true) ->
+        bad_usage("stats --full is the page with every number; --by, --share and --json each have a form of their own")
       opts[:share] == true and opts[:by] != nil ->
         bad_usage("stats takes either --share or --by: what --share prints has one form, without names")
       args == ["doctor"] -> HubDoctor.run(socket, opts)

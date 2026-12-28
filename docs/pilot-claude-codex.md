@@ -311,8 +311,8 @@ its inbox until it looks.
   the names not seen for a day. `online, idle 25 min` is a session that answered its last
   request 25 minutes ago and has taken none since: probably waiting for work, though its
   person may be using it.
-- `hub stats`: how many requests were asked and answered, how long delivery took, and how
-  many requests were taken more than 5 minutes late, by kind of session.
+- `hub stats`: how many requests were asked and answered, how fast they were taken, how many
+  were taken more than 5 minutes late, by harness, and what needs attention.
 
 ## Taking it out again
 

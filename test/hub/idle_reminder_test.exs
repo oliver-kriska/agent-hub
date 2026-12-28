@@ -373,11 +373,11 @@ defmodule Hub.IdleReminderTest do
       assert Hub.Stats.reminders(ago(1_440)) ==
                %{sent: 4, answered: 1, sign: 1, open: 1, closed: 1}
 
-      {out, 0} = hub(["stats"])
+      {out, 0} = hub(["stats", "--full"])
 
-      assert out =~
-               "\nreminded  idle sessions of 4 requests they left open: 1 answered after, " <>
-                 "1 got a progress line or a hold, 1 open without, 1 closed without\n"
+      assert out |> String.split() |> Enum.join(" ") =~
+               "Reminded: idle sessions of 4 requests they left open: 1 answered after, " <>
+                 "1 got a progress line or a hold, 1 open without, 1 closed without"
 
       refute out =~ @text
     end

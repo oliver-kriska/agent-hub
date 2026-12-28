@@ -253,8 +253,9 @@ defmodule Tail do
   # whether stdout is a terminal (HUB_TAIL_COLUMNS stands for one in tests)
   def tty?, do: elem(terminal_width(), 1)
 
+  @doc false
   # the terminal's columns when stdout is one; HUB_TAIL_COLUMNS overrides (tests)
-  defp terminal_width do
+  def terminal_width do
     case Integer.parse(System.get_env("HUB_TAIL_COLUMNS", "")) do
       {n, ""} when n > 0 -> {n, true}
       _ ->
@@ -901,8 +902,9 @@ defmodule HubStats do
   # old, requests retried many times, names with mail nobody takes, and the directory. Counts,
   # times and names only, never a message's text. Takes no name (--as and HUB_NAME are not
   # used), sends no secret and changes nothing. --json prints the hub's summary as one object;
-  # --by day|name|problem one table of it, with what the few lines only count; --share a
-  # Markdown block to show to others, from a summary the hub makes without any name.
+  # --full every number of it as text; --by day|name|problem one table of it, with what the
+  # page only counts; --share a Markdown block to show to others, from a summary the hub makes
+  # without any name.
 
   @by ~w(day name problem)
 
@@ -973,19 +975,22 @@ defmodule HubStats do
 
     ([
        "**Agent hub, #{period(s["period"])}**",
-       "",
-       "- #{many(r["total"], "request")}: #{r["answered"]} answered, #{r["open"]} open, #{r["expired"]} expired, " <>
-         "#{r["cancelled"]} cancelled, #{r["failed"]} failed",
-       "- #{many(s["names"], "agent name")} in #{many(s["sessions"], "session")} took part",
-       "- From a request's arrival to its answer: median #{took(a["median_s"])}, 90th percentile #{took(a["p90_s"])} (" <>
-         buckets(a, [{"under_1min", "under 1 min"}, {"1_to_10min", "1 to 10 min"}, {"10_to_60min", "10 to 60 min"}, {"over_1h", "over 1 h"}, {"not_answered", "not answered"}]) <>
-         ")",
-       "- #{many(l["total"], "line")} (messages that need no answer), #{l["shown"]} shown: those that wake their reader " <>
-         "after a median of #{took(l["waking"]["median_s"])}, quiet ones after #{took(l["quiet"]["median_s"])}"
+       ""
      ] ++
+       ever(s["all_time"]) ++
+       [
+         "- #{many(r["total"], "request")}: #{r["answered"]} answered, #{r["open"]} open, #{r["expired"]} expired, " <>
+           "#{r["cancelled"]} cancelled, #{r["failed"]} failed",
+         "- #{many(s["names"], "agent name")} in #{many(s["sessions"], "session")} took part",
+         "- From a request's arrival to its answer: median #{took(a["median_s"])}, 90th percentile #{took(a["p90_s"])} (" <>
+           buckets(a, [{"under_1min", "under 1 min"}, {"1_to_10min", "1 to 10 min"}, {"10_to_60min", "10 to 60 min"}, {"over_1h", "1 h or more"}, {"not_answered", "not answered"}]) <>
+           ")",
+         "- #{many(l["total"], "line")} (messages that need no answer), #{l["shown"]} shown: those that wake their reader " <>
+           "after a median of #{took(l["waking"]["median_s"])}, quiet ones after #{took(l["quiet"]["median_s"])}"
+       ] ++
        table(
          "How long a request took to arrive, by the harness it went to:",
-         ["Harness", "Requests", "Median", "90th percentile", "Under 10 s", "10 s to 5 min", "Over 5 min", "Not taken"],
+         ["Harness", "Requests", "Median", "90th percentile", "Under 10 s", "10 s to 5 min", "5 min or more", "Not taken"],
          for {h, b} <- harnesses do
            [@harnesses[h] || name(h), b["requests"], took(b["median_s"]), took(b["p90_s"])] ++
              Enum.map(~w(under_10s 10s_to_5min over_5min not_taken), &b[&1])
@@ -1006,6 +1011,13 @@ defmodule HubStats do
     |> Enum.join("\n")
   end
 
+  # the whole ledger in one line, above the window's own numbers (an older hub: none)
+  defp ever(%{"since" => since, "messages" => n} = a) when is_binary(since) do
+    ["All time, since #{name(since)}: #{count(n, "message")}, #{num(a["requests"])} of them requests, #{num(a["answered"])} of those answered.", ""]
+  end
+
+  defp ever(_), do: []
+
   # From the first day with a request: a long window can begin well before the hub was used.
   # `--json` has them all.
   defp days(s),
@@ -1020,7 +1032,6 @@ defmodule HubStats do
   defp many(n, what), do: "#{n} #{what}s"
 
   defp took(nil), do: "-"
-  defp took(s) when s < 1, do: "under 1 s"
   defp took(s), do: dur(s)
 
   defp table(_title, _head, []), do: []
@@ -1030,182 +1041,764 @@ defmodule HubStats do
     ["", title, "" | Enum.map([head, rule | rows], &"| #{Enum.join(&1, " | ")} |")]
   end
 
-  @doc "The summary for a person: a few lines, the lists below their counts."
-  def text(s, opts \\ []) do
-    r = s["requests"] || %{}
-    l = s["lines"] || %{}
-    d = s["directory"] || %{}
+  # How a page for a person is drawn: rules and bars as line and block characters where the
+  # locale is UTF-8, in ASCII elsewhere; colour only at a terminal and never with NO_COLOR; 80
+  # columns, or a narrower terminal's own. `cut`: the terminal's columns, nil when the output
+  # goes to a file or a pipe, where no name is cut (as `tail`).
+  @doc false
+  def look do
+    {columns, tty?} = Tail.terminal_width()
 
-    [
-      "hub stats for #{window(s)}",
-      "requests  #{r["total"]}: #{r["answered"]} answered, #{r["open"]} open (#{r["pending"]} not delivered), " <>
-        "#{r["expired"]} expired, #{r["cancelled"]} cancelled, #{r["failed"]} failed",
-      "lines     #{l["total"]}: #{l["shown"]} shown, #{l["not_shown"]} not shown"
-    ] ++
-      used(s["used"]) ++
-      ["delivery, from ask to the callee taking it, by the callee's harness:"] ++
-      for {h, b} <- Enum.sort(s["delivery"] || %{}) do
-        "  #{String.pad_trailing(name(h), 12)} #{total(b)}: " <>
-          buckets(b, [{"under_10s", "under 10 s"}, {"10s_to_5min", "10 s to 5 min"}, {"over_5min", "over 5 min"}, {"never", "not yet"}])
-      end ++
-      (if s["answers_by_harness"] in [nil, %{}], do: [], else: ["requests taken that asked for an answer, by the callee's harness:"]) ++
-      for {h, b} <- Enum.sort(s["answers_by_harness"] || %{}) do
-        "  #{String.pad_trailing(name(h), 12)} #{b["taken"]} taken, #{b["answered"]} answered, " <>
-          "#{b["unanswered"]} unanswered, median #{took(b["median_answer_s"])}"
-      end ++
-      [
-        "answer, from delivery to the answer: " <>
-          buckets(s["answer"], [{"under_1min", "under 1 min"}, {"1_to_10min", "1 to 10 min"}, {"10_to_60min", "10 to 60 min"}, {"over_1h", "over 1 h"}, {"never", "not answered"}]),
-        "answer back, from the answer to the asker taking it (answered calls): " <>
-          buckets(s["answer_back"], [{"under_10s", "under 10 s"}, {"10s_to_1min", "10 s to 1 min"}, {"over_1min", "over 1 min"}, {"not_yet", "not yet"}]),
-        "lines shown: " <> buckets(s["line_shown"], [{"under_10s", "under 10 s"}, {"later", "later"}, {"never", "not yet"}])
-      ] ++
-      line_delay(s["line_delay"]) ++
-      taken(s["taken"]) ++
-      calls("open calls asked more than #{s["older_minutes"] || opts[:older] || 60} min ago", s["open_old"]) ++
-      calls("requests with #{s["attempts"] || opts[:attempts] || 10} delivery attempts or more", s["retried"]) ++
-      unheard(s["unheard"]) ++
-      reclaimed(s["reclaimed_often"]) ++
-      reminders(s["reminders"]) ++
-      ignored(s["ignored"]) ++
-      trouble(s["trouble"]) ++
-      [
-        "names     #{d["known"]} known: #{d["connected"]} connected now, #{d["not_connected"]} not connected " <>
-          "(#{d["unseen_7_days"]} not seen for 7 days)" <> pruned(d["pruned"], d["pruned_after_days"])
-      ]
+    %{width: (columns || 80) |> min(80) |> max(40), cut: columns, utf8: utf8?(),
+      color: tty? and System.get_env("NO_COLOR") in [nil, ""]}
+  end
+
+  # the first of the three that is set decides, as in the C library
+  defp utf8? do
+    ~w(LC_ALL LC_CTYPE LANG)
+    |> Enum.map(&(System.get_env(&1) || ""))
+    |> Enum.find("", &(&1 != ""))
+    |> String.match?(~r/utf-?8/i)
+  end
+
+  @kinds [{"claude_code", "Claude Code"}, {"codex_push", "Codex push"}, {"codex_inbox", "Codex inbox"}, {"amp", "Amp"},
+          {"antigravity", "Antigravity"}, {"hub_run", "hub-run"}, {"other", "other"}, {"unknown", "unknown"}]
+
+  @doc """
+  The summary for a person. By default one screen: the window, the whole ledger, the requests
+  by the callee's harness and what needs attention. With `full: true` every number the summary
+  has, in the same form.
+  """
+  def text(s, opts \\ [], look \\ look()) do
+    full? = opts[:full] == true
+
+    ([
+       title("Hub Stats (#{name(s["host"])})", look) ++ window_rows(s, full?, look),
+       all_time(s["all_time"], s["directory"] || %{}, full?, look),
+       harnesses(s, look),
+       attention(s, full?, look)
+     ] ++
+       if(full?, do: details(s, opts, look), else: []) ++
+       [wrap("More: hub stats #{if full?, do: "", else: "--full | "}--by day | --by name | --by problem | --share", look.width)])
+    |> Enum.reject(&(&1 == []))
+    |> Enum.intersperse([""])
+    |> Enum.concat()
     |> Enum.join("\n")
   end
 
-  defp window(%{"days" => nil} = s), do: "#{name(s["host"])}: since #{Tail.time(s["since"])}"
+  # -- drawing
 
-  defp window(s) do
-    days = s["days"]
-    "#{name(s["host"])}: the last #{days} day#{if days == 1, do: "", else: "s"} (since #{Tail.time(s["since"])})"
+  defp title(text, look), do: [sgr(text, "1", look), rule("═", "=", look)]
+  defp section(text, look, rows), do: Enum.map(wrap(text, look.width), &sgr(&1, "1", look)) ++ [rule("─", "-", look) | rows]
+
+  defp rule(line, ascii, look), do: sgr(String.duplicate(if(look.utf8, do: line, else: ascii), look.width), "2", look)
+
+  defp sgr(text, code, %{color: true}), do: "\e[#{code}m#{text}\e[0m"
+  defp sgr(text, _code, _look), do: text
+
+  # the columns a text takes, its colours not counted
+  defp len(text), do: ~r/\e\[\d*m/ |> Regex.replace(text, "") |> String.length()
+
+  @label 17
+  # a no-break space: `row/3` starts no line at it, so that a number stays with what it counts
+  @hard <<0xA0::utf8>>
+  # `Label:   value`, a long value going on below its own start
+  defp row(label, value, look) do
+    room = look.width - @label
+    # what does not fit on a line of its own may break after all
+    soft = &if(len(&1) > room, do: String.replace(&1, @hard, " "), else: &1)
+    value = value |> String.split(" ") |> Enum.map_join(" ", soft)
+    [first | rest] = value |> wrap(room) |> Enum.map(&String.replace(&1, @hard, " "))
+    [String.pad_trailing(label <> ":", @label) <> first | Enum.map(rest, &(String.duplicate(" ", @label) <> &1))]
   end
 
-  # who used it, what got no reaction, what went wrong: three counts each (an older hub: none)
-  defp used(%{"names" => names} = u) do
+  # at its spaces; a run of them inside a line stays, a single word too long is not broken
+  defp wrap(text, room) do
+    ~r/ +|[^ ]+/
+    |> Regex.scan(text)
+    |> Enum.map(&hd/1)
+    |> Enum.reduce([""], fn word, [line | done] ->
+      cond do
+        len(line) + len(word) <= room or line == "" -> [line <> word | done]
+        String.trim(word) == "" -> ["", line | done]
+        true -> [word, line | done]
+      end
+    end)
+    |> Enum.map(&String.trim_trailing/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.reverse()
+    |> then(&if(&1 == [], do: [""], else: &1))
+  end
+
+  defp notes(text, look), do: text |> wrap(look.width) |> Enum.map(&sgr(&1, "2", look))
+
+  # `part` of `whole` as a bar: full only when it is all of it, empty only when it is none.
+  # 25 long, shorter on a terminal that has no room for that beside a label and two numbers
+  defp bar(part, whole, look) do
+    size = min(25, look.width - @label - 16)
+
+    filled =
+      cond do
+        whole == 0 or part == 0 -> 0
+        part >= whole -> size
+        true -> (part * size / whole) |> round() |> max(1) |> min(size - 1)
+      end
+
+    {on, off} = if look.utf8, do: {"█", "░"}, else: {"#", "."}
+    sgr(String.duplicate(on, filled), "32", look) <> sgr(String.duplicate(off, size - filled), "2", look)
+  end
+
+  # one decimal; 0% and 100% only when it is exactly that
+  defp pct(part, whole), do: percent(part, whole, 1, {"<0.1%", ">99.9%"})
+  # whole percents, for a column
+  defp pct_short(part, whole), do: percent(part, whole, 0, {"<1%", ">99%"})
+
+  defp percent(_part, 0, _digits, _ends), do: "-"
+  defp percent(0, _whole, _digits, _ends), do: "0%"
+  defp percent(part, whole, _digits, _ends) when part >= whole, do: "100%"
+
+  defp percent(part, whole, digits, {least, most}) do
+    rounded = Float.round(part * 100 / whole, digits)
+
+    cond do
+      rounded == 0 -> least
+      rounded == 100 -> most
+      digits == 0 -> "#{round(rounded)}%"
+      true -> "#{rounded}%"
+    end
+  end
+
+  # 8223 as 8,223
+  defp num(n) when is_integer(n) and n >= 1000, do: "#{num(div(n, 1000))},#{n |> rem(1000) |> Integer.to_string() |> String.pad_leading(3, "0")}"
+  defp num(n) when is_integer(n), do: Integer.to_string(n)
+  defp num(_), do: "0"
+
+  # "3 requests", "1 request"
+  defp count(n, one, more \\ nil)
+  defp count(1, one, _more), do: "1 #{one}"
+  defp count(n, one, more), do: "#{num(n || 0)} #{more || one <> "s"}"
+
+  # a number a line of its own begins with, and what it is made of
+  defp made_of(n, parts), do: String.pad_trailing(num(n) <> "  ", 7) <> together(parts)
+
+  # each part stays on one line
+  defp together(parts), do: Enum.map_join(parts, ", ", &String.replace(&1, " ", @hard))
+
+  # Rows of texts under their heads, the first `left` columns starting in line, the numbers
+  # ending so. On a terminal too narrow for them the longest of the `left` are cut, to 10 at least.
+  defp grid([head | _] = rows, left, look) do
+    widths = rows |> Enum.zip_with(& &1) |> Enum.map(fn col -> col |> Enum.map(&String.length/1) |> Enum.max() end)
+    widths = narrow(widths, left, if(look.cut, do: Enum.sum(widths) + 2 * (length(widths) - 1) - look.cut, else: 0))
+
+    for row <- rows do
+      line =
+        row
+        |> Enum.zip(widths)
+        |> Enum.with_index()
+        |> Enum.map_join("  ", fn {{text, w}, i} ->
+          if i < left, do: text |> cut(w, look) |> String.pad_trailing(w), else: String.pad_leading(text, w)
+        end)
+        |> String.trim_trailing()
+
+      if row == head, do: sgr(line, "1", look), else: line
+    end
+    |> List.insert_at(1, rule("─", "-", %{look | width: min(Enum.sum(widths) + 2 * (length(widths) - 1), look.cut || 1_000)}))
+  end
+
+  defp narrow(widths, left, over, least \\ 10)
+  defp narrow(widths, _left, over, _least) when over <= 0, do: widths
+
+  defp narrow(widths, left, over, least) do
+    {w, i} = widths |> Enum.take(left) |> Enum.with_index() |> Enum.max_by(&elem(&1, 0))
+    if w <= least, do: widths, else: widths |> List.update_at(i, &(&1 - 1)) |> narrow(left, over - 1, least)
+  end
+
+  defp cut(text, w, look) do
+    dots = if look.utf8, do: "…", else: "..."
+    if String.length(text) > w, do: String.slice(text, 0, max(w - String.length(dots), 0)) <> dots, else: text
+  end
+
+  # buckets of one kind as bars, a share of all of them; none at all: no section
+  defp barred(title, one, b, labels, look) do
+    all = total(b || %{})
+    if all == 0, do: [], else: section("#{title} #{count(all, one)})", look, bars(b, labels, look))
+  end
+
+  defp bars(b, labels, look) do
+    all = total(b)
+
+    for {k, label} <- labels do
+      n = b[k] || 0
+      String.pad_trailing(label, @label) <> bar(n, all, look) <> String.pad_leading(" " <> num(n), 8) <> String.pad_leading(" " <> pct(n, all), 8)
+    end
+  end
+
+  # -- the window
+
+  # to the minute; to the second in the full view
+  defp window(s, full? \\ false) do
+    since = Tail.time(s["since"])
+    since = "since " <> if(full?, do: since, else: String.replace(since, ~r/(\d\d:\d\d):\d\d$/, "\\1"))
+
+    case s["days"] do
+      nil -> since
+      1 -> "the last 24 h (#{since})"
+      days -> "the last #{days} days (#{since})"
+    end
+  end
+
+  defp window_rows(s, full?, look) do
+    r = s["requests"] || %{}
+    used = s["used"]
+
+    row("Period", window(s, full?), look) ++
+      messages(r, s["lines"] || %{}, used, look) ++
+      row("Requests", made_of(r["total"], request_parts(r, full?)), look) ++
+      if((r["total"] || 0) > 0, do: row("Answered", bar(r["answered"] || 0, r["total"], look) <> "  " <> pct(r["answered"] || 0, r["total"]), look), else: []) ++
+      if(used, do: row("Active", "#{count(used["names"], "name")}, #{count(used["sessions"], "session")}", look), else: []) ++
+      pickup(s["taken"], look) ++
+      answer_time(s["answer"], look)
+  end
+
+  # a hub from before `used` says how many requests and lines only
+  defp messages(_r, l, nil, look), do: row("Lines", num(l["total"]), look)
+
+  defp messages(r, l, u, look) do
+    all = Enum.sum(for n <- [r["total"], u["answers"], l["total"], u["notes"], u["posts"]], do: n || 0)
+    row("Messages", made_of(all, message_parts(r["total"], u["answers"], l["total"], u["notes"], u["posts"])), look)
+  end
+
+  defp message_parts(requests, answers, lines, notes, posts) do
+    [count(requests, "request"), count(answers, "answer"), count(lines, "line"), count(notes, "note"), count(posts, "channel post")]
+  end
+
+  # in short what there is any of; in full all, with how many of the open ones wait undelivered
+  defp request_parts(r, full?) do
+    open = "#{num(r["open"])} open" <> if((r["pending"] || 0) > 0 or full?, do: " (#{num(r["pending"])} not taken yet)", else: "")
+
+    for {k, text} <- [{"answered", nil}, {"open", open}, {"expired", nil}, {"cancelled", nil}, {"failed", nil}],
+        full? or k == "answered" or (r[k] || 0) > 0,
+        do: text || "#{num(r[k])} #{k}"
+  end
+
+  defp pickup(%{"taken" => n} = t, look) when is_integer(n) and n > 0,
+    do: row("Pickup time", "median #{dur(t["median_s"])}, 90% #{if t["p90_s"] < 1, do: "", else: "within "}#{within(t["p90_s"])}", look)
+
+  defp pickup(_, _look), do: []
+
+  # how much of what was answered came in under a minute, ten and an hour from its pickup:
+  # "under" said each time where that leaves the row on one line
+  defp answer_time(%{} = b, look) do
+    [one, ten, sixty, over] = for k <- ~w(under_1min 1_to_10min 10_to_60min over_1h), do: b[k] || 0
+    all = one + ten + sixty + over
+
+    steps = fn under ->
+      "#{num(all)} answered: " <>
+        together(["under 1 min #{pct_short(one, all)}", "#{under}10 min #{pct_short(one + ten, all)}", "#{under}1 h #{pct_short(one + ten + sixty, all)}"])
+    end
+
+    cond do
+      all == 0 -> []
+      len(steps.("under ")) <= look.width - @label -> row("Answer time", steps.("under "), look)
+      true -> row("Answer time", steps.(""), look)
+    end
+  end
+
+  defp answer_time(_, _look), do: []
+
+  # -- the whole ledger (an older hub: only the names)
+
+  defp all_time(%{"since" => since} = a, d, full?, look) when is_binary(since) do
+    busiest = a["busiest"] || %{}
+
+    section("All Time (since #{name(since)}, #{count(a["days"], "day")})", look,
+      row("Messages", made_of(a["messages"], message_parts(a["requests"], a["answers"], a["lines"], a["notes"], a["posts"])), look) ++
+        if((a["requests"] || 0) > 0, do: row("Answered", "#{count(a["answered"], "request")}, #{pct(a["answered"], a["requests"])} of all", look), else: []) ++
+        row("Busiest day", "#{name(busiest["day"])}, #{count(busiest["messages"], "message")}", look) ++
+        row("Per active day", "#{count(a["per_active_day"], "message")} (median of #{count(a["active_days"], "day")})", look) ++
+        recent(a["recent"], look) ++
+        row("Names", names(d, full?), look) ++
+        if(is_binary(a["sessions_since"]), do: row("Sessions", "#{num(a["sessions"])} recorded since #{name(a["sessions_since"])}", look), else: []) ++
+        if(is_integer(a["ledger_bytes"]), do: row("Ledger", size(a["ledger_bytes"]), look), else: []) ++
+        notes("Messages: each request, answer, line, note and channel post, counted once.", look)
+    )
+  end
+
+  defp all_time(_, d, full?, look), do: section("Names", look, row("Names", names(d, full?), look))
+
+  defp names(d, full?) do
+    "#{num(d["known"])} known, #{num(d["connected"])} connected now" <>
+      if(full?, do: ", #{num(d["not_connected"])} not connected (#{num(d["unseen_7_days"])} not seen for 7 days)", else: "") <>
+      pruned(d["pruned"], d["pruned_after_days"])
+  end
+
+  # messages a day as one row of bars, the last one today
+  defp recent([_ | _] = days, look) do
+    counts = Enum.map(days, &(&1["messages"] || 0))
+    most = Enum.max(counts)
+    levels = if look.utf8, do: ~w(▁ ▂ ▃ ▄ ▅ ▆ ▇ █), else: ~w(. : - = + * # @)
+
+    # a day without a message is a space of its own kind, not the lowest bar
+    row_text =
+      Enum.map_join(counts, "", fn
+        0 -> if look.utf8, do: "·", else: "_"
+        n -> Enum.at(levels, max(ceil(n * 8 / most) - 1, 0))
+      end)
+
+    row("Last #{length(days)} days", "#{sgr(row_text, "32", look)}  messages a day: most #{num(most)}, today so far #{num(List.last(counts))}", look)
+  end
+
+  defp recent(_, _look), do: []
+
+  defp size(b) when b >= 1_048_576, do: "#{Float.round(b / 1_048_576, 1)} MB"
+  defp size(b), do: "#{ceil(b / 1024)} KB"
+
+  # -- by harness
+
+  defp harnesses(s, look) do
+    # an older hub sends no answers by harness: "-", not 0
+    answers = s["answers_by_harness"]
+
+    case Enum.sort_by(s["delivery"] || %{}, fn {h, b} -> {-total(b), h} end) do
+      [] ->
+        []
+
+      list ->
+        rows =
+          for {h, b} <- list do
+            a = answers[h] || %{}
+            answered = if answers, do: num(a["answered"]), else: "-"
+            fast = b["under_10s"] || 0
+            [harness(h), num(total(b)), "#{num(fast)} (#{pct_short(fast, total(b))})", num(b["over_5min"]), answered, took(a["median_answer_s"])]
+          end
+
+        section("By Harness (whom the requests went to)", look,
+          grid([["Harness", "Requests", "Under 10 s", "Late", "Answered", "Median answer"] | rows], 1, look) ++
+            notes("Late: taken 5 min or more after the ask. Answered leaves out the requests that said no answer is needed. Median answer: from pickup to answer.", look))
+    end
+  end
+
+  defp harness(h), do: @harnesses[h] || name(h)
+
+  # -- what needs attention
+
+  # One line each where it fits: how many, then of what. First, marked "!", what a person can do
+  # something about now: what is stuck, or keeps starting, or crashed. Then what went wrong in
+  # the window and is over. What only took long, or arrived after a delivery problem, is in the
+  # full view.
+  defp attention(s, full?, look) do
+    where = if full?, do: nil, else: "--full"
+    {held, old} = s |> old_open(where) |> Enum.split_with(fn _ -> all_held?(s["open_old"]) end)
+    now = Enum.concat([old, silent_now(s), unheard_now(s["unheard"], where), reclaimed_now(s["reclaimed_often"], where), crashed(s["trouble"])])
+    over = Enum.concat([held, not_arrived(s["trouble"]), failed(s), not_shown(s["ignored"])])
+
+    section("Needs Attention", look,
+      case Enum.map(now, &{true, &1}) ++ Enum.map(over, &{false, &1}) do
+        [] -> ["Nothing: no request is stuck, no mail waits unheard, nothing failed."]
+        items -> Enum.flat_map(items, &item(&1, look))
+      end)
+  end
+
+  # each waits for a person, as its callee said (`hold`): nothing is stuck. Of the ones the hub
+  # does not list it is not known.
+  defp all_held?(list), do: (list["more"] || 0) == 0 and Enum.all?(list["calls"], &(&1["held"] == true))
+
+  # the mark, the count and the space between them and the text
+  @lead 9
+
+  # `below`: some of the ones it counts, each `{who, what is said of it}`, and how many more;
+  # the only one on the same line where there is room
+  defp item({act?, {n, text, below}}, look) do
+    {text, below} =
+      case below do
+        [] -> {text, []}
+        [{who, said}] ->
+          whole = "#{text}: #{joined(who)}#{said(said)}"
+          if len(whole) <= look.width - @lead, do: {whole, []}, else: {text <> ":", below}
+
+        _ -> {text <> ":", below}
+      end
+
+    lead = if(act?, do: sgr("!", "31", look), else: " ") <> String.pad_leading(" " <> num(n), 6) <> "  "
+    [first | rest] = wrap(text, look.width - max(len(lead), @lead))
+    [lead <> first | Enum.map(rest ++ Enum.flat_map(below, &below(&1, look)), &(String.duplicate(" ", @lead) <> &1))]
+  end
+
+  # Names too long to leave room for what is said of them: that goes on a line of its own, and
+  # only the names are cut (on a terminal, to its columns).
+  defp below({who, said}, look) do
+    line = joined(who) <> said(said)
+
+    if len(line) <= (look.cut || look.width) - @lead,
+      do: [line],
+      else: [who |> fit(look) |> joined() | for(l <- wrap(said, look.width - @lead - 2), l != "", do: "  " <> l)]
+  end
+
+  defp below(text, look), do: wrap(text, look.width - @lead)
+
+  defp joined([call, from, to]), do: "#{call}  #{from} -> #{to}"
+  defp joined([name]), do: name
+  defp said(""), do: ""
+  defp said(text), do: "  " <> text
+
+  defp fit(who, %{cut: nil}), do: who
+
+  defp fit(who, look) do
+    names = Enum.take(who, -2)
+    widths = Enum.map(names, &String.length/1)
+    over = len(joined(who)) - (look.cut - @lead)
+    Enum.drop(who, -2) ++ (names |> Enum.zip_with(narrow(widths, 2, over, 8), &cut(&1, &2, look)))
+  end
+
+  @shown 3
+
+  defp old_open(%{"open_old" => %{"calls" => [_ | _] = calls} = list} = s, where) do
+    n = length(calls) + (list["more"] || 0)
+
+    below =
+      for c <- calls |> Enum.sort_by(&(&1["held"] == true)) |> Enum.take(@shown) do
+        state = if c["held"] == true, do: "held for a person", else: if(c["status"] == "pending", do: "not taken yet", else: "taken, not answered")
+        {who(c), "#{state}, asked #{ago(c["age_s"] || 0)} ago"}
+      end
+
+    [{n, "#{plural(n, "request")} open for more than #{s["older_minutes"] || 60} min", and_more(below, n, length(calls), where)}]
+  end
+
+  defp old_open(_, _where), do: []
+
+  defp who(c), do: [to_string(c["call_id"]), name(c["from"]), name(c["to"])]
+
+  defp plural(1, one), do: one
+  defp plural(_n, one), do: one <> "s"
+
+  # `listed`: how many of the `n` the hub sent, 50 at most; `where` (nil: this page, below) has
+  # no more of them than that, and is named for no more
+  defp and_more([], _n, _listed, _where), do: []
+
+  defp and_more(below, n, listed, where) do
+    {left, there} = {n - length(below), listed - length(below)}
+
+    cond do
+      left <= 0 -> below
+      there <= 0 -> below ++ ["and #{num(left)} more"]
+      there >= left -> below ++ ["and #{num(left)} more (#{lists(where, "them")})"]
+      true -> below ++ ["and #{num(left)} more (#{lists(where, "#{there} of them")})"]
+    end
+  end
+
+  defp lists(nil, "them"), do: "listed below"
+  defp lists(nil, some), do: "#{some} listed below"
+  defp lists(where, what), do: "#{where} lists #{what}"
+
+  # Taken and silent, without the ones open for long, which are counted in their own row. The
+  # hub counts them before it cuts its lists. An older one does not: with a list of its cut,
+  # nobody can say how many are in both rows, so the row has all of them and says so.
+  defp silent_now(%{"ignored" => %{"silent" => %{"calls" => calls} = q} = i} = s) when is_list(calls) do
+    old = for c <- get_in(s, ["open_old", "calls"]) || [], into: MapSet.new(), do: c["call_id"]
+    rest = Enum.reject(calls, &(&1["kind"] != "still" or &1["open_old"] == true or &1["call_id"] in old))
+    cut? = (q["more"] || 0) + (get_in(s, ["open_old", "more"]) || 0) > 0
+
+    {n, note} =
+      cond do
+        n = q["still_not_old"] -> {n, ""}
+        MapSet.size(old) == 0 -> {q["still"] || 0, ""}
+        cut? -> {q["still"] || 0, " (some may be counted as open for long too)"}
+        true -> {length(rest), ""}
+      end
+
+    below = for c <- Enum.take(rest, @shown), do: {who(c), "silent for #{dur(c["silent_s"])}"}
+    text = "#{plural(n, "request")} taken, no sign since for #{i["after_minutes"]} min or more#{note}"
+    if n <= 0, do: [], else: [{n, text, and_more(below, n, length(rest), "--by problem")}]
+  end
+
+  defp silent_now(_), do: []
+
+  defp unheard_now(%{"names" => [_ | _] = names} = list, where) do
+    n = length(names) + (list["more"] || 0)
+    below = for u <- Enum.take(names, @shown), do: {[name(u["name"])], "#{num(u["waiting"])} waiting"}
+    [{n, "#{plural(n, "name")} with mail and nothing listening", and_more(below, n, length(names), where)}]
+  end
+
+  defp unheard_now(_, _where), do: []
+
+  defp reclaimed_now(%{"names" => [u]}, _where),
+    do: [{u["last_hour"], "sessions took one folder name in an hour", [{[name(u["name"])], ""}]}]
+
+  defp reclaimed_now(%{"names" => [_ | _] = names} = r, where) do
+    n = length(names)
+    below = for u <- Enum.take(names, @shown), do: {[name(u["name"])], "#{num(u["last_hour"])} sessions"}
+    [{n, "folder names, each taken by more than #{r["over_per_hour"] || 10} sessions in an hour", and_more(below, n, n, where)}]
+  end
+
+  defp reclaimed_now(_, _where), do: []
+
+  defp crashed(%{"log" => %{"known" => true} = l}) do
+    parts =
+      for {k, one, more} <- [{"sudden", "sudden end", "sudden ends"}, {"crashes", "crash", "crashes"}, {"errors", "error", "errors"}],
+          (l[k] || 0) > 0,
+          do: {l[k], count(l[k], one, more)}
+
+    if parts == [],
+      do: [],
+      else: [{parts |> Enum.map(&elem(&1, 0)) |> Enum.sum(), "in the hub's log: #{Enum.map_join(parts, ", ", &elem(&1, 1))} (--by problem shows them)", []}]
+  end
+
+  defp crashed(_), do: []
+
+  defp not_arrived(%{"delivery_problems" => problems}) do
+    late = for p <- List.wrap(problems), (p["not_over"] || 0) > 0, do: p
+
+    case sum(late, "not_over") do
+      0 -> []
+      n -> [{n, "#{plural(n, "request")} still undelivered, there or back: #{Enum.map_join(late, "; ", &"#{name(&1["reason"])} (#{num(&1["not_over"])})")}", []}]
+    end
+  end
+
+  defp not_arrived(_), do: []
+
+  defp failed(s) do
+    r = s["requests"] || %{}
+    never = get_in(s, ["ignored", "expired", "never_taken"]) || 0
+    refused = get_in(s, ["trouble", "refused"]) || %{}
+    limits = for({why, n} <- Enum.sort(refused["by_reason"] || %{}), do: "#{limit(why)} (#{num(n)})") |> Enum.join(", ")
+
+    for {n, text} <- [
+          {r["failed"], "#{plural(r["failed"], "request")} failed (--by problem says why)"},
+          {r["expired"], "#{plural(r["expired"], "request")} expired without an answer" <> if(never > 0, do: " (#{num(never)} never taken)", else: "")},
+          {refused["total"], "#{plural(refused["total"], "ask")} refused at a limit" <> if(limits == "", do: "", else: ": " <> limits)}
+        ],
+        (n || 0) > 0,
+        do: {n, text, []}
+  end
+
+  defp not_shown(%{"lines_not_shown" => n, "after_minutes" => m}) when is_integer(n) and n > 0,
+    do: [{n, "#{plural(n, "line")} not shown after #{m} min or more", []}]
+
+  defp not_shown(_), do: []
+
+  # -- every number: the full view's own sections
+
+  @answer_labels [{"under_1min", "under 1 min"}, {"1_to_10min", "1 to 10 min"}, {"10_to_60min", "10 to 60 min"}, {"over_1h", "1 h or more"}, {"never", "not answered"}]
+  @back_labels [{"under_10s", "under 10 s"}, {"10s_to_1min", "10 s to 1 min"}, {"over_1min", "1 min or more"}, {"not_yet", "not yet"}]
+  @line_labels [{"under_10s", "under 10 s"}, {"later", "10 s or more"}, {"never", "not yet"}]
+
+  defp details(s, opts, look) do
     [
-      "used      by #{names} names in #{u["sessions"]} sessions: #{u["answers"]} answers, #{u["notes"]} notes, " <>
-        "#{u["posts"]} channel posts written (--by day, --by name)"
+      barred("Time To Answer (from pickup; shares of all", "request", s["answer"], @answer_labels, look),
+      barred("Answers Taken Back (until the asker had it; shares of all", "answer", s["answer_back"], @back_labels, look),
+      pickups(s["delivery"], look),
+      replies(s["answers_by_harness"], look),
+      late(s["taken"], look),
+      lines(s, look),
+      section("Open And Waiting", look,
+        [
+          calls("Requests open for more than #{s["older_minutes"] || opts[:older] || 60} min", s["open_old"], look),
+          calls("Requests with #{s["attempts"] || opts[:attempts] || 10} delivery attempts or more", s["retried"], look),
+          unheard(s["unheard"], look),
+          reclaimed(s["reclaimed_often"], look)
+        ]
+        # an empty line around a list that has rows
+        |> Enum.chunk_by(&match?([_], &1))
+        |> Enum.flat_map(fn [[_] | _] = lines -> [Enum.concat(lines)]; lists -> lists end)
+        |> Enum.reject(&(&1 == []))
+        |> Enum.intersperse([""])
+        |> Enum.concat()),
+      no_reaction(s["ignored"], s["reminders"], look),
+      trouble(s["trouble"], look)
     ]
   end
 
-  defp used(_), do: []
+  defp pickups(%{} = delivery, look) when delivery != %{} do
+    rows =
+      for {h, b} <- Enum.sort_by(delivery, fn {h, b} -> {-total(b), h} end),
+          do: [harness(h) | Enum.map(~w(under_10s 10s_to_5min over_5min never), &num(b[&1]))]
 
-  defp ignored(%{"silent" => %{} = q} = i) do
+    section("Pickup By Harness (from the ask to being taken)", look,
+      grid([["Harness", "Under 10 s", "10 s to 5 min", "5 min or more", "Not yet"] | rows], 1, look))
+  end
+
+  defp pickups(_, _look), do: []
+
+  defp replies(%{} = answers, look) when answers != %{} do
+    rows =
+      for {h, b} <- Enum.sort_by(answers, fn {h, b} -> {-b["taken"], h} end),
+          do: [harness(h) | Enum.map(~w(taken answered unanswered), &num(b[&1]))] ++ [took(b["median_answer_s"])]
+
+    section("Answers By Harness (requests taken that asked for one)", look,
+      grid([["Harness", "Taken", "Answered", "Unanswered", "Median"] | rows], 1, look))
+  end
+
+  defp replies(_, _look), do: []
+
+  # requests taken and how many late, by the kind of session that took them (an older hub: none)
+  defp late(%{"taken" => n} = t, look) when is_integer(n) do
+    cells = fn b -> [num(b["taken"]), num(b["late"]), num(b["late_active"]), dur(b["median_s"]), within(b["p90_s"])] end
+    rows = for {k, label} <- @kinds, b = (t["by_kind"] || %{})[k], is_map(b), do: [label | cells.(b)]
+
+    section("Late Pickup By Kind Of Session", look,
+      grid([["Session", "Taken", "Late", "Busy", "Median", "90% within"] | rows] ++ [["All" | cells.(t)]], 1, look) ++
+        notes("Late: taken more than #{div(t["late_after_s"] || 300, 60)} min after the ask. Busy: of these, the ones whose reader asked, answered or said something meanwhile.", look))
+  end
+
+  defp late(_, _look), do: []
+
+  # from `say` to shown, quiet and waking lines apart (an older hub: none)
+  defp lines(s, look) do
+    l = s["lines"] || %{}
+
+    section("Lines (they need no answer#{if (l["total"] || 0) > 0, do: "; shares of all #{num(l["total"])}"})", look,
+      row("Said", made_of(l["total"], ["#{num(l["shown"])} shown", "#{num(l["not_shown"])} not shown"]), look) ++
+        if(total(s["line_shown"] || %{}) == 0, do: [], else: bars(s["line_shown"], @line_labels, look)) ++
+        case s["line_delay"] do
+          %{"quiet" => %{} = q, "waking" => %{} = w} ->
+            [""] ++
+              grid([["Until shown", "Shown", "Median", "Worst"] | for({what, d} <- [{"quiet", q}, {"waking", w}], do: [what, num(d["shown"]), dur(d["median_s"]), dur(d["worst_s"])])], 1, look)
+
+          _ ->
+            []
+        end)
+  end
+
+  defp no_reaction(%{"silent" => %{} = q} = i, reminders, look) do
     a = i["answers"] || %{}
     {e, c} = {i["expired"] || %{}, i["cancelled"] || %{}}
     m = i["after_minutes"]
 
-    [
-      "ignored   #{q["total"]} requests taken, then no answer, progress or hold for #{m} min or more: " <>
-        "#{q["later"]} got one later, #{q["closed"]} closed without, #{q["still"]} open without (--by problem)",
-      "  no answer at all: #{e["total"]} expired (#{e["never_taken"]} never taken), " <>
-        "#{c["total"]} cancelled (#{c["never_taken"]} never taken)",
-      "  answers given up as undeliverable #{a["given_up"]} (#{a["given_up_not_taken"]} still not taken), " <>
-        "taken more than #{div(a["late_after_s"] || 300, 60)} min late #{a["late"]}",
-      "  lines not shown after #{m} min #{i["lines_not_shown"]}; requests that say no answer is needed " <>
-        "#{i["no_answer_needed"]} (`say`, a line, is for that)"
-    ]
+    section("No Reaction", look,
+      row("Silent", "#{count(q["total"], "request")} taken, then no answer, progress or hold for #{m} min or more: #{num(q["later"])} got one later, #{num(q["closed"])} closed without, #{num(q["still"])} open without", look) ++
+        row("Expired", "#{num(e["total"])} (#{num(e["never_taken"])} never taken)", look) ++
+        row("Cancelled", "#{num(c["total"])} (#{num(c["never_taken"])} never taken)", look) ++
+        row("Way back", "#{count(a["given_up"], "answer or failure", "answers or failures")} given up as undeliverable (#{num(a["given_up_not_taken"])} still not taken), #{num(a["late"])} taken more than #{div(a["late_after_s"] || 300, 60)} min late", look) ++
+        row("Lines", "#{num(i["lines_not_shown"])} not shown after #{m} min", look) ++
+        row("Needless", "#{count(i["no_answer_needed"], "request")} that said no answer is needed (say, a line, is for that)", look) ++
+        reminded(reminders, look))
   end
 
-  defp ignored(_), do: []
+  defp no_reaction(_, reminders, look) do
+    case reminded(reminders, look) do
+      [] -> []
+      rows -> section("No Reaction", look, rows)
+    end
+  end
 
-  defp trouble(%{"failed" => %{} = f} = t) do
+  # requests an idle session was reminded of, by what came after (an older hub: none)
+  defp reminded(%{"sent" => sent} = r, look) do
+    row("Reminded", "idle sessions of #{count(sent, "request")} they left open: #{num(r["answered"])} answered after, #{num(r["sign"])} got a progress line or a hold, #{num(r["open"])} open without, #{num(r["closed"])} closed without", look)
+  end
+
+  defp reminded(_, _look), do: []
+
+  # A delivery problem is most often an asker that was not there when its answer came: said as
+  # what it is, with how many are over. That is not always an arrival: one cancelled is over too.
+  defp trouble(%{"failed" => %{} = f} = t, look) do
     problems = List.wrap(t["delivery_problems"])
+    {met, left} = {sum(problems, "calls"), sum(problems, "not_over")}
+    most = Enum.max_by(problems, & &1["calls"], fn -> nil end)
 
-    [
-      "trouble   #{f["total"]} requests failed, #{sum(problems, "calls")} met a delivery problem " <>
-        "(#{sum(problems, "not_over")} not over), #{t["refused"]["total"] || 0} asks refused at a limit (--by problem)",
-      "  " <> log_line(t["log"])
-    ]
+    section("Trouble", look,
+      row("Failed", count(f["total"], "request"), look) ++
+        row("On the way", "#{count(met, "request")} met a delivery problem, there or back: #{num(met - left)} taken or closed since, #{num(left)} still undelivered" <>
+          if(most, do: "; most often #{name(most["reason"])} (#{num(most["calls"])})", else: ""), look) ++
+        row("Refused", "#{count(t["refused"]["total"], "ask")} at a limit", look) ++
+        row("Hub's log", log_line(t["log"]), look) ++
+        notes("Reasons and the log's own lines: hub stats --by problem", look))
   end
 
-  defp trouble(_), do: []
+  defp trouble(_, _look), do: []
 
   defp sum(rows, key), do: rows |> Enum.map(&(&1[key] || 0)) |> Enum.sum()
 
   defp log_line(%{"known" => true} = l) do
     sudden = if (l["sudden"] || 0) > 0, do: ", #{l["sudden"]} after a hub that ended without a word", else: ""
 
-    "the hub's log: #{l["starts"]} starts (#{l["upgrades"]} after an upgrade#{sudden}), #{l["crashes"]} crashes, " <>
-      "#{l["errors"]} errors, #{l["warnings"]} warnings"
+    "#{count(l["starts"], "start")} (#{num(l["upgrades"])} after an upgrade#{sudden}), #{count(l["crashes"], "crash", "crashes")}, " <>
+      "#{count(l["errors"], "error")}, #{count(l["warnings"], "warning")}"
   end
 
-  defp log_line(_), do: "the hub's log: none to read"
+  defp log_line(_), do: "none to read"
 
   @doc "One table of the summary (`--by`), or nil when the hub sent nothing for it."
-  def table_of("day", %{"used" => %{"days" => days}} = s) when is_list(days) do
+  def table_of(by, stats, look \\ look())
+
+  def table_of("day", %{"used" => %{"days" => days}} = s, look) when is_list(days) do
     keys = ~w(requests lines notes posts answers names sessions)
-    rows = for d <- days, do: [name(d["day"]) | Enum.map(keys, &to_string(d[&1]))]
-    Enum.join(["hub stats by day for #{window(s)}" | columns([["day" | keys] | rows], 1)], "\n")
+    rows = for d <- days, do: [name(d["day"]) | Enum.map(keys, &num(d[&1]))]
+    head = ["Day" | Enum.map(keys, &String.capitalize/1)]
+    Enum.join(head_of("Day", s, look) ++ grid([head | rows], 1, look), "\n")
   end
 
-  def table_of("name", %{"used" => %{"by_name" => %{"names" => names} = list}} = s) when is_list(names) do
-    head = ["name", "harness", "sent", "received", "answered", "silent", "median answer", "lines", "notes", "posts", "sessions"]
+  def table_of("name", %{"used" => %{"by_name" => %{"names" => names} = list}} = s, look) when is_list(names) do
+    head = ["Name", "Harness", "Sent", "Received", "Answered", "Silent", "Median answer", "Lines", "Notes", "Posts", "Sessions"]
 
     rows =
       for n <- names do
-        [name(n["name"]), name(n["harness"] || "unknown")] ++
-          Enum.map(~w(sent received answered silent), &to_string(n[&1])) ++
-          [dur(n["median_answer_s"])] ++ Enum.map(~w(lines notes posts sessions), &to_string(n[&1]))
+        [name(n["name"]), harness(n["harness"] || "unknown")] ++
+          Enum.map(~w(sent received answered silent), &num(n[&1])) ++
+          [took(n["median_answer_s"])] ++ Enum.map(~w(lines notes posts sessions), &num(n[&1]))
       end
 
     minutes = get_in(s, ["ignored", "after_minutes"])
 
-    (["hub stats by name for #{window(s)}" | columns([head | rows], 2)] ++
-       ["silent: taken, then no answer, progress or hold for #{minutes} min or more"] ++ more(list["more"]))
+    (head_of("Name", s, look) ++
+       grid([head | rows], 2, look) ++
+       more(list["more"]) ++
+       notes("Silent: taken, then no answer, progress or hold for #{minutes} min or more.", look))
     |> Enum.join("\n")
   end
 
-  def table_of("problem", %{"ignored" => %{"silent" => %{"calls" => calls} = q} = i, "trouble" => %{} = t} = s)
+  # one section for each kind of trouble there was any of, the others named in one line
+  def table_of("problem", %{"ignored" => %{"silent" => %{"calls" => calls} = q} = i, "trouble" => %{} = t} = s, look)
       when is_list(calls) do
-    f = t["failed"] || %{}
+    problems = List.wrap(t["delivery_problems"])
+    reasons = fn by, label -> for {why, n} <- Enum.sort(by || %{}), do: [label.(why), num(n)] end
 
-    (["hub stats by problem for #{window(s)}"] ++
-       ["taken, then no answer, progress or hold for #{i["after_minutes"]} min or more, none until now or its end: " <>
-          "#{length(calls) + (q["more"] || 0)}"] ++
-       for c <- calls do
-         how = if c["kind"] == "still", do: "open", else: "closed"
-         "  call #{c["call_id"]}  #{name(c["from"])} -> #{name(c["to"])}  #{how}  silent #{dur(c["silent_s"])}"
-       end ++
-       more(q["more"]) ++
-       ["requests failed: #{f["total"]}"] ++
-       for {why, n} <- Enum.sort(f["by_reason"] || %{}) do
-         "  #{n}  #{String.replace(name(why), "_", " ")}"
-       end ++
-       ["requests that met a delivery problem, by the last one: #{sum(List.wrap(t["delivery_problems"]), "calls")}"] ++
-       for p <- List.wrap(t["delivery_problems"]) do
-         "  #{p["calls"]}  #{name(p["reason"])} (#{p["not_over"]} not over)"
-       end ++
-       ["asks refused at a limit (the first one a minute of each sender): #{t["refused"]["total"] || 0}"] ++
-       for {why, n} <- Enum.sort(t["refused"]["by_reason"] || %{}) do
-         "  #{n}  #{limit(why)}"
-       end ++
-       [log_line(t["log"])] ++ log_table(t["log"]))
+    kinds = [
+      {"Silent", length(calls) + (q["more"] || 0), "Taken, then no answer, progress or hold for #{i["after_minutes"]} min or more, and none until now or its end.",
+       fn ->
+         rows = for c <- calls, do: [to_string(c["call_id"]), name(c["from"]), name(c["to"]), if(c["kind"] == "still", do: "open", else: "closed"), dur(c["silent_s"])]
+         grid([["Call", "From", "To", "Now", "Silent for"] | rows], 4, look) ++ more(q["more"])
+       end},
+      {"Failed", get_in(t, ["failed", "total"]) || 0, "Requests closed as failed.",
+       fn -> grid([["Why", "Requests"] | reasons.(get_in(t, ["failed", "by_reason"]), &String.replace(name(&1), "_", " "))], 1, look) end},
+      {"Delivery Problems", sum(problems, "calls"), "Requests that met one, there or back, by the last one.",
+       fn -> grid([["What", "Requests", "Undelivered"] | for(p <- problems, do: [name(p["reason"]), num(p["calls"]), num(p["not_over"])])], 1, look) end},
+      {"Refused", get_in(t, ["refused", "total"]) || 0, "Asks refused at a limit; of each sender the first one a minute is counted.",
+       fn -> grid([["Limit", "Asks"] | reasons.(get_in(t, ["refused", "by_reason"]), &limit/1)], 1, look) end}
+    ]
+
+    {some, none} = Enum.split_with(kinds, fn {_, n, _, _} -> n > 0 end)
+
+    (head_of("Problem", s, look) ++
+       Enum.flat_map(some, fn {what, n, means, rows} -> section("#{what}: #{num(n)}", look, notes(means, look) ++ rows.()) ++ [""] end) ++
+       if(none == [], do: [], else: ["None: " <> Enum.map_join(none, ", ", fn {what, _, _, _} -> String.downcase(what) end), ""]) ++
+       section("Hub's Log", look, wrap(log_line(t["log"]), look.width) ++ log_table(t["log"], look)))
     |> Enum.join("\n")
   end
 
-  def table_of(_by, _stats), do: nil
+  def table_of(_by, _stats, _look), do: nil
+
+  defp head_of(by, s, look), do: title("Hub Stats By #{by} (#{name(s["host"])})", look) ++ row("Period", window(s), look) ++ [""]
 
   defp limit("rate_limited"), do: "too many calls a minute"
   defp limit("open_limit"), do: "too many open calls"
   defp limit("hop_limit"), do: "the chain of requests too long"
   defp limit(why), do: name(why)
 
-  defp log_table(%{"days" => [_ | _] = days} = l) do
+  defp log_table(%{"days" => [_ | _] = days} = l, look) do
     keys = ~w(starts upgrades sudden crashes errors warnings)
-    rows = for d <- days, do: [name(d["day"]) | Enum.map(keys, &to_string(d[&1]))]
+    rows = for d <- days, do: [name(d["day"]) | Enum.map(keys, &num(d[&1]))]
+    starts = for %{"after" => before, "at" => at} <- List.wrap(l["started"]), before != "upgrade", do: "Started #{name(at)} #{before(before)}"
+    lines = for w <- List.wrap(l["lines"]), do: "#{String.pad_leading(num(w["count"]), 5)}  #{name(w["text"])} (last #{name(w["last_at"])})"
 
-    ["  (it begins #{name(l["from"])}; a day without any of these is left out)"] ++
-      columns([["day" | keys] | rows], 1) ++
-      for(%{"after" => before, "at" => at} <- List.wrap(l["started"]), before != "upgrade", do: "  started at #{name(at)} #{before(before)}") ++
-      for(w <- List.wrap(l["lines"]), do: "  #{w["count"]}  #{name(w["text"])} (last #{name(w["last_at"])})") ++
+    notes("It begins #{name(l["from"])}; a day without any of these is left out.", look) ++
+      [""] ++
+      grid([["Day" | Enum.map(keys, &String.capitalize/1)] | rows], 1, look) ++
+      if(starts == [], do: [], else: ["" | starts]) ++
+      if(lines == [], do: [], else: ["", sgr("Lines, most often first", "1", look) | lines]) ++
       more(l["more"])
   end
 
-  defp log_table(_), do: []
+  defp log_table(_, _look), do: []
 
   defp before("stop"), do: "after the hub was asked to stop"
   defp before("nothing"), do: "after a hub that ended without a word: a crash, a kill or a power loss"
@@ -1213,22 +1806,6 @@ defmodule HubStats do
 
   defp more(n) when is_integer(n) and n > 0, do: ["  #{n} more not listed"]
   defp more(_), do: []
-
-  # rows of texts under their heads: the first `left` columns start in line, the numbers end so
-  defp columns(rows, left) do
-    widths =
-      rows |> Enum.zip_with(& &1) |> Enum.map(fn col -> col |> Enum.map(&String.length/1) |> Enum.max() end)
-
-    for row <- rows do
-      "  " <>
-        (row
-         |> Enum.zip(widths)
-         |> Enum.with_index()
-         |> Enum.map_join("  ", fn {{text, w}, i} ->
-           if i < left, do: String.pad_trailing(text, w), else: String.pad_leading(text, w)
-         end))
-    end
-  end
 
   # folder names the hub forgot after so many days unseen
   defp pruned(n, days) when is_integer(n) and n > 0 do
@@ -1241,42 +1818,15 @@ defmodule HubStats do
 
   defp total(b), do: b |> Map.values() |> Enum.sum()
 
-  @kinds [{"claude_code", "Claude Code"}, {"codex_push", "Codex push"}, {"codex_inbox", "Codex inbox"}, {"amp", "Amp"},
-          {"antigravity", "Antigravity"}, {"hub_run", "hub-run"}, {"other", "other"}, {"unknown", "unknown"}]
-
-  # requests taken and how many late, by the kind of session that took them (an older hub: none)
-  defp taken(%{"taken" => n} = t) when is_integer(n) do
-    late_min = div(t["late_after_s"] || 300, 60)
-
-    [
-      "taken     #{n} requests: #{t["late"]} late, #{t["late_active"]} of them while the callee was active on the hub; " <>
-        "ask to taken: median #{dur(t["median_s"])}, 90th percentile #{dur(t["p90_s"])}",
-      "  (late: taken more than #{late_min} min after the ask; active: it asked, answered or said something meanwhile)"
-    ] ++
-      for {k, label} <- @kinds, b = (t["by_kind"] || %{})[k], is_map(b) do
-        "  #{String.pad_trailing(label, 12)} #{b["taken"]}: #{b["late"]} late (#{b["late_active"]} active), " <>
-          "median #{dur(b["median_s"])}, 90th percentile #{dur(b["p90_s"])}"
-      end
-  end
-
-  defp taken(_), do: []
-
-  # from `say` to shown, quiet and waking lines apart (an older hub: none)
-  defp line_delay(%{"quiet" => q, "waking" => w}) when is_map(q) and is_map(w) do
-    [
-      "  quiet   #{delay(q)}",
-      "  waking  #{delay(w)}"
-    ]
-  end
-
-  defp line_delay(_), do: []
-
-  defp delay(d),
-    do: "#{d["shown"]} shown: median #{dur(d["median_s"])}, worst #{dur(d["worst_s"])}"
-
   # rounded first, so 3599.6 s reads "1 h 0 min", never "60 min 0 s"
+  defp dur(s) when is_number(s) and s < 1, do: "under 1 s"
   defp dur(s) when is_number(s), do: whole(round(s))
   defp dur(_), do: "none"
+
+  # a time that so many keep to: rounded up as far as it is printed, so that it is true of them
+  defp within(s) when is_number(s) and s >= 3600, do: whole(ceil(s / 60) * 60)
+  defp within(s) when is_number(s) and s >= 1, do: whole(ceil(s))
+  defp within(s), do: dur(s)
 
   defp whole(s) when s < 60, do: "#{s} s"
   defp whole(s) when s < 3600, do: "#{div(s, 60)} min #{rem(s, 60)} s"
@@ -1287,47 +1837,40 @@ defmodule HubStats do
   defp buckets(b, labels),
     do: Enum.map_join(labels, ", ", fn {k, label} -> "#{label} #{b[k] || 0}" end)
 
-  defp calls(title, %{"calls" => calls} = list) when is_list(calls) do
-    more = if (list["more"] || 0) > 0, do: " (#{list["more"]} more not listed)", else: ""
-
-    ["#{title}: #{length(calls) + (list["more"] || 0)}#{more}"] ++
+  defp calls(title, %{"calls" => calls} = list, look) when is_list(calls) do
+    rows =
       for c <- calls do
-        age = if is_integer(c["age_s"]), do: "  asked #{ago(c["age_s"])} ago", else: ""
-        held = if c["held"] == true, do: "  held", else: ""
-
-        "  call #{c["call_id"]}  #{name(c["from"])} -> #{name(c["to"])}  #{c["status"]}  " <>
-          "#{c["attempts"]} attempt(s)#{age}#{held}"
+        held = if c["held"] == true, do: ", held", else: ""
+        age = if is_integer(c["age_s"]), do: "#{ago(c["age_s"])} ago", else: "-"
+        [to_string(c["call_id"]), name(c["from"]), name(c["to"]), "#{c["status"]}#{held}", num(c["attempts"]), age]
       end
+
+    listed(title, rows, list["more"], ["Call", "From", "To", "State", "Attempts", "Asked"], 4, look)
   end
 
-  defp calls(title, _), do: ["#{title}: unknown"]
+  defp calls(title, _, _look), do: ["#{title}: unknown"]
 
-  defp unheard(%{"names" => names} = list) when is_list(names) do
-    more = if (list["more"] || 0) > 0, do: " (#{list["more"]} more not listed)", else: ""
-
-    ["online with mail nobody takes (nothing listening): #{length(names) + (list["more"] || 0)}#{more}"] ++
-      for n <- names, do: "  #{name(n["name"])}: #{n["waiting"]} item(s) waiting"
+  defp unheard(%{"names" => names} = list, look) when is_list(names) do
+    rows = for n <- names, do: [name(n["name"]), num(n["waiting"])]
+    listed("Names with mail and nothing listening", rows, list["more"], ["Name", "Waiting"], 1, look)
   end
 
-  defp unheard(_), do: []
+  defp unheard(_, _look), do: []
 
   # folder names a new session took again and again in the last hour (an older hub: none)
-  defp reclaimed(%{"names" => names} = r) when is_list(names) do
-    ["folder names taken again more than #{r["over_per_hour"] || 10} times in the last hour: #{length(names)}"] ++
-      for n <- names, do: "  #{name(n["name"])} (#{name(n["harness"] || "harness unknown")}): #{n["last_hour"]} times"
+  defp reclaimed(%{"names" => names} = r, look) when is_list(names) do
+    rows = for n <- names, do: [name(n["name"]), harness(n["harness"] || "unknown"), num(n["last_hour"])]
+    listed("Folder names taken by new sessions more than #{r["over_per_hour"] || 10} times in the last hour", rows, 0, ["Name", "Harness", "Times"], 2, look)
   end
 
-  defp reclaimed(_), do: []
+  defp reclaimed(_, _look), do: []
 
-  # requests an idle session was reminded of, by what came after (an older hub: none)
-  defp reminders(%{"sent" => sent} = r) do
-    [
-      "reminded  idle sessions of #{sent} requests they left open: #{r["answered"]} answered after, " <>
-        "#{r["sign"]} got a progress line or a hold, #{r["open"]} open without, #{r["closed"]} closed without"
-    ]
+  # how many, and a table of them when there are any
+  defp listed(title, rows, more, head, left, look) do
+    more = more || 0
+    count = "#{title}: #{num(length(rows) + more)}" <> if(more > 0, do: " (#{num(more)} more not listed)", else: "")
+    wrap(count, look.width) ++ if(rows == [], do: [], else: grid([head | rows], left, look))
   end
-
-  defp reminders(_), do: []
 
   defp ago(s) when s < 3600, do: "#{div(s, 60)} min"
   defp ago(s) when s < 86_400, do: "#{div(s, 3600)} h #{div(rem(s, 3600), 60)} min"

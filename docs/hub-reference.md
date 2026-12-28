@@ -2300,11 +2300,12 @@ session's machine shows it.
 
 ## Is the hub working: `hub stats`
 
-A summary of the hub's own record, for a person: what it carried and how fast, and where
-something waits.
+A summary of the hub's own record, for a person: what it carried and how fast, what it has
+carried since its first message, and what needs a look.
 
 ```sh
 hub stats
+hub stats --full
 hub stats --days 7
 hub stats --since 11:53
 hub stats --since 2026-12-09T11:53:00+01:00 --by name
@@ -2314,112 +2315,196 @@ hub stats --json
 ```
 
 ```text
-hub stats for mini: the last 1 day (since 2026-12-09 09:00:00)
-requests  201: 190 answered, 8 open (2 not delivered), 2 expired, 1 cancelled, 0 failed
-lines     40: 39 shown, 1 not shown
-used      by 12 names in 9 sessions: 190 answers, 6 notes, 3 channel posts written (--by day, --by name)
-delivery, from ask to the callee taking it, by the callee's harness:
-  amp           71: under 10 s 68, 10 s to 5 min 2, over 5 min 0, not yet 1
-  claude       130: under 10 s 105, 10 s to 5 min 12, over 5 min 9, not yet 4
-requests taken that asked for an answer, by the callee's harness:
-  amp          68 taken, 67 answered, 1 unanswered, median 55 s
-  claude       122 taken, 117 answered, 5 unanswered, median 3 min 12 s
-answer, from delivery to the answer: under 1 min 80, 1 to 10 min 70, 10 to 60 min 30, over 1 h 10, not answered 11
-answer back, from the answer to the asker taking it (answered calls): under 10 s 170, 10 s to 1 min 12, over 1 min 8, not yet 0
-lines shown: under 10 s 37, later 2, not yet 1
-  quiet   24 shown: median 13 min 40 s, worst 59 min 2 s
-  waking  15 shown: median 0 s, worst 4 s
-taken     196 requests: 9 late, 2 of them while the callee was active on the hub; ask to taken: median 2 s, 90th percentile 2 min 10 s
-  (late: taken more than 5 min after the ask; active: it asked, answered or said something meanwhile)
-  Claude Code  126: 9 late (2 active), median 3 s, 90th percentile 3 min 5 s
-  Amp          70: 0 late (0 active), median 1 s, 90th percentile 4 s
-open calls asked more than 60 min ago: 1
-  call 1418  manager -> worker-3  delivered  1 attempt(s)  asked 1 h 5 min ago  held
-requests with 10 delivery attempts or more: 1
-  call 1402  manager -> repo-antigravity  pending  65 attempt(s)
-online with mail nobody takes (nothing listening): 1
-  repo-antigravity: 1 item(s) waiting
-folder names taken again more than 10 times in the last hour: 0
-reminded  idle sessions of 6 requests they left open: 4 answered after, 1 got a progress line or a hold, 1 open without, 0 closed without
-ignored   14 requests taken, then no answer, progress or hold for 30 min or more: 9 got one later, 3 closed without, 2 open without (--by problem)
-  no answer at all: 2 expired (1 never taken), 1 cancelled (0 never taken)
-  answers given up as undeliverable 1 (0 still not taken), taken more than 5 min late 4
-  lines not shown after 30 min 1; requests that say no answer is needed 6 (`say`, a line, is for that)
-trouble   0 requests failed, 21 met a delivery problem (2 not over), 0 asks refused at a limit (--by problem)
-  the hub's log: 1 starts (1 after an upgrade), 0 crashes, 0 errors, 2 warnings
-names     187 known: 35 connected now, 152 not connected (87 not seen for 7 days)
+Hub Stats (mini)
+════════════════════════════════════════════════════════════════════════════════
+Period:          the last 24 h (since 2026-12-09 09:00)
+Messages:        440    201 requests, 190 answers, 40 lines, 6 notes,
+                 3 channel posts
+Requests:        201    190 answered, 8 open (2 not taken yet), 2 expired,
+                 1 cancelled
+Answered:        ████████████████████████░  94.5%
+Active:          12 names, 9 sessions
+Pickup time:     median 2 s, 90% within 2 min 10 s
+Answer time:     190 answered: under 1 min 42%, under 10 min 79%, under 1 h 95%
+
+All Time (since 2026-11-03, 37 days)
+────────────────────────────────────────────────────────────────────────────────
+Messages:        6,204  2,610 requests, 2,502 answers, 780 lines, 251 notes,
+                 61 channel posts
+Answered:        2,502 requests, 95.9% of all
+Busiest day:     2026-12-05, 611 messages
+Per active day:  164 messages (median of 31 days)
+Last 14 days:    ▂▂▃▄··▃▄█▂▁▆▅▆  messages a day: most 611, today so far 440
+Names:           187 known, 35 connected now
+Sessions:        112 recorded since 2026-11-24
+Ledger:          32.3 MB
+Messages: each request, answer, line, note and channel post, counted once.
+
+By Harness (whom the requests went to)
+────────────────────────────────────────────────────────────────────────────────
+Harness      Requests  Under 10 s  Late  Answered  Median answer
+────────────────────────────────────────────────────────────────
+Claude Code       130   105 (81%)     9       117     3 min 12 s
+Amp                71    68 (96%)     0        67           55 s
+Late: taken 5 min or more after the ask. Answered leaves out the requests that
+said no answer is needed. Median answer: from pickup to answer.
+
+Needs Attention
+────────────────────────────────────────────────────────────────────────────────
+!     1  request taken, no sign since for 30 min or more:
+         1431  manager -> worker-5  silent for 35 min 0 s
+!     1  name with mail and nothing listening: repo-antigravity  1 waiting
+      1  request open for more than 60 min:
+         1418  manager -> worker-3  held for a person, asked 1 h 5 min ago
+      2  requests still undelivered, there or back: the callee was not there (2)
+      2  requests expired without an answer (1 never taken)
+      1  line not shown after 30 min or more
+
+More: hub stats --full | --by day | --by name | --by problem | --share
 ```
 
-- The default window is the last 24 hours. Use `--days N` (1 to 90) or `--since TIME`
-  to include calls made at or after a specific time in the last 90 days. `11:53` means
-  11:53 today on the hub's clock. For another day or a repeated hour when clocks go back,
-  give the date and time with an offset, such as `2026-12-09T10:53:00Z`. With `--since`,
-  the JSON gives the start in `since` and sets `days` to `null`.
-- `delivery` is from `ask` to the callee taking the request, by the callee's harness; "not
-  yet" is a request never taken, still open or closed without it. A request that waits for
-  a turn's end is slow here by design.
-- `answers_by_harness` counts only requests the callee took that asked for an answer.
-  It excludes the same requests counted under `ignored.no_answer_needed`, even if they got
-  a reply. After pickup, open, expired, cancelled and failed requests count as unanswered.
-  `median_answer_s` measures pickup to answer for answered requests only, or is `null`
-  when there are none. `--share` puts these four fields in each `harnesses` row.
-- `answer` is from delivery to the answer, for answered calls; "not answered" counts the
-  rest, open or closed by expiry, cancel or failure. `answer back` is from the answer to the
-  asker taking it, for answered calls only.
-- `lines shown` is from `say` to the line being shown. Below it, the same time for quiet and
-  waking lines apart: how many were shown, the median and the worst. A waking line is shown
-  at once to a receiver that listens; a quiet one wakes nobody and goes along with the
-  receiver's next delivery or `inbox` read, so minutes are its usual time. An older hub sends
-  no such split, and the two lines are left out.
-- `taken` counts the requests taken, with how many late, by the kind of session that took
-  them, and the time from ask to taken (median, 90th percentile). Late: taken more than 5 min
-  after the ask; active: it asked, answered or said something meanwhile. An older hub sends
-  no such count, and the block is left out.
-- Whatever their age: open calls asked more than an hour ago (`--older MIN`), and requests
-  with ten delivery attempts or more (`--attempts N`), open now or made in the window. The
-  asker is warned once when a request goes to a name with nothing listening; a name that
-  never takes it is still tried again and again, and this is where that shows. Each list
-  shows 50 and says how many more.
-- "Mail nobody takes": names connected now with nothing listening (no push, no waiting
-  listener) and something waiting in their inbox, as `agents` counts `waiting`.
-- `reminded` counts the requests an idle Claude Code session was reminded of in the window (see
-  "One reminder of a request left open" under
+The page fits one screen. `--full` adds every other number the hub counts; `--by day`, `--by
+name` and `--by problem` are one table each. On a terminal the page has colours, unless
+`NO_COLOR` is set, and a name too long for the line is cut. In a file or a pipe it has neither
+colours nor cuts. A share is `0%` or `100%` only when it is exactly that: one of 100,000 is
+`<0.1%`. In a locale without UTF-8 (`LC_ALL`, `LC_CTYPE`, `LANG`, the first one set)
+the bars and rules are ASCII.
+
+**The window.** The default is the last 24 hours. Use `--days N` (1 to 90) or `--since TIME`
+to include calls made at or after a specific time in the last 90 days. `11:53` means
+11:53 today on the hub's clock. For another day or a repeated hour when clocks go back,
+give the date and time with an offset, such as `2026-12-09T10:53:00Z`. With `--since`,
+the JSON gives the start in `since` and sets `days` to `null`.
+
+**The first block** is about that window:
+
+- `Messages`: requests, answers, lines (they need no answer), notes and channel posts written in
+  it. An answer is one that succeeded (a failed or expired request has none), counted on the day
+  it was written, so there can be more answers here than requests answered: some are to requests
+  from before the window.
+- `Requests` and `Answered`: the requests asked in it, by how they stand now.
+- `Active`: the names that asked, said, noted, posted or answered something, and the sessions
+  behind them (one without a session counts as a name only).
+- `Pickup time`: from `ask` to the callee taking the request. A request that waits for a turn's
+  end is slow here by design. "90% within" is rounded up.
+- `Answer time`: from pickup to the answer, as shares of the answered requests: how many came in
+  under a minute, under ten and under an hour.
+
+A median here is always one of the values: of an even number of them, the lower of the two in
+the middle.
+
+**All Time** has no window: every message since the hub's first one, whatever `--days` says.
+
+- `Answered`: the requests answered, and their share of all ever asked.
+- `Busiest day`, `Per active day` and `Last 14 days` count messages by this machine's days. An
+  active day has at least one message; the median is of those days only. A day without any is
+  a dot in the row of bars. The last bar is today since midnight, not the last 24 hours of the
+  first block.
+- `Names`: every name the hub has a record of, and those with a live connection now. `agents`
+  also lists Amp and Codex threads the hub runs as online, since it wakes them per request;
+  here they count as not connected. Folder names that the hub forgot after 90 days unseen are
+  no longer known; the page says how many.
+- `Sessions`: the sessions recorded on either end of a request or line, which is no proof that
+  one took it. The ledger has them from the date the row names on.
+- `Ledger`: the size of the hub's database.
+
+The messages of this block are counted in one read. The names, the sessions and the size are
+read apart from them, as is the rest of the page: while the hub is in use, two numbers can be a
+moment apart.
+
+**By Harness**: the requests by the harness of the name they went to. `Under 10 s` is taken that
+soon after the ask, `Late` 5 min or more after it. `Answered` and the median are about requests
+that were taken and asked for an answer. One that said "no answer needed" is not among them, even
+if it got a reply, so the column can add up to less than `Requests` says are answered.
+
+**Needs Attention** lists only what there is, how many first, or says that there is nothing. A
+`!` marks what is stuck now, starts again and again, or broke in the hub itself:
+
+- requests open for more than an hour (`--older MIN`), whatever the window. When each of them
+  waits for a person, as its callee said with `hold`, there is no mark. The hub lists 50 of
+  them; with more than that open for long, the mark stays;
+- requests taken with no sign since for 30 min or more (`--overdue MIN`): no answer, no
+  `progress`, no `hold`, and no request of the callee's own made for it (`--parent`). A note is no
+  sign, since only the caller can write one. A long piece of work that says nothing is counted
+  too: `hub progress` is what tells the two apart. One counted as open for long is not
+  counted here again;
+- names connected now with nothing listening (no push, no waiting listener) and something
+  waiting in their inbox, as `agents` counts `waiting`;
+- a folder name (`<folder>-claude`, `<folder>-antigravity`, …) taken by a new session after its
+  holder ended, more than 10 times in the last hour. That is a program that starts a harness in
+  that folder again and again: a script or a schedule (for Antigravity, each `agy` run is a
+  session of its own and takes the name), or a client there that keeps starting anew. Nothing is
+  wrong in the hub, but a request to the name not bound to a session that waited between two runs
+  fails when the next run takes it. `hub doctor` warns about it too (`hub.reclaims`). The hub's
+  event log gets one `endpoint_reclaimed` line when another session takes a name, and else at most
+  one an hour per name, with `times`: how many it stands for. The count here has them all, since
+  the hub started;
+- crashes, errors and starts after a sudden end in the hub's log of the window.
+
+Without a mark: what went wrong in the window, such as requests that failed or expired, asks
+refused at a limit, lines not shown, and requests still undelivered: they met a problem on their
+way and are not taken yet, or are closed and their asker has not got the answer or failure.
+
+Up to three of a kind are named, with how many more there are and which page lists them. The hub
+sends 50 rows of a list at most, so that page can have fewer of them: then it says how many, and
+when it has none of them, no page is named.
+
+### Every number: `hub stats --full`
+
+The same page, then:
+
+- `Time To Answer`: from pickup to the answer; "not answered" counts the rest, open or closed by
+  expiry, cancel or failure.
+- `Answers Taken Back`: from the answer to the asker taking it, for answered requests only.
+- `Pickup By Harness`: from `ask` to taken. "Not yet" is a request never taken, still open or
+  closed without it.
+- `Answers By Harness` (`answers_by_harness` in the JSON) counts only requests the callee took
+  that asked for an answer. It excludes the same requests counted under
+  `ignored.no_answer_needed`, even if they got a reply. After pickup, open, expired, cancelled and
+  failed requests count as unanswered. `median_answer_s` measures pickup to answer for answered
+  requests only, or is `null` when there are none. `--share` puts these four fields in each
+  `harnesses` row.
+- `Late Pickup By Kind Of Session`: how many requests were taken and how many of them late, by
+  the kind of session that took them. `Busy`: of the late ones, those whose reader asked,
+  answered or said something meanwhile. Late here is more than 5 min to the first time it was
+  taken, and in the harness tables 5 min or more to the last time it was handed over, so the two
+  can differ by a few.
+- `Lines`: from `say` to the line being shown, and the same for quiet and waking lines apart. A
+  waking line is shown at once to a receiver that listens; a quiet one wakes nobody and goes
+  along with the receiver's next delivery or `inbox` read, so minutes are its usual time.
+- `Open And Waiting`: the lists behind "Needs Attention", 50 rows each with how many more, and
+  the requests with ten delivery attempts or more (`--attempts N`), open now or made in the
+  window. The asker is warned once when a request goes to a name with nothing listening; a name
+  that never takes it is still tried again and again, and this is where that shows.
+- `No Reaction`: requests taken without a sign, and what came of them; requests that expired or
+  were cancelled and how many of these were never taken; answers given up or taken late; lines
+  not shown. "Needless" reads the requests for words such as "no answer needed" or "no reply
+  required" and counts the ones that say so without a condition; the text is not shown.
+  "Reminded" counts the requests an idle Claude Code session was reminded of (see "One reminder
+  of a request left open" under
   [the hub hooks](#an-idle-claude-code-session-the-hub-hooks-opt-in)), by what came after the
   reminder. That an answer came after it does not show that it came because of it.
-- "Folder names taken again": a folder name (`<folder>-claude`, `<folder>-antigravity`, …)
-  taken by a session after its holder ended, more than 10 times in the last hour. That is a
-  program that starts a harness in that folder again and again: a script or a schedule (for
-  Antigravity, each `agy` run is a session of its own and takes the name), or a client there
-  that keeps starting anew. Nothing is wrong in the hub, but a request to the name not bound
-  to a session that waited between two runs fails when the next run takes it. `hub doctor`
-  warns about it too (`hub.reclaims`). The hub's event log gets one `endpoint_reclaimed` line
-  when another session takes a name, and else at most one an hour per name, with `times`: how
-  many it stands for. The count here has them all, since the hub started.
-- `used`: the names that asked, said, noted, posted or answered something in the window, and the
-  sessions behind them. `--by day` prints the counts per day (this machine's days), `--by name`
-  per name, the busiest first: requests sent, received, answered and left silent, the median
-  time to answer, lines, notes, posts and sessions.
-- `ignored`: a request counts when its callee took it and then gave no sign for 30 min or more
-  (`--overdue MIN`): no answer, no `progress`, no `hold`, and no request of its own made for it
-  (`--parent`). A note is no sign, since only the caller can write one. A long piece of work
-  that says nothing is counted too: `hub progress` is what tells the two apart. "Requests that
-  say no answer is needed" reads the requests for those words ("no answer needed", "no reply
-  required", …) and counts the ones that say so without a condition; the text is not shown.
-- `trouble`: failed requests, requests that met a delivery problem at any time (most are over
+- `Trouble`: failed requests, requests that met a delivery problem at any time (most are over
   by themselves: the other side was not connected at that moment), asks refused at a limit
   (calls a minute, open calls, hops; the first one a minute of each sender and limit), and
   what the hub's own log says of the window. The hub logs that it was asked to stop, so a start
   "after a hub that ended without a word" follows a crash, a kill or a power loss. Hubs up to
   0.1.11 did not log that: for a start after one of them the cause is not known. The log keeps
   5 MB at most; a hub that writes none says "none to read".
-  `--by problem` lists the silent requests nobody has reacted to, the reasons, the refusals by
-  limit, the log's starts without an upgrade, and its errors and warnings with their numbers
-  replaced by N and their paths by PATH.
-- An older hub sends none of these three; the lines are left out, and `--by` says so.
-- `names`: every name the hub has a record of, connected now, not connected, and those not
-  seen for 7 days. "Connected" is a live connection: `agents` also lists Amp and Codex
-  threads the hub runs as online, since it wakes them per request; here they count as not
-  connected.
+
+### Tables: `--by day`, `--by name`, `--by problem`
+
+- `--by day`: requests, lines, notes, posts, answers, names and sessions per day (this machine's
+  days).
+- `--by name`: per name, the busiest first: requests sent, received, answered and left silent, the
+  median time to answer, lines, notes, posts and sessions.
+- `--by problem`: the silent requests nobody has reacted to, the reasons for failures and
+  delivery problems, the refusals by limit, the log's starts without an upgrade, and its errors
+  and warnings with their numbers replaced by N and their paths by PATH.
+
+An older hub sends fewer of these numbers. The page leaves out what it does not get, and `--by`
+says that there is no table. Where such a hub cuts a list, a silent request can be counted as open
+for long too, and the row says so.
 
 Counts, times and names only: no request, answer or line text. Like `held`, it takes no
 name and changes nothing; it asks the running hub, which reads its ledger (calls peers sent
@@ -2436,14 +2521,16 @@ window (`--days N` or `--since TIME`):
 ```text
 **Agent hub, the last 7 days**
 
+All time, since 2026-11-03: 6,204 messages, 2,610 of them requests, 2,502 of those answered.
+
 - 201 requests: 190 answered, 8 open, 2 expired, 1 cancelled, 0 failed
 - 12 agent names in 9 sessions took part
-- From a request's arrival to its answer: median 2 min 5 s, 90th percentile 31 min 0 s (under 1 min 80, 1 to 10 min 70, 10 to 60 min 30, over 1 h 10, not answered 11)
+- From a request's arrival to its answer: median 2 min 5 s, 90th percentile 31 min 0 s (under 1 min 80, 1 to 10 min 70, 10 to 60 min 30, 1 h or more 10, not answered 11)
 - 40 lines (messages that need no answer), 39 shown: those that wake their reader after a median of under 1 s, quiet ones after 13 min 40 s
 
 How long a request took to arrive, by the harness it went to:
 
-| Harness | Requests | Median | 90th percentile | Under 10 s | 10 s to 5 min | Over 5 min | Not taken |
+| Harness | Requests | Median | 90th percentile | Under 10 s | 10 s to 5 min | 5 min or more | Not taken |
 | :-- | --: | --: | --: | --: | --: | --: | --: |
 | Claude Code | 130 | 3 s | 3 min 5 s | 105 | 12 | 9 | 4 |
 | Amp | 71 | 1 s | 4 s | 68 | 2 | 0 | 1 |
@@ -2481,8 +2568,9 @@ With `--since` the block names the local date and time it starts from
 Days are this machine's. The window is N times 24 hours, so its first day is only partly in it.
 The table of days begins with the first one that has a request; `--json` has every day of the
 window. `--json` prints the same as one object, for a chart:
-`period`, `requests`, `names`, `sessions`, `harnesses`, `answer`, `lines` and `days` (an array of
-`date`, `requests` and `answered`), with times in seconds. In `period`, `from` and `to` are dates;
+`period`, `all_time` (`since`, `messages`, `requests` and `answered`), `requests`, `names`,
+`sessions`, `harnesses`, `answer`, `lines` and `days` (an array of `date`, `requests` and
+`answered`), with times in seconds. In `period`, `from` and `to` are dates;
 `days` is null with `--since`, and `from_time` (HH:MM) is null without it. `--share` does not go with `--by`, and
 `--older`, `--attempts` and `--overdue` change nothing in it. A hub without `--share` is named as
 such, and nothing it sent is printed.
@@ -2747,7 +2835,8 @@ What it looks at:
 - **The hub.** The socket (there, yours, mode 600, its folders), whether the hub answers
   within a second, the hub's build against this install's, which names are at their wake
   cap, and which folder names were taken again more than 10 times in the last hour
-  (`hub.reclaims`, a `warn`: see "Folder names taken again" under `hub stats`).
+  (`hub.reclaims`, a `warn`: see "Needs Attention" under
+  [`hub stats`](#is-the-hub-working-hub-stats)).
   `hub.idle_reminder` says whether idle sessions are reminded of a request they left open, how
   to turn that on or off, and how many reminders the last day had. It is a `warn` when reminders
   are on and some listening sessions cannot tell how long they have sat idle.

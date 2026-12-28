@@ -7,6 +7,7 @@ defmodule Hub.StatsShareTest do
   import Ecto.Query
   alias Hub.{Call, Endpoint, Event}
 
+  @compile {:no_warn_undefined, HubStats}
   @client Hub.Test.Helpers.client()
   # in everything here that names something, so one search finds any of it
   @mark "zorblat"
@@ -172,6 +173,26 @@ defmodule Hub.StatsShareTest do
     assert share.days |> Enum.map(& &1.answered) |> Enum.sum() == 4
   end
 
+  test "a limit belongs to the longer part, in the labels as in the counts", %{now: now} do
+    endpoint("own", "#{@mark}-harness")
+
+    call(1,
+      to_name: name("own"),
+      inserted_at: later(now, -7000),
+      delivered_at: later(now, -6700),
+      answered_at: later(now, -3100)
+    )
+
+    share = Hub.Stats.share(%{days: 7, now: now})
+    # taken after 300 s exactly, answered after 3600 s
+    assert %{"over_5min" => 1, "10s_to_5min" => 0} = share.harnesses["other"]
+    assert %{"over_1h" => 1, "10_to_60min" => 0} = share.answer
+
+    out = share |> JSON.encode!() |> JSON.decode!() |> HubStats.shared()
+    assert out =~ "10 to 60 min 0, 1 h or more 1, not answered 0"
+    assert out =~ "| 10 s to 5 min | 5 min or more | Not taken |"
+  end
+
   test "only taken requests asking for an answer count towards each harness's replies", %{
     now: now
   } do
@@ -215,12 +236,14 @@ defmodule Hub.StatsShareTest do
     assert %{"taken" => 1, "answered" => 0, "unanswered" => 1, "median_answer_s" => nil} =
              share["harnesses"]["amp"]
 
-    assert {text, 0} = hub(["stats"])
-    assert text =~ ~r/claude +5 taken, 2 answered, 3 unanswered, median 10 s/
+    assert {text, 0} = hub(["stats", "--full"])
+    assert text =~ ~r/\nClaude Code +5 +2 +3 +10 s\n/
   end
 
   test "neither output names anything of this machine", %{now: now} do
     ledger(now)
+    # from before the window: in the line on all time alone
+    call(9, to_name: name("claude"), inserted_at: later(now, -30 * 86_400), status: "expired")
     # what the marks are for: the plain summary is full of them
     assert {plain, 0} = hub(["stats", "--days", "7", "--json"])
     assert plain =~ @mark
@@ -241,12 +264,14 @@ defmodule Hub.StatsShareTest do
              failed names sessions harnesses claude amp other under_10s 10s_to_5min over_5min
              taken unanswered median_answer_s
              not_taken median_s p90_s answer under_1min 1_to_10min 10_to_60min over_1h not_answered
-             lines shown waking quiet date)
+             lines shown waking quiet date all_time since messages)
              )
 
     for text <- json |> JSON.decode!() |> texts(), do: assert({:ok, _} = Date.from_iso8601(text))
 
-    assert text =~ "**Agent hub, the last 7 days**"
+    assert text =~
+             ~r/^\*\*Agent hub, the last 7 days\*\*\n\nAll time, since \d{4}-\d\d-\d\d: 14 messages, 7 of them requests, 4 of those answered\.\n\n- 6 requests/
+
     assert text =~ "- 6 requests: 4 answered, 1 open, 0 expired, 0 cancelled, 1 failed\n"
     assert text =~ "| Claude Code | 4 | 4 s | 6 min 40 s | 2 | 0 | 1 | 1 |\n"
     assert text =~ "| other | 1 | 1 s | 1 s | 1 | 0 | 0 | 0 |\n"
@@ -257,6 +282,11 @@ defmodule Hub.StatsShareTest do
     assert [_, table] = String.split(text, "| Day | Requests | Answered |\n| :-- | --: | --: |\n")
     assert table =~ ~r/\A\| \d{4}-\d\d-\d\d \| 1 \| 1 \|\n/
     assert %{"days" => [%{"requests" => 0} | _]} = JSON.decode!(json)
+
+    # a hub from before that line sends nothing for it
+    Hub.Test.Helpers.compile_client!(Path.expand("../../priv/hub/hub.exs", __DIR__))
+    older = json |> JSON.decode!() |> Map.delete("all_time") |> HubStats.shared()
+    assert older =~ "**Agent hub, the last 7 days**\n\n- 6 requests: "
   end
 
   defp keys(%{} = map), do: Enum.flat_map(map, fn {k, v} -> [k | keys(v)] end)

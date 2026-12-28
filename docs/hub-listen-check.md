@@ -139,9 +139,9 @@ hub's socket, normally in the [data folder](hub-reference.md#install).
 7. **What it costs.** A turn of tool calls with no delivery adds no line to the log and
    leaves the `hub/rearm` folder empty.
 
-Afterwards, `hub stats` has a "taken" section: how many requests were taken, how many of
-those late, and how many of the late ones while the callee was active on the hub, by kind of
-session. The section says how many minutes count as late. With the entries in, late requests
+Afterwards, `hub stats --full` has "Late Pickup By Kind Of Session": how many requests were
+taken, how many of those late, and how many of the late ones while the callee was busy on the
+hub. The legend says how many minutes count as late. With the entries in, late requests
 to Claude Code sessions that were busy in a long turn become rare.
 
 Two things nobody knows yet; what you see is worth writing down:

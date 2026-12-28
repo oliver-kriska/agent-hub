@@ -30,7 +30,8 @@ defmodule Hub.Usage do
   @doc """
   The three parts. `calls` are the window's rows as `Hub.Stats` reads them, `shown` the time
   each line was shown and `taken` the time each request was first taken, by call id. `opts`:
-  `now`, `since`, `after_minutes`, `no_answer_needed` (request ids), `log_dir` (nil: no log is kept).
+  `now`, `since`, `after_minutes`, `old_before` (an open request asked before it is in
+  `Hub.Stats`' `open_old`), `no_answer_needed` (request ids), `log_dir` (nil: no log is kept).
   """
   def parts(calls, shown, taken, opts) do
     {lines, requests} = Enum.split_with(calls, &(&1.status == "said"))
@@ -203,7 +204,8 @@ defmodule Hub.Usage do
   # hold, and no request of its own made for it (`parent_call_id`). A note is no sign: only the
   # caller can write one. Kept when that lasted `after_minutes` or more, by how it stands now:
   # `still` silent and open, `later` (a sign came after all), or `closed` without any.
-  defp silent(requests, taken, events, %{after_minutes: minutes, now: now}) do
+  # `open_old`: it is also one of the requests open for long, so that a page need not name it twice.
+  defp silent(requests, taken, events, %{after_minutes: minutes, now: now, old_before: old}) do
     signs =
       ((events["progress"] || []) ++ (events["held"] || []))
       |> Enum.map(&{&1.call_id, &1.at})
@@ -230,7 +232,8 @@ defmodule Hub.Usage do
         call_id: c.id,
         from: c.from_name,
         to: c.to_name,
-        silent_s: Stats.span(at, until)
+        silent_s: Stats.span(at, until),
+        open_old: c.status in Call.open_statuses() and DateTime.compare(c.inserted_at, old) == :lt
       }
     end
     |> Enum.filter(&(&1.silent_s >= minutes * 60))
@@ -247,6 +250,8 @@ defmodule Hub.Usage do
     %{
       total: length(rows),
       still: by[:still] || 0,
+      # counted before the list is cut
+      still_not_old: Enum.count(rows, &(&1.kind == :still and not &1.open_old)),
       later: by[:later] || 0,
       closed: by[:closed] || 0,
       calls: unanswered |> Enum.take(@listed) |> Enum.map(&%{&1 | silent_s: round(&1.silent_s)}),
@@ -302,8 +307,9 @@ defmodule Hub.Usage do
   defp refused(events),
     do: %{total: length(events), by_reason: Enum.frequencies_by(events, &(&1.reason || "other"))}
 
-  # calls that met a problem on their way, there or back, by the last one; `not_over`: the
-  # request, or its answer, has still not arrived
+  # calls that met a problem on their way, there or back, by the last one; `not_over`: not taken
+  # yet, or closed with an end (an answer, a failure, an expiry) its asker has not been given.
+  # The others were taken or closed since: one cancelled before anyone took it never arrived.
   defp delivery_problems(requests) do
     requests
     |> Enum.flat_map(fn c ->

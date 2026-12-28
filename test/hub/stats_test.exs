@@ -9,7 +9,14 @@ defmodule Hub.StatsTest do
   alias Hub.{Call, Endpoint, Event}
 
   @client Hub.Test.Helpers.client()
-  @clean [{"HUB_NAME", nil}, {"REX_BLOCK", nil}, {"REX_SESSION", nil}, {"REX_SERVER", nil}]
+  @clean [
+    {"HUB_NAME", nil},
+    {"REX_BLOCK", nil},
+    {"REX_SESSION", nil},
+    {"REX_SERVER", nil},
+    {"HUB_TAIL_COLUMNS", nil},
+    {"NO_COLOR", nil}
+  ]
   @body "SECRET-BODY-TEXT"
 
   setup do
@@ -55,12 +62,15 @@ defmodule Hub.StatsTest do
     })
   end
 
-  defp hub(args, socket \\ Hub.Socket.socket_path()),
+  defp hub(args, socket \\ Hub.Socket.socket_path(), env \\ []),
     do:
       System.cmd("elixir", [@client, "--socket", socket | args],
-        env: @clean,
+        env: Enum.uniq_by(env ++ @clean, &elem(&1, 0)),
         stderr_to_stdout: true
       )
+
+  # a page's text without its line breaks: where a long row goes on is not what is tested
+  defp flat(text), do: text |> String.split() |> Enum.join(" ")
 
   defp connect,
     do:
@@ -520,6 +530,134 @@ defmodule Hub.StatsTest do
     end
   end
 
+  describe "since the first message" do
+    defp event(kind, at) do
+      Hub.repo().insert!(%Event{
+        kind: kind,
+        sender_kind: "session",
+        sender_principal: "boss",
+        body: @body,
+        inserted_at: at
+      })
+    end
+
+    # noon on the local day `back` days before `today`
+    defp noon(today, back) do
+      day = Date.add(today, -back)
+      {Date.to_iso8601(day), day |> NaiveDateTime.new!(~T[12:00:00.000000]) |> utc()}
+    end
+
+    defp utc(local) do
+      [at | _] = local |> NaiveDateTime.to_erl() |> :calendar.local_time_to_universal_time_dst()
+      at |> NaiveDateTime.from_erl!({0, 6}) |> DateTime.from_naive!("Etc/UTC")
+    end
+
+    # noon today: the same day for the ledger's rows and for the count, whatever the clock says
+    defp today do
+      {day, _} = :calendar.local_time()
+      day = Date.from_erl!(day)
+      {day, day |> noon(0) |> elem(1)}
+    end
+
+    test "every message once, by kind and by day, however old" do
+      {today, now} = today()
+      {first, t} = noon(today, 200)
+      row(inserted_at: t, status: "answered", answered_at: t)
+      # the one that was told is a session of the ledger too, and the first
+      row(inserted_at: t, status: "said", to_session: "claude:s-2")
+      event("answered", t)
+      {busy, t2} = noon(today, 5)
+      for _ <- 1..3, do: row(inserted_at: t2, from_session: "claude:s-1")
+      row(inserted_at: t2, status: "said", to_session: "claude:s-2", from_session: "claude:s-1")
+      event("note", t2)
+      event("posted", t2)
+      # what the hub writes about them is no message
+      for kind <- ~w(request delivered line line_shown note_shown), do: event(kind, t2)
+      # a minute before midnight is still that day
+      late = Date.add(today, -3)
+      row(inserted_at: late |> NaiveDateTime.new!(~T[23:59:00.000000]) |> utc())
+
+      all = Hub.Stats.all_time(now)
+
+      assert %{messages: 10, requests: 5, answered: 1, answers: 1} = all
+      assert %{lines: 2, notes: 1, posts: 1, active_days: 3, per_active_day: 3} = all
+      assert %{since: ^first, days: 201, busiest: %{day: ^busy, messages: 6}} = all
+      assert %{sessions: 2, sessions_since: ^first} = all
+      assert is_integer(all.ledger_bytes) and all.ledger_bytes > 0
+
+      assert length(all.recent) == 14
+      late = Date.to_iso8601(late)
+
+      assert [%{day: ^busy, messages: 6}, %{day: ^late, messages: 1}] =
+               Enum.reject(all.recent, &(&1.messages == 0))
+
+      assert List.last(all.recent).day == Date.to_iso8601(today)
+
+      # the window does not matter, and what the calls say goes nowhere
+      summary = Hub.Stats.summary(%{days: 1})
+      assert %{all_time: %{messages: 10}, requests: %{total: 0}} = summary
+      refute inspect(summary) =~ @body
+    end
+
+    test "of days with as many messages the first is the busiest" do
+      {today, now} = today()
+      for back <- [3, 9, 6], _ <- 1..2, do: event("note", today |> noon(back) |> elem(1))
+      {first, _} = noon(today, 9)
+      assert %{busiest: %{day: ^first, messages: 2}} = Hub.Stats.all_time(now)
+    end
+
+    test "the sum is that of its parts, whatever is written while they are read" do
+      event("note", ago(60))
+      parent = self()
+      id = {__MODULE__, make_ref()}
+
+      # after each query on the ledger, a line and a note
+      write = fn _, _, meta, _ ->
+        if self() == parent and meta.query =~ ~r/FROM "?hub_(calls|events)/ do
+          row(status: "said")
+          event("note", ago(0))
+        end
+      end
+
+      :telemetry.attach(id, [:hub, :repo, :query], write, nil)
+      on_exit(fn -> :telemetry.detach(id) end)
+      all = Hub.Stats.all_time(DateTime.utc_now())
+      share = Hub.Stats.share(%{}).all_time
+      :telemetry.detach(id)
+
+      sum = &(&1.requests + &1.answers + &1.lines + &1.notes + &1.posts)
+      assert all.messages == sum.(all) and all.messages == 1
+      assert %{requests: 0, answered: 0, messages: n} = share
+      assert n > 1
+    end
+
+    test "an empty ledger" do
+      assert %{since: nil, days: 0, messages: 0, busiest: nil, per_active_day: nil} =
+               all = Hub.Stats.all_time(DateTime.utc_now())
+
+      assert %{sessions: 0, sessions_since: nil} = all
+      {out, 0} = hub(["stats"])
+      assert out =~ "\nNeeds Attention\n"
+      assert out =~ "\nNothing: no request is stuck, no mail waits unheard, nothing failed.\n"
+    end
+
+    test "its counts read indexes alone, never a call's row and its text" do
+      {_, queries} =
+        Hub.Test.QueryPlans.capture(fn -> Hub.Stats.all_time(DateTime.utc_now()) end)
+
+      reads = Enum.filter(queries, &(&1.sql =~ ~r/hub_(calls|events)/))
+      assert length(reads) == 2
+
+      # h0, h1, …: how the statements call the two tables; one row by its id is no scan
+      for q <- reads,
+          line <- Hub.Test.QueryPlans.plan(q),
+          line =~ ~r/^(SCAN|SEARCH) (TABLE )?h/ do
+        assert line =~ ~r/USING COVERING INDEX|INTEGER PRIMARY KEY \(rowid=\?\)/,
+               q.sql <> "\n" <> line
+      end
+    end
+  end
+
   describe "names taken again and again" do
     # the claims counted in memory outlive a test's database
     setup do
@@ -598,9 +736,16 @@ defmodule Hub.StatsTest do
       for i <- 1..12, do: reclaimed("r-print", i * 60)
       {out, 0} = hub(["stats"])
 
+      assert flat(out) =~
+               "! 12 sessions took one folder name in an hour: r-print"
+
+      {out, 0} = hub(["stats", "--full"])
+
       assert out =~
-               "folder names taken again more than 10 times in the last hour: 1\n" <>
-                 "  r-print (antigravity): 12 times"
+               "\nFolder names taken by new sessions more than 10 times in the last hour: 1\n" <>
+                 "Name     Harness      Times\n"
+
+      assert out =~ "\nr-print  Antigravity     12\n"
     end
   end
 
@@ -651,28 +796,58 @@ defmodule Hub.StatsTest do
       day()
       {out, 0} = hub(["stats"])
 
-      assert out =~ ~r/^hub stats for .+: the last 1 day \(since /
+      assert out =~ ~r/^Hub Stats \(.+\)\n\S+\nPeriod: +the last 24 h \(since /
+
+      # 5 requests, 2 lines, a note, and no answer's event in this ledger
+      assert out =~
+               ~r/\nMessages: +8 +5 requests, 0 answers, 2 lines, 1 note,\s+0 channel posts\n/
 
       assert out =~
-               "requests  5: 1 answered, 2 open (1 not delivered), 1 expired, 1 cancelled, 0 failed"
+               ~r/\nRequests: +5 +1 answered, 2 open \(1 not taken yet\), 1 expired,\s+1 cancelled\n/
 
-      assert out =~ "lines     2: 1 shown, 1 not shown"
-      assert out =~ "\n  quiet   0 shown: median none, worst none\n"
-      assert out =~ "\n  waking  1 shown: median 3 s, worst 3 s\n"
-      assert out =~ ~r/\n  claude +4: under 10 s 1, 10 s to 5 min 0, over 5 min 1, not yet 2/
-      assert out =~ "open calls asked more than 60 min ago: 1"
-      assert out =~ "requests with 10 delivery attempts or more: 1"
-      assert out =~ ~r/call \d+  boss -> a  pending  12 attempt\(s\)/
+      assert out =~ ~r/\nAnswered: +\S+  20.0%\n/
+      assert out =~ ~r/\nPickup time: +median 5 s, 90% within 6 min 40 s\n/
+
+      assert out =~
+               ~r/\nAnswer time: +1 answered: under 1 min 100%, under 10 min 100%, under 1 h 100%\n/
+
+      assert out =~ ~r/\nAll Time \(since \d{4}-\d\d-\d\d, [45] days\)\n/
+      assert out =~ ~r/\nClaude Code +4 +1 \(25%\) +1 +1 +30 s\n/
+      assert out =~ ~r/\nAmp +1 +0 \(0%\) +0 +0 +-\n/
+
+      assert out =~
+               ~r/\n!     1  request open for more than 60 min:\n         \d+  boss -> w  taken, not answered, asked 2 h 0 min ago\n/
+
+      assert out =~ "\n      1  request expired without an answer (1 never taken)\n"
       refute out =~ @body
-      assert out =~ "not answered 4"
-      assert out =~ ~r/names +\d+ known: \d+ connected now, \d+ not connected/
+      # one screen, and nothing a file or a pipe should not get
+      lines = String.split(out, "\n")
+      assert length(lines) < 50
+      assert Enum.all?(lines, &(String.length(&1) <= 80))
+      refute out =~ "\e"
+
+      {out, 0} = hub(["stats", "--full"])
+      assert out =~ ~r/\nSaid: +2 +1 shown, 1 not shown\n/
+      assert out =~ ~r/\nquiet +0 +none +none\n/
+      assert out =~ ~r/\nwaking +1 +3 s +3 s\n/
+      assert out =~ ~r/\nClaude Code +1 +0 +1 +2\n/
+      assert out =~ "\nRequests open for more than 60 min: 1\n"
+      assert out =~ "\nRequests with 10 delivery attempts or more: 1\n"
+      assert out =~ ~r/\n\d+ +boss +a +pending +12 +\d.* ago\n/
+      assert out =~ ~r/\nnot answered +\S+ +4 +80.0%\n/
+
+      assert flat(out) =~
+               ~r/Names: \d+ known, \d+ connected now, \d+ not connected \(\d+ not seen for 7 days\)/
+
+      refute out =~ @body
 
       # the thresholds printed are the hub's, as it used them
       {out, 0} = hub(["stats", "--older", "30"])
-      assert out =~ "open calls asked more than 30 min ago: 2"
+      assert out =~ "\n!     2  requests open for more than 30 min:\n"
 
       {json, 0} = hub(["stats", "--json", "--days", "4", "--attempts", "13"])
       s = JSON.decode!(json)
+      assert %{"messages" => 9, "requests" => 6, "answered" => 2} = s["all_time"]
       assert s["requests"]["total"] == 6
       assert s["retried"]["calls"] == []
     end
@@ -691,30 +866,57 @@ defmodule Hub.StatsTest do
       assert since == DateTime.to_iso8601(at)
 
       {out, 0} = hub(["stats", "--since", "00:00", "--by", "day"])
-      assert out =~ ~r/^hub stats by day for .+: since 00:00:00\n/
+      assert out =~ ~r/^Hub Stats By Day \(.+\)\n\S+\nPeriod: +since 00:00\n/
     end
 
     test "stats prints the requests taken late, by kind of session" do
       taken_ledger()
-      {out, 0} = hub(["stats"])
+      {out, 0} = hub(["stats", "--full"])
 
-      assert out =~
-               "taken     7 requests: 3 late, 2 of them while the callee was active on the hub; " <>
-                 "ask to taken: median 30 s, 90th percentile 20 min 0 s"
-
-      assert out =~
-               "  (late: taken more than 5 min after the ask; active: it asked, answered or " <>
-                 "said something meanwhile)"
-
-      assert out =~
-               "  Claude Code  3: 2 late (1 active), median 6 min 40 s, 90th percentile 15 min 0 s"
-
-      assert out =~ "  Codex inbox  1: 1 late (1 active)"
+      assert out =~ ~r/\nSession +Taken +Late +Busy +Median +90% within\n/
+      assert out =~ ~r/\nClaude Code +3 +2 +1 +6 min 40 s +15 min 0 s\n/
+      assert out =~ ~r/\nCodex inbox +1 +1 +1 +20 min 0 s +20 min 0 s\n/
+      assert out =~ ~r/\nAll +7 +3 +2 +30 s +20 min 0 s\n/
+      assert flat(out) =~ "Late: taken more than 5 min after the ask."
       refute out =~ @body
       {json, 0} = hub(["stats", "--json"])
 
       assert %{"taken" => 7, "by_kind" => %{"codex_push" => %{"taken" => 1}}} =
                JSON.decode!(json)["taken"]
+    end
+
+    test "at a terminal: colours, not with NO_COLOR; a locale without UTF-8 gets ASCII" do
+      day()
+      page = fn env -> hub(["stats"], Hub.Socket.socket_path(), env) |> elem(0) end
+      utf8 = [{"LC_ALL", nil}, {"LC_CTYPE", nil}, {"LANG", "sk_SK.UTF-8"}, {"NO_COLOR", nil}]
+
+      piped = page.([{"HUB_TAIL_COLUMNS", nil} | utf8])
+      assert piped =~ "═" and piped =~ "─" and piped =~ "█" and piped =~ "░"
+      refute piped =~ "\e"
+
+      tty = page.([{"HUB_TAIL_COLUMNS", "80"} | utf8])
+      assert tty =~ "\e[1mHub Stats (" and tty =~ "\e[32m█"
+      # the same page but for its colours, and how long ago a thing was
+      plain = &String.replace(&1, ~r/\e\[\d+m|\(since \d.*|asked .* ago/, "")
+      assert plain.(tty) == plain.(piped)
+
+      # LC_CTYPE goes before LANG
+      assert page.([{"LC_CTYPE", "C"} | List.delete_at(utf8, 1)]) =~ "\n====="
+
+      refute page.([{"HUB_TAIL_COLUMNS", "80"}, {"NO_COLOR", "1"} | List.delete_at(utf8, 3)]) =~
+               "\e"
+
+      # LC_ALL goes before LANG
+      ascii = page.([{"HUB_TAIL_COLUMNS", nil}, {"LC_ALL", "C"} | tl(utf8)])
+      assert ascii =~ "\n=====" and ascii =~ "\n-----" and ascii =~ ~r/Answered: +#+\.+  20\.0%/
+      assert String.printable?(ascii) and byte_size(ascii) == String.length(ascii)
+    end
+
+    test "--full is the page with every number: not with --by, --share or --json" do
+      for args <- [["--by", "day"], ["--share"], ["--json"]] do
+        assert {out, 2} = hub(["stats", "--full" | args])
+        assert out =~ "stats --full is the page with every number"
+      end
     end
 
     test "an option out of range: the hub's reason, exit 1" do

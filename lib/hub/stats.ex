@@ -26,6 +26,7 @@ defmodule Hub.Stats do
   - `directory`: names known, online, offline, and offline names unseen for 7 days;
   - `reclaimed_often`: folder names taken again more than 10 times in the last hour
     (`reclaimed_often/1`), with their harness;
+  - `all_time`: how much the hub was used since its first message (`all_time/1`);
   and how the hub is used, from `Hub.Usage`: `used` (how often, per day and name), `ignored`
   (what got no reaction within `overdue_minutes`) and `trouble` (failed, refused, crashed).
 
@@ -214,11 +215,12 @@ defmodule Hub.Stats do
       line_delay: line_delay(lines, shown, quiet_ids(since)),
       taken: taken(requests, how),
       open_old: open_old(now, o.older_minutes),
-      retried: retried(since, o.attempts),
+      retried: retried(since, o.attempts, now),
       unheard: unheard(),
       directory: directory(now),
       reminders: reminders(since),
-      reclaimed_often: %{over_per_hour: @reclaims_per_hour, names: reclaimed_often(now)}
+      reclaimed_often: %{over_per_hour: @reclaims_per_hour, names: reclaimed_often(now)},
+      all_time: all_time(now)
     }
     |> Map.merge(usage)
   end
@@ -237,7 +239,9 @@ defmodule Hub.Stats do
   - `harnesses`: by the callee's harness, the requests, how long until they were taken, and the
     median and 90th percentile of it; `answer`: the same from there to the answer;
   - `lines`: how many, and for waking and quiet ones the median until shown;
-  - `days`: for each local day the requests asked on it, and how many of them are answered.
+  - `days`: for each local day the requests asked on it, and how many of them are answered;
+  - `all_time`: since the first message, whatever the window: that day, the messages, the
+    requests and how many of them are answered.
   """
   def share(opts \\ %{}) do
     %{opts: o, now: now, since: since, requests: requests, lines: lines} = read = read(opts)
@@ -278,9 +282,13 @@ defmodule Hub.Stats do
         waking: Map.take(delay["waking"], [:shown, :median_s]),
         quiet: Map.take(delay["quiet"], [:shown, :median_s])
       },
-      days: per_day(requests, period)
+      days: per_day(requests, period),
+      all_time: shared_all_time(all_time(now))
     }
   end
+
+  defp shared_all_time(a),
+    do: %{since: a.since, messages: a.messages, requests: a.requests, answered: a.answered}
 
   @shared_harnesses ~w(claude amp codex antigravity opencode cli)
 
@@ -355,6 +363,7 @@ defmodule Hub.Stats do
         since: since,
         no_answer_needed: no_answer_needed,
         after_minutes: o.overdue_minutes,
+        old_before: old_before(now, o.older_minutes),
         log_dir: Map.get_lazy(o, :log_dir, &Hub.LogFile.kept_in/0)
       })
 
@@ -413,6 +422,107 @@ defmodule Hub.Stats do
       end)
 
     Map.merge(%{sent: map_size(rows), answered: 0, sign: 0, open: 0, closed: 0}, ends)
+  end
+
+  # the last days `all_time/1` gives one by one
+  @recent_days 14
+
+  # One statement, so one state of the ledger: of a message written between two of them the
+  # sum would know and its part not.
+  @ever """
+  SELECT 'status', status, NULL, count(*) FROM hub_calls GROUP BY status
+  UNION ALL
+  SELECT 'call', NULL, date(inserted_at, 'localtime'), count(*) FROM hub_calls GROUP BY 3
+  UNION ALL
+  SELECT kind, NULL, date(inserted_at, 'localtime'), count(*) FROM hub_events
+  WHERE kind IN ('answered', 'note', 'posted') GROUP BY kind, 3
+  """
+
+  @doc """
+  How much the hub was used since its first message, whatever the window. The ledger loses no
+  call and no event, so this is all of it. A message is a request, an answer, a line, a note or
+  a channel post, each counted once.
+  - `since`: the local day of the first one (nil: none yet), `days` from it to today, and
+    `active_days`, those with a message;
+  - `messages`, and what they are: `requests` (`answered`: how many of them are), `answers`,
+    `lines`, `notes`, `posts`;
+  - `busiest`: the day with most messages; `per_active_day`: their median over the active days;
+    `recent`: for each of the last #{@recent_days} days how many;
+  - `sessions`: how many are recorded on either end of a call, which does not say that they took
+    it; known only from `sessions_since` on (the ledger's calls before it name none);
+  - `ledger_bytes`: the database's size.
+
+  Each count is read from an index alone, never a call's row, which holds its text.
+  """
+  def all_time(now) do
+    rows = repo().query!(@ever).rows
+    by_status = for ["status", status, _, n] <- rows, into: %{}, do: {status, n}
+    calls = by_status |> Map.values() |> Enum.sum()
+    lines = Map.get(by_status, "said", 0)
+    dated = for [kind, _, day, n] <- rows, kind != "status", do: {kind, day, n}
+
+    sum_by = fn at ->
+      Enum.reduce(dated, %{}, fn {_, _, n} = row, acc ->
+        Map.update(acc, elem(row, at), n, &(&1 + n))
+      end)
+    end
+
+    {by_kind, by_day} = {sum_by.(0), sum_by.(1)}
+
+    today = now |> Hub.Usage.local_day() |> Date.from_iso8601!()
+    since = by_day |> Map.keys() |> Enum.min(fn -> nil end)
+
+    Map.merge(sessions_ever(), %{
+      since: since,
+      days: if(since, do: max(Date.diff(today, Date.from_iso8601!(since)) + 1, 1), else: 0),
+      active_days: map_size(by_day),
+      messages: by_day |> Map.values() |> Enum.sum(),
+      requests: calls - lines,
+      answered: Map.get(by_status, "answered", 0),
+      answers: Map.get(by_kind, "answered", 0),
+      lines: lines,
+      notes: Map.get(by_kind, "note", 0),
+      posts: Map.get(by_kind, "posted", 0),
+      busiest: busiest(by_day),
+      per_active_day: by_day |> Map.values() |> Enum.sort() |> percentile(50),
+      recent:
+        for back <- (@recent_days - 1)..0//-1 do
+          day = today |> Date.add(-back) |> Date.to_iso8601()
+          %{day: day, messages: Map.get(by_day, day, 0)}
+        end,
+      ledger_bytes: ledger_bytes()
+    })
+  end
+
+  # the earliest of them when several days had as many
+  defp busiest(by_day) when map_size(by_day) == 0, do: nil
+
+  defp busiest(by_day) do
+    {day, n} = Enum.min_by(by_day, fn {day, n} -> {-n, day} end)
+    %{day: day, messages: n}
+  end
+
+  # `+id`: a plain min(id) walks the calls themselves, texts and all, up to the first with a
+  # session; this reads the index
+  defp sessions_ever do
+    [[sessions, first]] =
+      repo().query!("""
+      SELECT (SELECT count(*) FROM (
+                SELECT from_session FROM hub_calls WHERE from_session IS NOT NULL
+                UNION SELECT to_session FROM hub_calls WHERE to_session IS NOT NULL)),
+             (SELECT inserted_at FROM hub_calls WHERE id = (SELECT min(id) FROM (
+                SELECT min(+id) AS id FROM hub_calls WHERE from_session IS NOT NULL
+                UNION ALL SELECT min(+id) FROM hub_calls WHERE to_session IS NOT NULL)))
+      """).rows
+
+    %{sessions: sessions, sessions_since: first && Hub.Usage.local_day(to_datetime(first))}
+  end
+
+  defp ledger_bytes do
+    [[bytes]] =
+      repo().query!("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()").rows
+
+    bytes
   end
 
   @doc "How many times in an hour a name may be taken again before `reclaimed_often/1` names it."
@@ -749,8 +859,11 @@ defmodule Hub.Stats do
 
   # -- whatever their age ----------------------------------------------------------------------
 
+  # an open request asked before this is one of `open_old`
+  defp old_before(now, minutes), do: DateTime.add(now, -minutes * 60, :second)
+
   defp open_old(now, minutes) do
-    before = DateTime.add(now, -minutes * 60, :second)
+    before = old_before(now, minutes)
 
     query =
       from c in Call,
@@ -759,14 +872,14 @@ defmodule Hub.Stats do
     listed(query, now, asc: :id)
   end
 
-  defp retried(since, attempts) do
+  defp retried(since, attempts, now) do
     query =
       from c in Call,
         where:
           c.status != "said" and c.attempts >= ^attempts and
             (c.status in ^Call.open_statuses() or c.inserted_at >= ^since)
 
-    listed(query, nil, desc: :attempts, asc: :id)
+    listed(query, now, desc: :attempts, asc: :id)
   end
 
   defp listed(query, now, order) do
@@ -788,8 +901,10 @@ defmodule Hub.Stats do
           }
       )
       |> Enum.map(fn c ->
-        c = c |> Map.put(:held, c.held_at != nil) |> Map.delete(:held_at)
-        if now, do: Map.put(c, :age_s, age(c.asked_at, now)), else: c
+        c
+        |> Map.put(:held, c.held_at != nil)
+        |> Map.put(:age_s, age(c.asked_at, now))
+        |> Map.delete(:held_at)
       end)
 
     %{calls: calls, more: max(total - length(calls), 0)}
