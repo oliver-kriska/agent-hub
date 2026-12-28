@@ -89,6 +89,11 @@ failed=0
 # fails the check (and test/hub/worker_check_test.exs).
 table() {
   cat <<'EOF'
+# these read the whole tree for names it must not hold, so no changed path or module leads to
+# them: the gate went red on the first on 12-28, for a word in a test file
+*	test/hub/word_boundary_test.exs test/hub/name_boundary_test.exs test/hub/env_boundary_test.exs test/hub/command_boundary_test.exs
+# the tests that read a page under docs/: the commands and paths it names, and its sections
+docs/*	test/hub/docs_cli_drift_test.exs test/hub/ledger_import_test.exs test/hub/make_formula_test.exs test/hub/setup_test.exs
 # the sweep, agents and inbox read no hub table whole (an index lost, or a query that no
 # longer fits one): the gate went red on exactly this twice on 12-10
 lib/hub.ex lib/hub/tools.ex lib/hub/socket.ex lib/hub/schemas.ex lib/hub/presence.ex priv/repo/migrations/*	test/hub/ledger_plans_test.exs
@@ -102,7 +107,7 @@ rel/* script/release-*	test/hub/check_paths_test.exs test/hub/release_trial_test
 # the formula and the notices read rel/ files and the README's sections
 rel/make-formula.sh Formula/*	test/hub/make_formula_test.exs
 rel/install-notices.sh rel/notices/*	test/hub/install_notices_test.exs
-README.md	test/hub/install_notices_test.exs test/hub/make_formula_test.exs
+README.md	test/hub/install_notices_test.exs test/hub/make_formula_test.exs test/hub/docs_cli_drift_test.exs
 # the gate, the lock, the partitions and this script run in a fake checkout there
 script/gate.sh script/gate-lock.sh script/test-lock.sh script/test-partitions.sh script/test-partitions.times script/worker-check.sh	test/hub/gate_script_test.exs test/hub/worker_check_test.exs
 # a migration: the upgrade from older databases, and the tests that migrate one; the fixture

@@ -20,7 +20,9 @@ defmodule Hub.WorkerCheckTest do
   setup %{tmp_dir: tmp} do
     repo = Path.join(tmp, "repo")
     File.mkdir_p!(Path.join(repo, "script"))
-    File.cp!(@script, Path.join(repo, "script/worker-check.sh"))
+    # without the row that every changed file asks for: it would stand in each list below
+    every = Regex.replace(~r/^\*\t.*\n/m, File.read!(@script), "")
+    File.write!(Path.join(repo, "script/worker-check.sh"), every)
     File.write!(Path.join(repo, "script/test-lock.sh"), @fake_lock)
 
     # every test file the table names, so that the table check passes
@@ -135,6 +137,24 @@ defmodule Hub.WorkerCheckTest do
     assert out =~ "  test/hub/ledger_plans_test.exs  (table: "
     assert out =~ "  test/hub/upgrade_path_test.exs  (table: priv/repo/migrations/1_x.exs)"
     assert line(out, "run") =~ "test/hub/ledger_plans_test.exs"
+  end
+
+  test "a page under docs/ asks for the tests that read it; any file for those of the whole tree",
+       ctx do
+    File.cp!(@script, Path.join(ctx.repo, "script/worker-check.sh"))
+    git(ctx.repo, ["add", "script/worker-check.sh"])
+    commit(ctx.repo, "the script as it is")
+    git(ctx.repo, ["branch", "-f", "main", "HEAD"])
+
+    put(ctx.repo, "notes.txt", "x\n")
+    {0, out} = check(ctx)
+    assert out =~ "  test/hub/word_boundary_test.exs  (table: notes.txt)"
+    refute out =~ "docs_cli_drift_test.exs"
+
+    put(ctx.repo, "docs/a.md", "x\n")
+    {0, out} = check(ctx)
+    assert out =~ "  test/hub/ledger_import_test.exs  (table: docs/a.md)"
+    assert out =~ "  test/hub/docs_cli_drift_test.exs  (table: docs/a.md)"
   end
 
   test "a test file the table names that is not there fails the check", ctx do
