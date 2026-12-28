@@ -16,12 +16,26 @@ defmodule Hub.Release do
   @backups 2
   @missing "** FILE NOT FOUND **"
 
+  defmodule NotKept do
+    @moduledoc false
+    # a copy that must not be lost, and could not get a name that pruning does not know
+    defexception [:path, :reason]
+
+    def message(e),
+      do:
+        "#{e.path}, a copy that may be the only one of its ledger, could not be given a name of " <>
+          "its own (#{e.reason}). Move it somewhere else and keep it"
+  end
+
   @doc """
   Run pending migrations for every repo, creating the database's directory if needed. On a
   first install that directory is the data directory (HUB_HOME, else the user-data
   directory): it is created 0700. The database itself is made 0600 as well (it holds run
   prompts, answers and call bodies), since a data directory made by hand may be readable by
   others: created empty 0600 before the first migration, and chmodded again afterwards.
+
+  It makes no copy. While it migrates a database that is not new, `hub.db.upgrading` says that
+  no clean copy is known: stopped half way, the next start calls none the way back.
   """
   @spec migrate() :: :ok
   def migrate do
@@ -31,26 +45,74 @@ defmodule Hub.Release do
       db = repo.config() |> Keyword.fetch!(:database)
       db |> Path.dirname() |> mkdir_private!()
       private_db!(db)
-      {:ok, _, _} = Ecto.Migrator.with_repo(repo, &Ecto.Migrator.run(&1, :up, all: true))
+
+      {:ok, _, _} =
+        Ecto.Migrator.with_repo(
+          repo,
+          &migrate_by_hand(&1, db, [Ecto.Migrator.migrations_path(&1)])
+        )
+
       private_db!(db)
     end
 
     :ok
   end
 
+  @doc false
+  def migrate_by_hand(repo, db, paths, opts \\ []) do
+    statuses = Ecto.Migrator.migrations(repo, paths)
+    run = fn -> Ecto.Migrator.run(repo, paths, :up, [all: true] ++ opts) end
+
+    if List.keymember?(statuses, :up, 0) and List.keymember?(statuses, :down, 0) do
+      build = Hub.Build.current()
+      done!(mark_by_hand(repo, db, build))
+      run.()
+      done!(finished(db, build, fn -> rows_of(repo) end))
+    else
+      run.()
+    end
+  end
+
+  defp done!(:ok), do: :ok
+  defp done!({:error, line}), do: raise(line)
+
+  # A marker of this very database stays while the database holds a part of that upgrade: it may
+  # name the clean copy. With nothing applied since, the database may be another state of the
+  # ledger (`state/3`): the copy is then kept under a name of its own.
+  defp mark_by_hand(repo, db, build) do
+    fresh = unmarked(repo, db)
+
+    with {:ok, marked} <- marker(db),
+         state when state != :over <- state(marked, fresh.rows, db) do
+      if state in [:apart, :later] do
+        Enum.each(copies(marked), &leave_out!/1)
+        mark(db, build, fresh)
+      else
+        :ok
+      end
+    else
+      _ -> mark(db, build, fresh)
+    end
+  end
+
   @doc """
   Migrate the database when a release hub starts, before the app's own users of it start.
 
-  - Nothing pending: nothing is copied or written, nothing is said.
+  - Nothing pending: nothing is copied or written, nothing is said (but for a marker left by an
+    upgrade that stopped: it goes, and the copies it names are kept, see below; one that
+    cannot be read stays).
   - Pending migrations: first one consistent copy of the database beside it (SQLite
     `VACUUM INTO`, 0600), named by the build that last ran it
     (`hub.db.0.2.0-e6a6777.bak`; `schema-<newest migration>` before that was
     recorded). An older copy of that name is never overwritten: it moves to a name with its
     time (`hub.db.0.2.0-e6a6777.20261228-181101.bak`). After an attempt that stopped half way
-    the older one is the clean copy: it stays, and none is made (`hub.db.upgrading` names it
-    until an attempt has worked). Then the migrations run; once they have worked, only the
-    newest #{@backups} such copies are kept (the one to go back to and the one before), and one
-    line names those removed. The copy is logged too: a line before it is made and one naming
+    the older one is the clean copy: it stays, and none is made (`hub.db.upgrading` names it,
+    with the migrations the database had then, until an attempt has worked). With the clean one
+    gone, a copy is made as `hub.db.schema-<newest migration>.bak`, and no line calls that the
+    way back. So too when the marker cannot be read. Then the migrations run; once they have
+    worked, only the newest #{@backups} such copies are kept (the one to go back to and the one
+    before), and one line names those removed; none is when this start's copy is not a clean
+    one. The copy is logged too: a line before it is made and one naming
     it, made or kept, then the migrations' own lines. A new database gets one line naming it
     instead.
   - A copy that cannot be made (a full disk), or a database that cannot be opened:
@@ -65,7 +127,11 @@ defmodule Hub.Release do
     into a new one.
   - A migration that fails: `{:error, line}` naming it, what was applied before it (it is
     rolled back itself), where the copy is and how to go back to the version before.
-  - Only copies named as above are pruned; any other `hub.db.*.bak` is left alone.
+  - Only copies named as above are pruned; any other `hub.db.*.bak` is left alone. So is the
+    copy `hub.db.upgrading` names (or the two, once the clean one was gone) when the database is
+    another one, or another state of it, by then: it may be the only one of its ledger, and gets
+    a name of its own (`hub.db.<build>.<date>-<time>.unfinished.bak`). Where that cannot be
+    done: `{:error, line}`.
 
   On success the running build is recorded beside the database (`hub.db.build`), which
   names the next copy. Where it cannot be written, the older record goes and the start goes
@@ -135,30 +201,29 @@ defmodule Hub.Release do
           {:error,
            "the database #{db} has migration(s) #{Enum.join(unknown, ", ")} that this build " <>
              "(#{build}) does not have. If a newer version used it, start that version again, " <>
-             "or #{way_back(db, build)}. If it is a database of " <>
+             "or #{way_back(db, build, statuses)}. If it is a database of " <>
              "chief from before the hub was a project of its own, bring its ledger into a " <>
              "new one instead: move its data folder (#{Path.dirname(db)}) aside, then run " <>
              "`hub import-ledger --from DIR` with DIR that folder, before this hub starts."}
 
         pending == [] ->
-          finished(db, build)
+          finished(db, build, fn -> rows_of(repo) end)
 
         # a new database: nothing in it to keep, and one line instead of every migration's
         not Enum.any?(statuses, &match?({:up, _, _}, &1)) ->
           with :ok <- run_or_say(repo, pid, paths, db, build, pending, nil),
-               # one left by the database that was here before
-               :ok <- finished(db, build),
+               # one left by the database that was here before: this one has none of its rows
+               :ok <- finished(db, build, fn -> [] end),
                do: Logger.info("hubd: created the database at #{db}")
 
         true ->
-          applied = for {:up, version, _} <- statuses, do: version
-
           # older copies go only once the migration has worked: until then they may be
           # the way back
-          with {:ok, copy, earlier} <- backup(repo, db, build, from(db, statuses), applied),
-               :ok <- run_or_say(repo, pid, paths, db, build, earlier ++ pending, copy),
-               :ok <- finished(db, build),
-               do: prune_copies(db, copy)
+          with {:ok, {how, copy} = way, earlier} <- backup(repo, db, build, statuses),
+               :ok <- run_or_say(repo, pid, paths, db, build, earlier ++ pending, way),
+               :ok <- finished(db, build, fn -> rows_of(repo) end),
+               # an older one may be the clean copy, when this start's is not
+               do: if(how == :clean, do: prune_copies(db, copy), else: :ok)
       end
     after
       repo.put_dynamic_repo(previous)
@@ -250,16 +315,17 @@ defmodule Hub.Release do
 
   # Each migration runs in its own transaction: one that fails is rolled back, and those
   # before it stay. Which ones those are is read back from the database, not assumed.
-  defp run_or_say(repo, pid, paths, db, build, pending, copy) do
-    Ecto.Migrator.run(repo, paths, :up, all: true, dynamic_repo: pid, log: copy != nil && :info)
+  # `way`: `backup/4`'s, nil for a new database.
+  defp run_or_say(repo, pid, paths, db, build, pending, way) do
+    Ecto.Migrator.run(repo, paths, :up, all: true, dynamic_repo: pid, log: way != nil && :info)
     :ok
   rescue
-    e -> {:error, failed_line(repo, paths, db, build, pending, copy, e)}
+    e -> {:error, failed_line(repo, paths, db, build, pending, way, e)}
   end
 
   # The failing migration is the first pending one still down. When the database cannot be
   # read back, or none is (what failed came after them), the line says what is known.
-  defp failed_line(repo, paths, db, build, pending, copy, e) do
+  defp failed_line(repo, paths, db, build, pending, way, e) do
     statuses =
       try do
         Ecto.Migrator.migrations(repo, paths)
@@ -270,15 +336,20 @@ defmodule Hub.Release do
     case statuses &&
            Enum.split_with(Enum.sort(pending), &(&1 not in for({:down, v, _} <- statuses, do: v))) do
       {done, [failed | _]} ->
+        # as it was: a version from before may go on, and no copy is the only one. Not after a
+        # lock: another start may be at these migrations
+        if done == [] and match?({:clean, _}, way) and not (why(e) =~ ~r/busy|locked|timeout/i),
+          do: File.rm(db <> ".upgrading")
+
         name = Enum.find_value(statuses, fn {_, v, n} -> v == failed && n end)
-        line("migration #{failed} (#{name}) of #{build} failed", db, done, copy, e)
+        line("migration #{failed} (#{name}) of #{build} failed", db, done, way, e)
 
       {done, []} ->
-        line("migrating #{db} for #{build} failed after its migrations ran", db, done, copy, e)
+        line("migrating #{db} for #{build} failed after its migrations ran", db, done, way, e)
 
       nil ->
         "migrating #{db} for #{build} failed: #{why(e)}; what was applied could not be read " <>
-          "back#{if copy, do: "; the copy from before is #{copy}", else: ""}."
+          "back#{if way, do: "; a copy from before this start is #{elem(way, 1)}"}."
     end
   end
 
@@ -294,7 +365,7 @@ defmodule Hub.Release do
       |> List.first("")
       |> String.slice(0, 200)
 
-  defp line(what, db, done, copy, e) do
+  defp line(what, db, done, way, e) do
     changed =
       case done do
         [] -> "nothing in the database was changed"
@@ -302,16 +373,25 @@ defmodule Hub.Release do
       end
 
     back =
-      cond do
-        copy == nil ->
+      case {way, done} do
+        {nil, _} ->
           "no migration had run on it before: remove #{db} (with its -wal and -shm) to start over"
 
-        done == [] ->
-          "the version before can be started again; a copy from before is #{copy}"
+        # not "the version before can": an upgrade by hand may have stopped half way before this
+        {{_, copy}, []} ->
+          "a version that could start on it before still can; a copy from before is #{copy}"
 
-        true ->
+        {{:clean, copy}, _} ->
           "to start the version before again, first put back the copy from before, #{copy}, " <>
             "as #{db} (and remove its -wal and -shm)"
+
+        {{:unsure, copy}, _} ->
+          "the version before may start only on a copy from before them (one of #{db}.*.bak), and " <>
+            "it is not known which that is; #{copy} is the database as it was at this start"
+
+        {{{:late, clean}, copy}, _} ->
+          "the version before starts only on the copy from before them, #{clean}, which is gone " <>
+            "or was replaced; #{copy} is the database as it was at this start"
       end
 
     "#{what}: #{why(e)}; #{changed}; #{back}."
@@ -338,17 +418,51 @@ defmodule Hub.Release do
     end
   end
 
-  # For a build older than the database: its own copy when there is one, since another of them
-  # may be older still.
-  defp way_back(db, build) do
-    name = name_of(build)
-    copy = "#{db}.#{name}.bak"
+  # For a build older than the database: its own copies, since another build's may be older
+  # still, and of these only the ones this build starts on (one made after an upgrade stopped
+  # half way is not). Several: their times are said, as the newest may be of the wrong ledger.
+  defp way_back(db, build, statuses) do
+    known = for {_, version, name} <- statuses, name != @missing, do: version
 
-    if(name && File.regular?(copy),
-      do:
-        "put back the copy from before the upgrade, #{copy}, made #{made(copy)} (nothing later is in it),",
-      else: "restore a copy from before the upgrade (one of #{db}.*.bak)"
-    ) <> " as #{db} (and remove its -wal and -shm)"
+    mine =
+      for path <- copies_of(db, name_of(build)),
+          {:ok, rows} <- [rows_in(path)],
+          versions(rows) -- known == [],
+          do: path
+
+    case mine do
+      [] ->
+        "restore a copy from before the upgrade (one of #{db}.*.bak)"
+
+      [copy] ->
+        "put back the copy from before the upgrade, #{copy}, made #{made(copy)} (nothing later is in it),"
+
+      _ ->
+        "put back the copy from before the upgrade that has your calls (" <>
+          Enum.map_join(mine, "; ", &"#{&1}, made #{made(&1)}") <> "; nothing later is in each)"
+    end <> " as #{db} (and remove its -wal and -shm)"
+  end
+
+  # The copies named for a build, the newest first.
+  defp copies_of(_db, nil), do: []
+
+  defp copies_of(db, name) do
+    for file <- beside(db),
+        String.starts_with?(file, "#{Path.basename(db)}.#{name}."),
+        String.ends_with?(file, ".bak"),
+        path = Path.join(Path.dirname(db), file),
+        File.regular?(path) do
+      path
+    end
+    |> Enum.sort_by(&{mtime(&1), &1}, :desc)
+  end
+
+  # listed, not globbed: the data directory's path may hold glob characters
+  defp beside(db) do
+    case db |> Path.dirname() |> File.ls() do
+      {:ok, files} -> files
+      {:error, _} -> []
+    end
   end
 
   defp schema(statuses) do
@@ -378,27 +492,43 @@ defmodule Hub.Release do
       ours?(file |> String.replace_prefix(base, "") |> String.replace_suffix(".bak", ""))
   end
 
-  # The copy to go back to, made now unless an attempt stopped half way: `hub.db.upgrading` then
-  # names the clean one, from before it, and the database has migrations that one lacks (no hub
-  # has run on it since: the build before refuses it, this one had not started). With it come
-  # those migrations: the version before starts only on the copy then.
-  defp backup(repo, db, build, from, applied) do
-    marked = marked_copy(db)
+  # The copy to go back to: `{:ok, {way, copy}, earlier}`, with the migrations of the upgrade that
+  # the database holds already in `earlier`. `way`: `:clean`, COPY is from before them;
+  # `{:late, clean}`, the one from before them is gone and COPY is of the database as it is;
+  # `:unsure`, COPY is that too, and no copy is known to be from before them.
+  defp backup(repo, db, build, statuses) do
+    %{rows: rows} = fresh = unmarked(repo, db)
+    dest = "#{db}.#{from(db, statuses)}.bak"
+    # a name that says what it holds, whichever build made it
+    by_schema = "#{db}.#{schema(statuses)}.bak"
 
-    case marked && look(marked, applied) do
-      {:clean, since} ->
-        keep(marked, since)
+    case marker(db) do
+      :none ->
+        copy(repo, db, build, dest, fresh, [])
 
-      {:unreadable, reason} ->
-        {:error,
-         "the database #{db} was not migrated for #{build}: #{marked}, the copy from before an " <>
-           "upgrade that did not finish, cannot be read (#{reason}); nothing in the database was " <>
-           "changed. Move that file somewhere else and keep it, then #{again()}."}
+      {:error, reason} ->
+        Logger.warning(
+          "hubd: #{db}.upgrading cannot be read (#{reason}), so it is not known whether an " <>
+            "upgrade stopped half way"
+        )
 
-      _ ->
-        copy(repo, db, "#{db}.#{from}.bak", applied)
+        as_it_is(repo, db, build, fresh, by_schema, rows, [], :unsure)
+
+      {:ok, marked} ->
+        case state(marked, rows, db) do
+          :halfway -> go_on(repo, db, build, marked, by_schema, rows)
+          :over -> copy(repo, db, build, dest, fresh, [])
+          :apart -> copy(repo, db, build, dest, fresh, copies(marked))
+          :later -> later(repo, db, build, marked, by_schema, fresh)
+          :unsure -> as_it_is(repo, db, build, marked, by_schema, rows, copies(marked), :unsure)
+        end
     end
   rescue
+    e in NotKept ->
+      {:error,
+       "the database #{db} was not migrated for #{build}, and nothing in it was changed: " <>
+         "#{Exception.message(e)}, then #{again()}."}
+
     e in [
       DBConnection.ConnectionError,
       Exqlite.Error,
@@ -412,51 +542,204 @@ defmodule Hub.Release do
          "(#{room(db)}); then #{again()}. A version that could start on it before still can."}
   end
 
-  defp copy(repo, db, dest, applied) do
-    with {:unreadable, reason} <- look(dest, applied), do: set_aside!(dest, reason)
+  # A clean copy. `apart`: copies that may be of another ledger or state than the database.
+  defp copy(repo, db, build, dest, fresh, apart) do
+    aside(dest)
+    announce(db, dest)
+    # not inside the call: Logger skips its argument when info lines are off
+    said = vacuum_into!(repo, db, dest, fresh.rows, dest in apart)
+    Logger.info("hubd: " <> said)
+    Enum.each(apart -- [dest], &leave_out!/1)
+    with :ok <- mark(db, build, %{fresh | copy: dest}), do: {:ok, {:clean, dest}, []}
+  end
 
+  # What a marker says of the database now. The time is taken before the look: what another
+  # start applies after it is then never older than the marker, however long the copy takes.
+  defp unmarked(repo, db) do
+    at = now()
+    %{copy: nil, late: nil, at: at, build: recorded(db), rows: rows_of(repo)}
+  end
+
+  defp later(repo, db, build, marked, dest, fresh) do
+    # before the marker is written anew: a start that ends in between finds them named still
+    Enum.each(copies(marked) -- [dest], &leave_out!/1)
+    as_it_is(repo, db, build, fresh, dest, fresh.rows, copies(marked), :unsure)
+  end
+
+  # A copy of a database that may hold a part of an upgrade: kept, and not called clean.
+  defp as_it_is(repo, db, build, marked, dest, rows, apart, way) do
+    aside(dest)
+    announce(db, dest)
+    said = vacuum_into!(repo, db, dest, rows, dest in apart)
+    Logger.info("hubd: " <> said)
+
+    with :ok <- mark(db, build, %{marked | late: dest}),
+         do: {:ok, {way, dest}, versions(rows -- marked.rows)}
+  end
+
+  defp aside(dest) do
+    with true <- there?(dest), {:error, reason} <- rows_in(dest), do: set_aside!(dest, reason)
+  end
+
+  defp announce(db, dest) do
     Logger.info(
       "hubd: copying the database (up to #{megabytes(db)} MB) to #{dest} before migrating; " <>
         "the hub is up once that is done"
     )
-
-    # not inside the call: Logger skips its argument when info lines are off
-    said = vacuum_into!(repo, db, dest, applied)
-    Logger.info("hubd: " <> said)
-    mark!(db, dest)
-    {:ok, dest, []}
   end
 
-  defp keep(copy, since) do
-    Logger.info(
-      "hubd: kept the copy of #{made(copy)}, #{copy}, and made no new one: an upgrade " <>
-        "after it stopped half way"
-    )
+  # The database holds migrations of an upgrade that has not finished.
+  defp go_on(repo, db, build, marked, by_schema, rows) do
+    case there?(marked.copy) && rows_in(marked.copy) do
+      {:ok, found} when found == marked.rows ->
+        Logger.info(
+          "hubd: kept the copy of #{made(marked.copy)}, #{marked.copy}, and made no new one: " <>
+            "an upgrade after it stopped half way"
+        )
 
-    {:ok, copy, since}
+        {:ok, {:clean, marked.copy}, versions(rows -- marked.rows)}
+
+      {:error, reason} ->
+        {:error,
+         "the database #{db} was not migrated for #{build}: #{marked.copy}, the copy from before " <>
+           "an upgrade that did not finish, cannot be read (#{reason}); nothing in the database " <>
+           "was changed. Move that file somewhere else and keep it, then #{again()}."}
+
+      # moved away, or another copy in its place
+      other ->
+        Logger.warning(
+          "hubd: #{marked.copy}, the copy from before an upgrade that did not finish, is gone " <>
+            "or was replaced"
+        )
+
+        if other, do: leave_out!(marked.copy)
+        as_it_is(repo, db, build, marked, by_schema, rows, copies(marked), {:late, marked.copy})
+    end
   end
 
-  # Which copy is the one to go back to: written before the first migration of an upgrade, gone
-  # once they have all worked. Without it nothing is migrated.
-  defp mark!(db, copy) do
-    {path, text} = {db <> ".upgrading", Path.basename(copy) <> "\n"}
-    unless read_record(path) == {:ok, text}, do: write_record!(path, text)
+  # Whose marker it is. A database keeps its rows of schema_migrations, each with the time it
+  # was applied. `:apart`: another ledger, or a state from before the upgrade (put back, and
+  # maybe not from the marked copy). `:later`: one of these too, with migrations more than the
+  # marker has, so it may not be one the version before starts on. `:over`: a hub has run on the
+  # database since, one that knows no marker (a build record that is gone does not say so).
+  # `:unsure`: no clean copy is known.
+  defp state(marked, rows, db) do
+    since = rows -- marked.rows
+
+    cond do
+      not went_on?(marked, rows) and versions(rows) -- versions(marked.rows) != [] -> :later
+      not went_on?(marked, rows) -> :apart
+      marked.copy != nil and since == [] -> :apart
+      recorded(db) not in ["-", marked.build] -> :over
+      marked.copy == nil -> :unsure
+      true -> :halfway
+    end
   end
 
-  defp marked_copy(db) do
+  # What it has more than the marker says was applied after that was written. Older ones are not
+  # the upgrade's: a later state put back (or a clock that moved).
+  defp went_on?(marked, rows) do
+    marked.rows -- rows == [] and
+      Enum.all?(rows -- marked.rows, fn {_, at} -> at >= marked.at end)
+  end
+
+  defp copies(marked), do: Enum.reject([marked.copy, marked.late], &is_nil/1)
+
+  # the build record's line, "-" without one
+  defp recorded(db) do
+    with {:ok, text} <- read_record(db <> ".build"),
+         [build | _] <- String.split(text, "\n", trim: true) do
+      build
+    else
+      _ -> "-"
+    end
+  end
+
+  # `hub.db.upgrading`: which copy is the one to go back to, and what the database was then.
+  # Written before the first migration of an upgrade, gone once they have all worked. Without it
+  # nothing is migrated. A line each: the clean copy's name ("-": not known); a copy made since
+  # ("-": none); the time (UTC, as Ecto's rows have it); the build recorded then; and each
+  # migration applied then, its version and time.
+  defp mark(db, build, marked) do
+    [copy, late] = for path <- [marked.copy, marked.late], do: Path.basename(path || "-")
+    applied = Enum.map(marked.rows, fn {version, time} -> "#{version} #{time}" end)
+    text = Enum.map_join([copy, late, marked.at, marked.build | applied], &(&1 <> "\n"))
+    write_record!(db <> ".upgrading", text)
+  rescue
+    e in [File.Error, File.RenameError] ->
+      {:error,
+       "the database #{db} was not migrated for #{build}: #{db}.upgrading, which names the copy " <>
+         "to go back to, could not be written (#{why(e)}); nothing in the database was changed. " <>
+         "If something else has that name, move it away; if the disk is full, free some space; " <>
+         "then #{again()}."}
+  end
+
+  defp now, do: NaiveDateTime.utc_now(:second) |> NaiveDateTime.to_iso8601()
+
+  defp marker(db) do
     with {:ok, text} <- read_record(db <> ".upgrading"),
-         name = String.trim(text),
-         true <- copy_of?(db, name) do
-      Path.join(Path.dirname(db), name)
+         [copy, late, at, build | [_ | _] = applied] <- String.split(text, "\n", trim: true),
+         true <- Enum.all?([copy, late], &(&1 == "-" or copy_of?(db, &1))),
+         {:ok, _} <- NaiveDateTime.from_iso8601(at),
+         rows = Enum.map(applied, &marked_row/1),
+         false <- nil in rows do
+      [copy, late] =
+        for name <- [copy, late], do: if(name != "-", do: Path.join(Path.dirname(db), name))
+
+      {:ok, %{copy: copy, late: late, at: at, build: build, rows: rows}}
+    else
+      {:error, :enoent} -> :none
+      {:error, reason} when reason != :invalid_format -> {:error, :file.format_error(reason)}
+      _ -> {:error, "not as the hub writes it"}
+    end
+  end
+
+  defp marked_row(line) do
+    with [version, time] <- String.split(line, " ", parts: 2),
+         {version, ""} <- Integer.parse(version) do
+      {version, time}
     else
       _ -> nil
     end
   end
 
-  # Left there, it would make the next upgrade take this one's copy for the clean one.
-  defp finished(db, build) do
+  # Left there, the marker would make the next upgrade take this one's copy for the clean one.
+  # Its copies go out of pruning first, unless the database (`rows`: what it has) went on from
+  # them: they may be the only ones of what was there before a person replaced it. One that
+  # cannot be read stays, as a later version may write it in another form.
+  defp finished(db, build, rows) do
     path = db <> ".upgrading"
 
+    case marker(db) do
+      :none ->
+        :ok
+
+      {:ok, marked} ->
+        rows = rows.()
+
+        if not went_on?(marked, rows) or rows -- marked.rows == [],
+          do: Enum.each(copies(marked), &leave_out!/1)
+
+        unmark(path, build)
+
+      {:error, reason} ->
+        Logger.warning(
+          "hubd: #{path} cannot be read (#{reason}) and stays: a newer version may have written " <>
+            "it, for an upgrade that stopped half way. The next upgrade that migrates replaces it"
+        )
+    end
+  rescue
+    e in NotKept ->
+      {:error,
+       "#{Exception.message(e)}, then #{again()}. The database itself is ready for #{build}."}
+
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      {:error,
+       "what #{db} has applied could not be read (#{why(e)}), so #{db}.upgrading stays. The " <>
+         "database itself is ready for #{build}; #{again()}."}
+  end
+
+  defp unmark(path, build) do
     case File.rm(path) do
       gone when gone in [:ok, {:error, :enoent}] ->
         :ok
@@ -468,20 +751,36 @@ defmodule Hub.Release do
     end
   end
 
+  # A name that pruning does not know, for a copy that may be the only one of its ledger.
+  defp leave_out!(path) do
+    if there?(path) do
+      moved = unfinished(path)
+      move!(path, moved)
+
+      Logger.warning(
+        "hubd: #{path}, a copy from an upgrade that never finished, may be the only one of its " <>
+          "ledger: it is kept as #{moved}, and the hub never removes it. Delete it once you know " <>
+          "that you do not need it"
+      )
+    end
+  rescue
+    e in [File.Error, File.RenameError, File.LinkError] ->
+      reraise NotKept, [path: path, reason: why(e)], __STACKTRACE__
+  end
+
+  defp unfinished(path), do: dated(path, ".unfinished.bak")
+
+  defp dated(path, suffix),
+    do: free(String.replace_suffix(path, ".bak", made(path, ".%Y%m%d-%H%M%S")), suffix)
+
   # After a migration that worked: the copies `from/2` names beyond the newest `@backups`
   # (the one made for this start always among them) are removed, and one line names them.
   # Housekeeping only: nothing here stops the start (the migration has been committed).
   defp prune_copies(db, kept) do
-    # listed, not globbed: the data directory's path may hold glob characters
-    dir = Path.dirname(db)
-
     removed =
-      case File.ls(dir) do
-        {:ok, files} -> files
-        {:error, _} -> []
-      end
+      beside(db)
       |> Enum.filter(&copy_of?(db, &1))
-      |> Enum.map(&Path.join(dir, &1))
+      |> Enum.map(&Path.join(Path.dirname(db), &1))
       |> Enum.reject(&(Path.basename(&1) == Path.basename(kept)))
       # a file only: a folder or a link of that name is someone else's
       |> Enum.filter(&match?({:ok, %File.Stat{type: :regular}}, File.lstat(&1)))
@@ -523,36 +822,28 @@ defmodule Hub.Release do
     end
   end
 
-  # What is at a copy's name: `:none`, `{:clean, versions}` (it lacks these migrations, which
-  # the database has, and has no other), `:other` (any other state of a ledger, maybe of another
-  # one: a person can put one back or begin a new one), or `{:unreadable, reason}`.
-  defp look(path, applied) do
-    with true <- there?(path),
-         {:ok, versions} <- versions_in(path) do
-      case {applied -- versions, versions -- applied} do
-        {[_ | _] = since, []} -> {:clean, since}
-        _ -> :other
-      end
-    else
-      false -> :none
-      {:error, reason} -> {:unreadable, reason}
-    end
-  end
-
   defp there?(path), do: match?({:ok, _}, File.lstat(path))
 
-  defp versions_in(path) do
+  # What a database has applied: `{version, time}` for each migration, by version.
+  @applied "SELECT version, inserted_at FROM schema_migrations ORDER BY version"
+
+  defp rows_of(repo), do: rows(repo.query!(@applied).rows)
+
+  defp rows_in(path) do
     with {:ok, conn} <- Sqlite3.open(path, mode: :readonly) do
       try do
-        with {:ok, statement} <- Sqlite3.prepare(conn, "SELECT version FROM schema_migrations"),
+        with {:ok, statement} <- Sqlite3.prepare(conn, @applied),
              {:ok, rows} <- Sqlite3.fetch_all(conn, statement),
              :ok <- Sqlite3.release(conn, statement),
-             do: {:ok, List.flatten(rows)}
+             do: {:ok, rows(rows)}
       after
         Sqlite3.close(conn)
       end
     end
   end
+
+  defp rows(rows), do: for([version, time] <- rows, do: {version, time || "-"})
+  defp versions(rows), do: Enum.map(rows, &elem(&1, 0))
 
   # Not a copy the hub can go back to, and not the hub's to remove: moved out of the way.
   defp set_aside!(path, reason) do
@@ -575,8 +866,13 @@ defmodule Hub.Release do
     |> Calendar.strftime(format)
   end
 
-  defp room(db),
-    do: "the copy an upgrade makes needs up to #{megabytes(db)} MB beside the database"
+  defp room(db) do
+    # not while one of them is the clean copy of an unfinished upgrade
+    spare? = marker(db) == :none and Enum.any?(beside(db), &copy_of?(db, &1))
+
+    "the copy an upgrade makes needs up to #{megabytes(db)} MB beside the database" <>
+      if(spare?, do: "; older copies, #{db}.*.bak, can go to another disk", else: "")
+  end
 
   # The copy is at most as large as the database with its -wal.
   defp megabytes(db) do
@@ -600,7 +896,7 @@ defmodule Hub.Release do
   # Made in a fresh 0700 directory, looked into, then put in place: nobody else can open it
   # meanwhile. No time limit of the repo's: a large ledger on a slow disk takes longer. Gives
   # what the log says.
-  defp vacuum_into!(repo, db, dest, applied) do
+  defp vacuum_into!(repo, db, dest, rows, apart?) do
     tmp =
       Path.join(Path.dirname(db), ".backup-" <> Base.url_encode64(:crypto.strong_rand_bytes(12)))
 
@@ -610,9 +906,9 @@ defmodule Hub.Release do
       File.chmod!(tmp, 0o700)
       copy = Path.join(tmp, "db")
       repo.query!("VACUUM INTO ?", [copy], timeout: :infinity)
-      check!(copy, applied)
+      check!(copy, rows)
       File.chmod!(copy, 0o600)
-      place!(copy, dest)
+      place!(copy, dest, apart?)
     after
       File.rm_rf!(tmp)
     end
@@ -621,13 +917,13 @@ defmodule Hub.Release do
   # It opens, and holds the migrations the database had when this start looked: another start
   # may have migrated it since.
   defp check!(copy, applied) do
-    case versions_in(copy) do
-      {:ok, versions} ->
-        if Enum.sort(versions) != Enum.sort(applied),
-          do:
-            raise(Exqlite.Error,
-              message: "the database was migrated meanwhile (is another hub starting on it?)"
-            )
+    case rows_in(copy) do
+      {:ok, ^applied} ->
+        :ok
+
+      {:ok, _} ->
+        raise Exqlite.Error,
+          message: "the database was migrated meanwhile (is another hub starting on it?)"
 
       {:error, reason} ->
         raise Exqlite.Error, message: "the new copy cannot be read: #{reason}"
@@ -637,7 +933,7 @@ defmodule Hub.Release do
   # No ledger copy is ever overwritten: the one there moves to a name with its time, and a link
   # (unlike a rename) never replaces what is there. An upgrade tried again and again on a
   # database that did not change makes the same copy each time: one of them is enough.
-  defp place!(copy, dest) do
+  defp place!(copy, dest, apart?) do
     cond do
       not there?(dest) ->
         File.ln!(copy, dest)
@@ -646,8 +942,13 @@ defmodule Hub.Release do
       same?(copy, dest) ->
         "the copy of #{made(dest)}, #{dest}, is still the same as the database: no new one is kept"
 
+      apart? ->
+        leave_out!(dest)
+        File.ln!(copy, dest)
+        "copied the database to #{dest} before migrating"
+
       true ->
-        moved = free(String.replace_suffix(dest, ".bak", made(dest, ".%Y%m%d-%H%M%S")), ".bak")
+        moved = dated(dest, ".bak")
         move!(dest, moved)
         File.ln!(copy, dest)
 
@@ -668,14 +969,26 @@ defmodule Hub.Release do
   end
 
   # One that cannot be read to its end is not the same: it is moved, and the upgrade goes on.
+  # A copy put back and copied again differs only in the counters of SQLite's header.
   defp same?(a, b) do
     File.stat!(a).size == File.stat!(b).size and
       [File.stream!(a, 1_048_576), File.stream!(b, 1_048_576)]
-      |> Stream.zip_with(fn [x, y] -> x == y end)
-      |> Enum.all?()
+      |> Stream.zip()
+      |> Stream.with_index()
+      |> Enum.all?(fn {{x, y}, n} -> x == y or (n == 0 and uncounted(x) == uncounted(y)) end)
   rescue
     _ in [File.Error, IO.StreamError] -> false
   end
+
+  # without the change counter, the schema cookie, and the counter and SQLite version of the
+  # last write (bytes 24, 40, 92 and 96, 4 each: sqlite.org/fileformat2.html)
+  defp uncounted(
+         <<a::binary-size(24), _::32, b::binary-size(12), _::32, c::binary-size(48), _::64,
+           rest::binary>>
+       ),
+       do: {a, b, c, rest}
+
+  defp uncounted(short), do: short
 
   # Written when it changes: a start with nothing new writes nothing. It only names the next
   # copy, so the hub starts without it (a full disk), but never beside an older build's: that
@@ -731,7 +1044,8 @@ defmodule Hub.Release do
     try do
       File.chmod!(dir, 0o700)
       file = Path.join(dir, "record")
-      File.write!(file, text, [:exclusive])
+      # on the disk before it has its name: a marker must not be empty after a power cut
+      File.write!(file, text, [:exclusive, :sync])
       File.chmod!(file, 0o600)
       File.rename!(file, path)
     after

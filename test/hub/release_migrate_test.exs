@@ -250,6 +250,20 @@ defmodule Hub.ReleaseMigrateTest do
     assert said(Path.join(dir, moved)) == ["before the first upgrade"]
     assert said(copy) == ["before the first upgrade", "a week later"]
     refute 29_990_101_000_000 in versions(copy)
+
+    # both are of the version before: both are named, the newest first
+    assert {:error, line} = migrate(db)
+    times = for path <- [copy, Path.join(dir, moved)], do: "#{path}, made #{day_and_time(path)}"
+
+    assert line =~
+             "or put back the copy from before the upgrade that has your calls (" <>
+               Enum.join(times, "; ") <> "; nothing later is in each) as #{db} (and remove its "
+  end
+
+  defp day_and_time(path) do
+    File.stat!(path, time: :local).mtime
+    |> NaiveDateTime.from_erl!()
+    |> Calendar.strftime("%Y-%m-%d %H:%M")
   end
 
   test "gone back by copying the .bak: the next upgrade copies afresh", %{tmp_dir: dir} do
@@ -276,6 +290,469 @@ defmodule Hub.ReleaseMigrateTest do
     assert {:ok, log} = upgrade(db, [{29_990_101_000_000, @good}])
     assert log =~ "copied the database to #{copy} before migrating (the one of "
     assert said(copy) == ["before the first upgrade", "after going back"]
+  end
+
+  test "gone back and upgraded again with nothing said between: one copy is enough",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    assert migrate(db) == :ok
+    say(db, "before")
+    assert {:ok, _} = upgrade(db, [{29_990_101_000_000, @good}])
+    put_back(Path.join(dir, @copy), db)
+    # the version before runs on it again
+    assert migrate(db) == :ok
+    assert {:ok, log} = upgrade(db, [{29_990_101_000_000, @good}])
+    assert log =~ "is still the same as the database: no new one is kept"
+    assert baks(dir) == [@copy]
+  end
+
+  # Two upgrades that work, each after a while: what pruning removes is gone after them.
+  defp two_more_upgrades(db) do
+    dir = Path.dirname(db)
+
+    for n <- 4..5 do
+      for name <- baks(dir), path = Path.join(dir, name) do
+        File.touch!(path, File.stat!(path, time: :posix).mtime - 86_400)
+      end
+
+      version = 29_990_100_000_000 + n * 1_000_000
+      paths = migrations_with(dir, [{version, "create(table(:probe_#{n}))"}])
+      build = "agent-hub 0.1.0-pre.2#{n} (commit #{n}234567aaaa)"
+      opts = [database: db, build: build, migrations: paths]
+      assert Hub.Release.migrate_at_start(Hub.Repo, opts) == :ok
+      say(db, "with #{n}")
+    end
+  end
+
+  # As if DB's migrations had been applied on that day: ledgers made in one test would else
+  # have the same times.
+  defp applied_on(db, day) do
+    with_db(db, fn _ ->
+      Hub.Repo.query!("UPDATE schema_migrations SET inserted_at = ?", ["#{day}T10:00:00"])
+    end)
+  end
+
+  # A ledger that an upgrade left half way (one migration applied, one that fails), and what
+  # makes the same upgrade work.
+  defp half_way(db) do
+    assert migrate(db) == :ok
+    applied_on(db, "2026-01-01")
+    say(db, "before")
+    steps = [{29_990_101_000_000, @good}, {29_990_102_000_000, @bad}]
+    assert {{:error, _}, _} = upgrade(db, steps)
+    [{29_990_101_000_000, @good}, {29_990_102_000_000, "create(table(:probe_too))"}]
+  end
+
+  @unfinished ~r/\Ahub\.db\.0\.1\.0-pre\.9-9999999\.\d{8}-\d{6}\.unfinished\.bak\z/
+
+  # Another ledger, further on: it has both of those migrations.
+  defp another(dir) do
+    db = Path.join([dir, "another", "hub.db"])
+    assert migrate(db) == :ok
+    say(db, "another ledger")
+
+    assert {:ok, _} =
+             upgrade(db, [
+               {29_990_101_000_000, @good},
+               {29_990_102_000_000, "create(table(:probe_too))"}
+             ])
+
+    applied_on(db, "2026-06-01")
+    # all of it in the one file
+    with_db(db, fn _ -> Hub.Repo.query!("PRAGMA wal_checkpoint(TRUNCATE)") end)
+    db
+  end
+
+  test "another ledger in the place of one stopped half way: each has its copy, for good",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    put_back(another(dir), db)
+
+    last = {29_990_103_000_000, "create(table(:probe_three))"}
+    assert {:ok, log} = upgrade(db, fixed ++ [last])
+
+    assert [_, kept] =
+             Regex.run(~r/may be the only one of its ledger: it is kept as (\S+), /, log)
+
+    assert Path.basename(kept) =~ @unfinished
+    assert log =~ "and the hub never removes it"
+    # not named for the build before, which could not start on it
+    assert said(Path.join(dir, "hub.db.schema-29990102000000.bak")) == ["another ledger"]
+
+    two_more_upgrades(db)
+    assert said(kept) == ["before"]
+  end
+
+  test "another ledger with nothing to migrate: the copy of the one before stays too",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    put_back(another(dir), db)
+
+    assert {:ok, log} = upgrade(db, fixed)
+    refute log =~ "copied the database"
+    assert log =~ "may be the only one of its ledger: it is kept as "
+    refute File.exists?(db <> ".upgrading")
+
+    two_more_upgrades(db)
+    assert "before" in in_copies(dir)
+  end
+
+  test "the clean copy of a stopped upgrade is gone: no other is called the way back",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    copy = Path.join(dir, @copy)
+    File.rename!(copy, Path.join(dir, "moved"))
+    half = Path.join(dir, "hub.db.schema-29990101000000.bak")
+
+    steps = [{29_990_101_000_000, @good}, {29_990_102_000_000, @bad}]
+
+    # each time it is tried
+    for _ <- 1..2 do
+      assert {{:error, line}, log} = upgrade(db, steps)
+      assert log =~ "hubd: #{copy}, the copy from before an upgrade that did not finish, is gone "
+
+      assert line =~
+               "; migration(s) 29990101000000 were applied; the version before starts only on " <>
+                 "the copy from before them, #{copy}, which is gone or was replaced; #{half} is " <>
+                 "the database as it was at this start."
+
+      assert baks(dir) == [Path.basename(half)]
+    end
+
+    # put back, it is the way back again
+    File.rename!(Path.join(dir, "moved"), copy)
+    assert {{:error, line}, _} = upgrade(db, steps)
+    assert line =~ "first put back the copy from before, #{copy}, as #{db}"
+    File.rm!(copy)
+
+    assert {:ok, _} = upgrade(db, fixed)
+
+    # nor by the version before, not even under the name of its own copy
+    File.cp!(half, copy)
+    assert {:error, line} = migrate(db)
+    assert line =~ "or restore a copy from before the upgrade (one of #{db}.*.bak) as #{db}"
+  end
+
+  test "a marker that cannot be read: said, and no copy is called the way back",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    # as a power cut may leave it
+    File.write!(db <> ".upgrading", "")
+
+    # and after a try more, when it can be read again
+    for {steps, newest} <- [
+          {fixed ++ [{29_990_103_000_000, @bad}], 29_990_101_000_000},
+          {fixed ++ [{29_990_103_000_000, @bad}], 29_990_102_000_000}
+        ] do
+      assert {{:error, line}, log} = upgrade(db, steps)
+      half = Path.join(dir, "hub.db.schema-#{newest}.bak")
+
+      if newest == 29_990_101_000_000,
+        do: assert(log =~ "hubd: #{db}.upgrading cannot be read (not as the hub writes it), so ")
+
+      assert line =~
+               "; the version before may start only on a copy from before them (one of " <>
+                 "#{db}.*.bak), and it is not known which that is; #{half} is the database as " <>
+                 "it was at this start."
+    end
+
+    assert said(Path.join(dir, @copy)) == ["before"]
+  end
+
+  test "after a marker that cannot be read, an upgrade that works removes no copy",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    File.write!(db <> ".upgrading", "")
+    File.touch!(Path.join(dir, @copy), System.os_time(:second) - 86_400)
+    assert {{:error, _}, _} = upgrade(db, fixed ++ [{29_990_103_000_000, @bad}])
+
+    assert {:ok, log} =
+             upgrade(db, fixed ++ [{29_990_103_000_000, "create(table(:probe_three))"}])
+
+    refute log =~ "hubd: removed"
+    assert length(baks(dir)) == 3
+    assert said(Path.join(dir, @copy)) == ["before"]
+    refute File.exists?(db <> ".upgrading")
+  end
+
+  test "a marker in a form this version does not know: it stays, until an upgrade migrates",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    clean = Path.join(dir, @copy)
+    put_back(clean, db)
+    File.write!(db <> ".upgrading", "form 2\n#{@copy}\n")
+
+    # the version before, as a person starts it again
+    assert {:ok, log} = with_info_log(fn -> migrate(db) end)
+    assert log =~ "hubd: #{db}.upgrading cannot be read (not as the hub writes it) and stays: "
+    assert File.read!(db <> ".upgrading") == "form 2\n#{@copy}\n"
+    assert baks(dir) == [@copy]
+
+    assert {:ok, _} = upgrade(db, fixed)
+    refute File.exists?(db <> ".upgrading")
+    assert said(clean) == ["before"]
+  end
+
+  defp by_hand(db, extra) do
+    paths = migrations_with(Path.dirname(db), extra)
+
+    with_db(db, fn pid ->
+      Hub.Release.migrate_by_hand(Hub.Repo, db, paths, dynamic_repo: pid, log: false)
+    end)
+  end
+
+  test "stopped half way by hand: the next start calls no copy the way back", %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    by_hand(db, [])
+    refute File.exists?(db <> ".upgrading")
+    assert migrate(db) == :ok
+    first = {29_990_101_000_000, @good}
+
+    assert_raise Exqlite.Error, fn -> by_hand(db, [first, {29_990_102_000_000, @bad}]) end
+    assert ["-", "-" | _] = File.read!(db <> ".upgrading") |> String.split("\n")
+
+    fixed = [first, {29_990_102_000_000, "create(table(:probe_too))"}]
+    assert {{:error, line}, _} = upgrade(db, fixed ++ [{29_990_103_000_000, @bad}])
+    assert line =~ "and it is not known which that is; "
+    refute line =~ "first put back"
+
+    by_hand(db, fixed ++ [{29_990_103_000_000, "create(table(:probe_three))"}])
+    refute File.exists?(db <> ".upgrading")
+    assert 29_990_103_000_000 in versions(db)
+  end
+
+  test "by hand after a start that stopped half way: the clean copy is still known",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    marker = File.read!(db <> ".upgrading")
+    more = {29_990_103_000_000, @bad}
+    assert_raise Exqlite.Error, fn -> by_hand(db, fixed ++ [more]) end
+    assert File.read!(db <> ".upgrading") == marker
+    assert {{:error, line}, _} = upgrade(db, fixed ++ [more])
+    assert line =~ "first put back the copy from before, #{Path.join(dir, @copy)}, as #{db}"
+
+    # another state put back first: that copy may be the only one of its calls
+    put_back(another(dir), db)
+    by_hand(db, fixed ++ [{29_990_103_000_000, "create(table(:probe_three))"}])
+    refute File.exists?(db <> ".upgrading")
+    assert [kept] = Enum.filter(baks(dir), &(&1 =~ @unfinished))
+    assert said(Path.join(dir, kept)) == ["before"]
+  end
+
+  test "the build record is gone after a stop half way: the clean copy is still the way back",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    File.rm!(db <> ".build")
+
+    assert {{:error, line}, log} = upgrade(db, fixed ++ [{29_990_103_000_000, @bad}])
+    assert log =~ "and made no new one: an upgrade after it stopped half way"
+    assert line =~ "first put back the copy from before, #{Path.join(dir, @copy)}, as #{db}"
+    assert baks(dir) == [@copy]
+  end
+
+  # a folder has no second name to be linked to
+  test "a copy that cannot get a name of its own: the line names the file", %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    copy = Path.join(dir, @copy)
+    put_back(another(dir), db)
+    File.rm!(copy)
+    File.mkdir!(copy)
+
+    named =
+      "#{copy}, a copy that may be the only one of its ledger, could not be given a name of its own ("
+
+    assert {{:error, line}, _} = upgrade(db, fixed)
+    assert line =~ named
+    assert line =~ "Move it somewhere else and keep it, then start the hub again. The database "
+
+    last = {29_990_103_000_000, "create(table(:probe_three))"}
+    assert {{:error, line}, _} = upgrade(db, fixed ++ [last])
+    assert line =~ "was not migrated for #{@next}, and nothing in it was changed: " <> named
+    refute 29_990_103_000_000 in versions(db)
+    assert File.exists?(db <> ".upgrading")
+  end
+
+  # The clean copy holds the newest calls, and a person puts back the one before it.
+  test "an older copy with the same migrations put back: the clean copy is not lost",
+       %{tmp_dir: dir} do
+    for {again, n} <- [{:upgrade, 1}, {:version_before, 2}] do
+      db = Path.join([dir, "#{n}", "hub.db"])
+      assert migrate(db) == :ok
+      older = Path.join([dir, "#{n}", "hub.db.mine.bak"])
+      with_db(db, fn _ -> Hub.Repo.query!("VACUUM INTO ?", [older]) end)
+      fixed = half_way(db)
+      # the times half_way/1 gave the ledger
+      applied_on(older, "2026-01-01")
+      put_back(older, db)
+
+      if again == :version_before do
+        assert {:ok, log} = with_info_log(fn -> migrate(db) end)
+        assert log =~ "may be the only one of its ledger: it is kept as "
+      end
+
+      assert {:ok, _} = upgrade(db, fixed)
+      two_more_upgrades(db)
+      assert [kept] = Enum.filter(baks(Path.dirname(db)), &(&1 =~ @unfinished))
+      assert said(Path.join(Path.dirname(db), kept)) == ["before"]
+    end
+  end
+
+  test "an upgrade that changed nothing leaves no marker: its copy is one like any other",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    assert migrate(db) == :ok
+    say(db, "before")
+    assert {{:error, _}, _} = upgrade(db, [{29_990_101_000_000, @bad}])
+    refute File.exists?(db <> ".upgrading")
+    assert baks(dir) == [@copy]
+  end
+
+  test "another file at the clean copy's name is kept too, and not called clean",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    copy = Path.join(dir, @copy)
+    File.cp!(another(dir), copy)
+
+    assert {{:error, line}, _} = upgrade(db, fixed ++ [{29_990_103_000_000, @bad}])
+    assert line =~ "the version before starts only on the copy from before them, #{copy}, which "
+    assert [kept] = Enum.filter(baks(dir), &(&1 =~ @unfinished))
+    assert said(Path.join(dir, kept)) == ["another ledger"]
+  end
+
+  test "the clean copy gone, then another ledger: the copy made since is not lost",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    File.rm!(Path.join(dir, @copy))
+    steps = [{29_990_101_000_000, @good}, {29_990_102_000_000, @bad}]
+    assert {{:error, _}, _} = upgrade(db, steps)
+
+    put_back(another(dir), db)
+    assert {:ok, _} = upgrade(db, fixed)
+    two_more_upgrades(db)
+    assert "before" in in_copies(dir)
+  end
+
+  test "another ledger, further on than the stopped upgrade: no copy is called the way back",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    put_back(another(dir), db)
+
+    more = [{29_990_103_000_000, "create(table(:probe_three))"}, {29_990_104_000_000, @bad}]
+    assert {{:error, line}, _} = upgrade(db, fixed ++ more)
+
+    assert line =~
+             "migration(s) 29990103000000 were applied; the version before may start only on "
+
+    assert line =~ "it is not known which that is; "
+    assert [kept] = Enum.filter(baks(dir), &(&1 =~ @unfinished))
+    assert said(Path.join(dir, kept)) == ["before"]
+  end
+
+  test "no clean copy known, and another state put back: the copy made since is kept",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    half_way(db)
+    with_db(db, fn _ -> Hub.Repo.query!("PRAGMA wal_checkpoint(TRUNCATE)") end)
+    older = Path.join(dir, "older")
+    File.cp!(db, older)
+    with_db(older, fn _ -> Hub.Repo.query!("DELETE FROM hub_calls") end)
+    with_db(older, fn _ -> Hub.Repo.query!("PRAGMA wal_checkpoint(TRUNCATE)") end)
+    File.write!(db <> ".upgrading", "")
+
+    steps = [{29_990_101_000_000, @good}, {29_990_102_000_000, @bad}]
+    assert {{:error, _}, _} = upgrade(db, steps)
+    put_back(older, db)
+    assert {{:error, _}, _} = upgrade(db, steps)
+    assert [kept] = Enum.filter(baks(dir), &(&1 =~ ~r/schema-29990101000000\..*unfinished/))
+    assert said(Path.join(dir, kept)) == ["before"]
+  end
+
+  # Upgraded, gone back and worked on, stopped half way, then the upgraded one put back.
+  test "the finished upgrade put back over a stopped one: the calls made between are not lost",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = [{29_990_101_000_000, @good}, {29_990_102_000_000, "create(table(:probe_too))"}]
+    assert migrate(db) == :ok
+    assert {:ok, _} = upgrade(db, fixed)
+    applied_on(db, "2026-01-01")
+    with_db(db, fn _ -> Hub.Repo.query!("PRAGMA wal_checkpoint(TRUNCATE)") end)
+    upgraded = Path.join(dir, "upgraded")
+    File.cp!(db, upgraded)
+
+    put_back(Path.join(dir, @copy), db)
+    applied_on(db, "2026-01-01")
+    assert migrate(db) == :ok
+    say(db, "after going back")
+    steps = [{29_990_101_000_000, @good}, {29_990_102_000_000, @bad}]
+    assert {{:error, _}, _} = upgrade(db, steps)
+
+    put_back(upgraded, db)
+    assert {:ok, _} = upgrade(db, fixed)
+    two_more_upgrades(db)
+    assert "after going back" in in_copies(dir)
+  end
+
+  # Migrations applied before the marker was written: not this upgrade's (or the clock moved).
+  test "a later state put back over a stopped upgrade: it gets a copy, none is called clean",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    assert migrate(db) == :ok
+    applied_on(db, "2026-01-01")
+    assert {:ok, _} = upgrade(db, [{29_990_101_000_000, @good}])
+    say(db, "after the first upgrade")
+
+    with_db(db, fn _ ->
+      Hub.Repo.query!(
+        "UPDATE schema_migrations SET inserted_at = '2026-02-01T10:00:00' WHERE version > 29990000000000"
+      )
+
+      Hub.Repo.query!("PRAGMA wal_checkpoint(TRUNCATE)")
+    end)
+
+    later = Path.join(dir, "later")
+    File.cp!(db, later)
+    put_back(Path.join(dir, @copy), db)
+    assert migrate(db) == :ok
+    steps = [{29_990_101_000_000, @good}, {29_990_102_000_000, @bad}]
+    assert {{:error, _}, _} = upgrade(db, steps)
+
+    put_back(later, db)
+    assert {{:error, line}, _} = upgrade(db, steps)
+    half = Path.join(dir, "hub.db.schema-29990101000000.bak")
+
+    assert line =~
+             "; nothing in the database was changed; a version that could start on it before " <>
+               "still can; a copy from before is #{half}."
+
+    assert said(half) == ["after the first upgrade"]
+    # what was there instead may be the only one with calls made after going back
+    assert Enum.any?(baks(dir), &(&1 =~ @unfinished))
+  end
+
+  test "a hub ran on it since, one that knows no marker: the next upgrade copies afresh",
+       %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    # a version with just the first of the two
+    File.write!(db <> ".build", "agent-hub 0.1.0-pre.12 (commit 2222222aaaa)\n")
+    say(db, "in that version")
+
+    assert {:ok, _} = upgrade(db, fixed)
+
+    assert said(Path.join(dir, "hub.db.0.1.0-pre.12-2222222.bak")) ==
+             ["before", "in that version"]
   end
 
   # Every message in any copy beside the database, whatever the copy's name. Read-only: opened
@@ -333,12 +810,17 @@ defmodule Hub.ReleaseMigrateTest do
     assert :ok = Hub.Release.migrate_at_start(Hub.Repo, opts)
     assert said(db) == ["in the first version"]
     assert "weeks in the second" in in_copies(dir)
+
+    # nor by the ones after it
+    two_more_upgrades(db)
+    assert "weeks in the second" in in_copies(dir)
   end
 
   test "a new ledger begun beside the only copy of the old one: that copy is not lost",
        %{tmp_dir: dir} do
     db = Path.join(dir, "hub.db")
     assert migrate(db) == :ok
+    applied_on(db, "2026-01-01")
     say(db, "the old ledger")
 
     assert {{:error, _}, _} =
@@ -356,6 +838,9 @@ defmodule Hub.ReleaseMigrateTest do
 
     assert Enum.sort(in_copies(dir)) == ["the new ledger", "the old ledger"]
     assert said(Path.join(dir, @copy)) == ["the new ledger"]
+
+    two_more_upgrades(db)
+    assert "the old ledger" in in_copies(dir)
   end
 
   test "an upgrade that stopped half way: its copy is the clean one, kept and said to be kept",
@@ -457,7 +942,7 @@ defmodule Hub.ReleaseMigrateTest do
                "is full, free some space (the copy an upgrade makes needs up to "
 
     assert line =~
-             ~r/ [1-9]\d* MB beside the database\); then start the hub again\. A version that could start on it before still can\.\z/
+             ~r/ [1-9]\d* MB beside the database; older copies, .*\.bak, can go to another disk\); then start the hub again\. A version that could start on it before still can\.\z/
 
     # the older copy is still there, nothing half made is, and the build before starts on it
     assert said(Path.join(dir, @copy)) == ["before"]
@@ -573,7 +1058,13 @@ defmodule Hub.ReleaseMigrateTest do
     assert {{:error, _}, _} =
              upgrade(db, [{29_990_101_000_000, @good}, {29_990_102_000_000, @bad}])
 
-    assert File.read!(db <> ".upgrading") == clean <> "\n"
+    # the copy, none since, when, the build recorded then, and what was applied
+    assert [^clean, "-", at, "-" | applied] =
+             File.read!(db <> ".upgrading") |> String.split("\n", trim: true)
+
+    assert {:ok, _} = NaiveDateTime.from_iso8601(at)
+    assert length(applied) == length(versions(Path.join(dir, clean)))
+    assert Enum.all?(applied, &(&1 =~ ~r/\A\d+ \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\z/))
 
     # nothing more applied: the version before still needs the copy
     assert {{:error, line}, _} =
@@ -599,17 +1090,19 @@ defmodule Hub.ReleaseMigrateTest do
     File.mkdir!(marker)
 
     assert {{:error, line}, _} = upgrade(db, [{29_990_101_000_000, @good}])
-    assert line =~ "as no copy of it could be made ready first: "
-    refute 29_990_101_000_000 in versions(db)
-
-    assert {:error, line} = migrate(db)
-    assert line =~ "#{marker} could not be removed ("
+    refute line =~ "\n"
 
     assert line =~
-             "The database itself is ready for #{@build}. Remove it, then start the hub again."
+             "the database #{db} was not migrated for #{@next}: #{marker}, which names the copy " <>
+               "to go back to, could not be written ("
 
-    File.rmdir!(marker)
-    assert migrate(db) == :ok
+    assert line =~ "If something else has that name, move it away; "
+    refute 29_990_101_000_000 in versions(db)
+
+    # nothing to migrate: it is in nobody's way
+    assert {:ok, log} = with_info_log(fn -> migrate(db) end)
+    assert log =~ "hubd: #{marker} cannot be read (invalid argument) and stays: "
+    assert File.dir?(marker)
   end
 
   # The new copy is changed as soon as SQLite has written it, as when another start migrates
@@ -666,6 +1159,8 @@ defmodule Hub.ReleaseMigrateTest do
   test "a database that cannot be opened: SQLite's reason in one line, at once", %{tmp_dir: dir} do
     db = Path.join(dir, "hub.db")
     File.write!(db, String.duplicate("not a database. ", 1_000))
+    # what can make room
+    File.write!(Path.join(dir, "hub.db.schema-1.bak"), "old")
 
     # under Homebrew's service the line names what starts that again
     service = System.get_env("XPC_SERVICE_NAME")
@@ -680,7 +1175,10 @@ defmodule Hub.ReleaseMigrateTest do
 
     assert {:error, line} = migrate(db)
     refute line =~ "\n"
-    assert line =~ "); then run `brew services restart agent-hub`."
+
+    assert line =~
+             " MB beside the database; older copies, #{db}.*.bak, can go to another disk); " <>
+               "then run `brew services restart agent-hub`."
 
     assert line =~
              "the database #{db} could not be opened for #{@build}: file is not a database; " <>
@@ -816,7 +1314,8 @@ defmodule Hub.ReleaseMigrateTest do
     assert line =~ "no such table: no_such_table"
 
     assert line =~
-             "; nothing in the database was changed; the version before can be started again; a copy from before is #{copy}."
+             "; nothing in the database was changed; a version that could start on it before " <>
+               "still can; a copy from before is #{copy}."
 
     assert versions(db) == before
     assert File.exists?(copy)
