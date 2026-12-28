@@ -500,7 +500,7 @@ defmodule Hub.Numbers do
   # does not read is no mark, also one in the Erlang term format of 0.1.0-pre.29 to pre.32: a
   # mark only stops a second wake for the same arrival. Tags are matched against the list
   # below, never made into atoms.
-  @mark_tags ~w(request answer note cancelled undelivered undelivered_again undelivered_last held not_running line previous)a
+  @mark_tags ~w(request answer note cancelled undelivered undelivered_again undelivered_last held not_running unheld line previous)a
              |> Map.new(&{Atom.to_string(&1), &1})
 
   @doc false

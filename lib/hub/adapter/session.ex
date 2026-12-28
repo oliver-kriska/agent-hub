@@ -138,14 +138,20 @@ defmodule Hub.Adapter.Session do
     %{
       "type" => "event",
       "content" => Hub.frame_not_running(call),
-      "meta" => %{
-        "kind" => "not_running",
-        "call_id" => to_string(call.id),
-        "from" => "hub",
-        "to" => call.to_name
-      }
+      "meta" =>
+        %{
+          "kind" => "not_running",
+          "call_id" => to_string(call.id),
+          "from" => "hub",
+          "to" => call.to_name
+        }
+        |> Map.merge(not_running_notice(call))
     }
   end
+
+  @doc false
+  def not_running_notice(%{to_session: nil}), do: %{"notice" => "unheld"}
+  def not_running_notice(_call), do: %{}
 
   @doc "Told to the caller once when the callee holds its call for its user (`Hub.hold_call/3`)."
   def held_event(call) do

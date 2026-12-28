@@ -184,6 +184,80 @@ defmodule Hub.UnheldNameWordTest do
     refute Map.has_key?(inbox(y), "not_running")
   end
 
+  test "status keeps a resumable request and drops the warning when the name returns" do
+    y = attach("asker-y")
+    {one, _} = ended_with_two(y)
+    Hub.tell_unheld()
+    {text, false} = call_tool(y, "status", %{})
+    first = Enum.find(JSON.decode!(text)["overdue"], &(&1["call_id"] == one))
+    assert first["not_running"] =~ "nothing holds p-claude now"
+    assert first["not_running"] =~ "a resume"
+    refute first["not_running"] =~ "cancel"
+
+    {_sa, %{"name" => "p-claude"}} = attach_as(live_agent("p-claude", "claude:A"))
+    {text, false} = call_tool(y, "status", %{})
+    assert JSON.decode!(text)["overdue"] == []
+  end
+
+  test "a resumed session takes the request then exits: a new notice even after a late inbox ack" do
+    y = attach("asker-y")
+    {one, two} = ended_with_two(y)
+    Hub.tell_unheld()
+    assert %{not_running: [first, second]} = Hub.inbox("asker-y")
+    Hub.taken(%{requests: [], answers: [], not_running: [first]})
+
+    a = live_agent("p-claude", "claude:A")
+    {sa, %{"name" => "p-claude"}} = attach_as(a)
+    assert %{"requests" => [_, _]} = inbox(sa)
+    assert eventually(fn -> Hub.repo().get!(Call, two).to_session == "claude:A" end)
+    gone(a, sa, "p-claude")
+    Hub.Numbers.sweep()
+    assert eventually(fn -> length(told(two)) == 2 end)
+    Hub.taken(%{requests: [], answers: [], not_running: [second]})
+
+    assert %{"not_running" => items} = inbox(y)
+    assert Enum.map(items, & &1["call_id"]) == [one, two]
+    refute Enum.any?(items, & &1["why"])
+    refute inbox(y)["not_running"]
+    {text, false} = call_tool(y, "status", %{"call_id" => one})
+    latest = Enum.max_by(told(one), & &1.id)
+    assert JSON.decode!(text)["not_running_since"] == DateTime.to_iso8601(latest.inserted_at)
+  end
+
+  test "the caller gets all three reminders if the resumed name does not take the call" do
+    y = attach("asker-y")
+    {one, _} = ended_with_two(y)
+    Hub.tell_unheld()
+    {_sa, %{"name" => "p-claude"}} = attach_as(live_agent("p-claude", "claude:A"))
+    # A sweep skips a request while the attach's dispatch holds its slot.
+    await_dispatches()
+    now = DateTime.utc_now()
+
+    for {seconds, field} <- [
+          {301, :undelivered_at},
+          {7202, :still_undelivered_at},
+          {82801, :last_undelivered_at}
+        ] do
+      Hub.sweep(DateTime.add(now, seconds))
+      assert Map.fetch!(Hub.repo().get!(Call, one), field)
+    end
+  end
+
+  test "the sweep offers a missed notice once to a returning push listener" do
+    y = attach("asker-y")
+    {one, two} = ended_with_two(y)
+    Hub.tell_unheld()
+    {_, false} = call_tool(y, "cancel", %{"call_id" => two})
+    :gen_tcp.close(y)
+    push = attach("asker-y", push: true, push_kinds: ["not_running"])
+    Hub.sweep()
+    assert %{"meta" => %{"kind" => "not_running", "call_id" => id}} = recv(push, 1000)
+    assert id == to_string(one)
+    Hub.sweep()
+    assert {:error, :timeout} = recv(push, 100)
+    refute inbox(push)["not_running"]
+  end
+
   test "one liveness check per name, however many calls wait for it" do
     y = attach("asker-y")
     {one, two} = ended_with_two(y)

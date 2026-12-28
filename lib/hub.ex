@@ -3893,6 +3893,7 @@ defmodule Hub do
     end)
 
     one_at_a_time(:held, fn -> show_missed_held() end)
+    one_at_a_time(:not_running, &show_missed_not_running/0)
 
     repo().all(
       from c in Call,
@@ -4036,6 +4037,21 @@ defmodule Hub do
 
   def seen_again?(_number), do: false
 
+  # A folder name may go unheld before a session takes the call. That notice is
+  # distinct from the later end of the session. Older bound notices have no why.
+  defp not_running_events do
+    from e in Event,
+      as: :notice,
+      where: e.call_id == parent_as(:call).id and e.kind == "not_running",
+      where:
+        fragment(
+          "(json_extract(?, '$.why') IS 'unheld') = (? IS NULL)",
+          e.meta,
+          parent_as(:call).to_session
+        ),
+      select: e.id
+  end
+
   defp owed_not_running(number) do
     {:ok,
      repo().all(
@@ -4043,11 +4059,7 @@ defmodule Hub do
          as: :call,
          where:
            c.to_session == ^number and c.status in ^Call.open_statuses() and
-             not exists(
-               from e in Event,
-                 where: e.call_id == parent_as(:call).id and e.kind == "not_running",
-                 select: 1
-             ),
+             not exists(not_running_events()),
          order_by: c.id,
          limit: 200
      )}
@@ -4188,23 +4200,33 @@ defmodule Hub do
     :exit, _ -> :ok
   end
 
-  # Once per call: two signs at the same moment (a hook's attach and a closing connection)
-  # tell it once, by a slot in `Hub.Leases` and the ledger.
+  # The original offer and its retries share a slot. An offer about the name must
+  # not block a new notice about the session that has since taken the request.
   defp tell_not_running(%Call{} = call, number, why) do
-    slot = {:not_running, call.id}
+    slot = {:not_running, call.id, number}
 
     if take_slot(slot) do
       try do
-        told? =
-          repo().exists?(
-            from e in Event, where: e.call_id == ^call.id and e.kind == "not_running"
-          )
+        query =
+          if why == :retry,
+            do: unseen_not_running_query(),
+            else:
+              from(c in Call,
+                as: :call,
+                where: c.status in ^Call.open_statuses() and not exists(not_running_events())
+              )
 
-        unless told? or stale?(call, why) do
-          log(call.id, "not_running", system("hub"), not_running_text(call, why), %{
-            session: number,
-            why: why
-          })
+        # Read again in the slot: the call may have closed, been taken or shown,
+        # or its session resumed during a liveness check or another offer.
+        with %Call{to_session: ^number} = call <-
+               repo().one(from c in query, where: c.id == ^call.id),
+             false <- not_running_seen_again?(call) do
+          unless why == :retry do
+            log(call.id, "not_running", system("hub"), not_running_text(call, why), %{
+              session: number,
+              why: why
+            })
+          end
 
           show_not_running(call)
         end
@@ -4215,17 +4237,6 @@ defmodule Hub do
   rescue
     e -> Logger.error("hub: telling call #{call.id} not running failed: #{Exception.message(e)}")
   end
-
-  # read again in the slot: a resume during the `ps` of `tell_unheld/0` took the call, or
-  # holds the name again
-  defp stale?(%Call{id: id, to_name: name}, :unheld) do
-    case repo().get(Call, id) do
-      %Call{status: "pending", to_session: nil} -> Hub.Presence.online?(name)
-      _ -> true
-    end
-  end
-
-  defp stale?(_call, _why), do: false
 
   # The call's not-running slot, also from a holder that died without freeing it (a task
   # killed by its supervisor's shutdown runs no `after`).
@@ -4265,9 +4276,39 @@ defmodule Hub do
     event = Hub.Adapter.Session.not_running_event(call)
 
     if Hub.Presence.offer(call.from_name, event, call.from_session || :any) > 0,
-      do: log(call.id, "not_running_shown", system("dispatch"), nil)
+      do: not_running_shown(call, "dispatch")
 
     :ok
+  end
+
+  defp not_running_shown(c, via) do
+    meta = if is_nil(c.to_session), do: %{why: :unheld}, else: %{}
+    log(c.id, "not_running_shown", system(via), nil, meta)
+  end
+
+  defp show_missed_not_running do
+    listeners = Enum.group_by(Hub.Presence.push_keys("not_running"), &elem(&1, 0), &elem(&1, 1))
+    names = Map.keys(listeners)
+
+    if names != [] do
+      # Only the routing fields until the slot is ours. A resumed callee or a
+      # listener for a different session must not fill the whole retry window.
+      repo().all(
+        from c in unseen_not_running_query(),
+          where: c.from_name in ^names,
+          order_by: c.id,
+          select: struct(c, [:id, :from_name, :from_session, :to_name, :to_session, :status])
+      )
+      |> Stream.filter(fn c ->
+        Enum.any?(listeners[c.from_name], fn number ->
+          is_nil(number) or number == c.from_session or
+            (is_nil(c.from_session) and not Hub.Numbers.child?(number))
+        end)
+      end)
+      |> Stream.reject(&not_running_seen_again?/1)
+      |> Enum.take(50)
+      |> Enum.each(&tell_not_running(&1, &1.to_session, :retry))
+    end
   end
 
   @doc """
@@ -4319,7 +4360,12 @@ defmodule Hub do
       repo().all(
         from c in unseen_not_running_query(),
           where: c.from_name in ^names and is_nil(c.from_session),
-          select: %{from_name: c.from_name, to_session: c.to_session, to_name: c.to_name}
+          select: %{
+            from_name: c.from_name,
+            to_session: c.to_session,
+            to_name: c.to_name,
+            status: c.status
+          }
       )
       |> Enum.reject(&not_running_seen_again?/1)
       |> Enum.frequencies_by(& &1.from_name)
@@ -4344,27 +4390,33 @@ defmodule Hub do
   end
 
   defp unseen_not_running_query do
-    from c in Call,
-      as: :call,
-      where:
-        c.status in ^Call.open_statuses() and
-          exists(
-            from e in Event,
-              where: e.call_id == parent_as(:call).id and e.kind == "not_running",
-              select: 1
-          ) and
+    # Older acknowledgements have no metadata: their position identifies the
+    # notice. A late acknowledgement of the unheld notice names it explicitly.
+    unseen =
+      from e in not_running_events(),
+        where:
           not exists(
-            from e in Event,
-              where: e.call_id == parent_as(:call).id and e.kind == "not_running_shown",
+            from s in Event,
+              where:
+                s.call_id == parent_as(:notice).call_id and s.kind == "not_running_shown" and
+                  s.id > parent_as(:notice).id and
+                  (fragment("json_extract(?, '$.why') IS NOT 'unheld'", s.meta) or
+                     fragment("json_extract(?, '$.why') IS 'unheld'", parent_as(:notice).meta)),
               select: 1
           )
+
+    from c in Call,
+      as: :call,
+      where: c.status in ^Call.open_statuses() and exists(unseen)
   end
 
   # "not running now" holds only while its session is not seen again (a resume): one seen
   # again is left out, not marked shown, so it is said again if that session ends again. A
   # call bound to no session (`tell_unheld/0`) is left out once its name is held again.
-  defp not_running_seen_again?(c),
-    do: seen_again?(c.to_session) or (is_nil(c.to_session) and Hub.Presence.online?(c.to_name))
+  defp not_running_seen_again?(%{to_session: nil} = c),
+    do: c.status != "pending" or Hub.Presence.online?(c.to_name)
+
+  defp not_running_seen_again?(c), do: seen_again?(c.to_session)
 
   # Answers owed to another session of this label that has ended (`Hub.Numbers.ended?/1`)
   # and that nothing serves now, listed once to a reader with a number (its new session).
@@ -4681,36 +4733,7 @@ defmodule Hub do
           c.status == "pending" and c.to_kind == "session" and is_nil(c.undelivered_at) and
             c.inserted_at <= ^cutoff
 
-    # the bound sessions of the calls told not running that are seen again (Presence and
-    # Numbers, not the database); few, as calls bound to a session are
-    back =
-      repo().all(
-        from c in due,
-          where:
-            not is_nil(c.to_session) and
-              exists(
-                from e in Event,
-                  where: e.call_id == parent_as(:call).id and e.kind == "not_running",
-                  select: 1
-              ),
-          distinct: true,
-          select: c.to_session
-      )
-      |> Enum.filter(&seen_again?/1)
-
-    repo().all(
-      from c in due,
-        where:
-          c.to_session in ^back or
-            not exists(
-              from e in Event,
-                where: e.call_id == parent_as(:call).id and e.kind == "not_running",
-                select: 1
-            ),
-        order_by: c.id,
-        limit: 100,
-        select: c.id
-    )
+    told_ids(due)
     |> Enum.each(fn id ->
       # one call's failure must not stop the rest of the sweep; a stamped call that was not
       # told live is still listed in its caller's inbox
@@ -4897,34 +4920,20 @@ defmodule Hub do
     show_undelivered(call)
   end
 
-  # The calls of `due` (a query on `Call` bound `as: :call`) a later notice may tell, by id, at
-  # most 100: as the first notice, not for a call its caller was told went to a session not
-  # running, unless that session is seen again
+  # Up to 100 due calls. All three notices resume when the session or name returns.
   defp told_ids(due) do
     back =
       repo().all(
         from c in due,
-          where:
-            not is_nil(c.to_session) and
-              exists(
-                from e in Event,
-                  where: e.call_id == parent_as(:call).id and e.kind == "not_running",
-                  select: 1
-              ),
-          distinct: true,
-          select: c.to_session
+          where: exists(not_running_events()),
+          select: %{id: c.id, status: c.status, to_name: c.to_name, to_session: c.to_session}
       )
-      |> Enum.filter(&seen_again?/1)
+      |> Enum.filter(&not_running_seen_again?/1)
+      |> Enum.map(& &1.id)
 
     repo().all(
       from c in due,
-        where:
-          c.to_session in ^back or
-            not exists(
-              from e in Event,
-                where: e.call_id == parent_as(:call).id and e.kind == "not_running",
-                select: 1
-            ),
+        where: c.id in ^back or not exists(not_running_events()),
         order_by: c.id,
         limit: 100,
         select: c.id
@@ -5816,7 +5825,10 @@ defmodule Hub do
       Enum.map(to_it.(unseen_cancels(name, number), :to_session), &{:cancelled, &1.id}),
       Enum.map(to_it.(unseen_undelivered(name, number), :from_session), &undelivered_tag/1),
       Enum.map(to_it.(unseen_held(name, number), :from_session), &{:held, &1.id, &1.held_at}),
-      Enum.map(to_it.(unseen_not_running(name, number), :from_session), &{:not_running, &1.id}),
+      for(
+        c <- to_it.(unseen_not_running(name, number), :from_session),
+        do: {if(c.to_session, do: :not_running, else: :unheld), c.id}
+      ),
       Enum.map(lines, &{:line, &1.id}),
       Enum.map(previous, &{:previous, &1.id})
     ])
@@ -6032,7 +6044,7 @@ defmodule Hub do
     ids = Enum.map(owe ++ mine, & &1.id)
     progress = last_progress_at(ids)
     how = first_events(ids, "delivered")
-    not_running = first_events(Enum.map(mine, & &1.id), "not_running")
+    not_running = not_running_times(mine)
     quiet_before = DateTime.add(now(), -quiet_s, :second)
 
     overdue =
@@ -6041,12 +6053,12 @@ defmodule Hub do
         sign = latest(c.delivered_at || c.inserted_at, progress[c.id])
 
         cond do
-          not_running[c.id] && not seen_again?(c.to_session) ->
+          not_running[c.id] ->
             %{
               call: c,
               why: :not_running,
               last_sign_at: sign,
-              not_running_at: not_running[c.id].at
+              not_running_at: not_running[c.id]
             }
 
           c.status == "delivered" and DateTime.compare(sign, quiet_before) == :lt ->
@@ -6150,6 +6162,29 @@ defmodule Hub do
     |> Map.new()
   end
 
+  @doc false
+  def not_running_times(calls) do
+    ids = for c <- calls, not not_running_seen_again?(c), do: c.id
+
+    if ids == [] do
+      %{}
+    else
+      latest = from e in not_running_events(), order_by: [desc: e.id], limit: 1
+
+      # Select the schema field so Ecto loads a DateTime, not SQLite's raw string.
+      repo().all(
+        from c in Call,
+          as: :call,
+          where: c.id in ^ids,
+          join: e in Event,
+          on: e.call_id == c.id,
+          where: e.id == subquery(latest),
+          select: {c.id, e.inserted_at}
+      )
+      |> Map.new()
+    end
+  end
+
   # Per call, its first event of `kind`: %{call_id => %{at:, meta:}}.
   defp first_events([], _kind), do: %{}
 
@@ -6217,9 +6252,7 @@ defmodule Hub do
 
     Enum.each(Map.get(batch, :held, []), &held_listed/1)
 
-    Enum.each(Map.get(batch, :not_running, []), fn c ->
-      log(c.id, "not_running_shown", system("inbox"), nil)
-    end)
+    Enum.each(Map.get(batch, :not_running, []), &not_running_shown(&1, "inbox"))
 
     Enum.each(Map.get(batch, :previous, []), fn c ->
       log(c.id, "previous_listed", system("inbox"), nil, %{session: c.from_session})

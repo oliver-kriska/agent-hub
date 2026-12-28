@@ -1706,7 +1706,10 @@ defmodule Hub.Tools do
       # A late answer replaces an expiry under the same call id.
       for(c <- inbox.answers, do: {"answer", to_string(c.id), c.status}),
       for(c <- inbox.cancelled, do: {"cancelled", to_string(c.id), nil}),
-      for(c <- inbox.not_running, do: {"not_running", to_string(c.id), nil}),
+      for(
+        c <- inbox.not_running,
+        do: {"not_running", to_string(c.id), Hub.Adapter.Session.not_running_notice(c)["notice"]}
+      ),
       for(c <- inbox.previous, do: {"previous", to_string(c.id), nil}),
       for(c <- loud_lines(inbox), do: {"line", to_string(c.id), nil}),
       for(n <- inbox.notes, not n.shown, do: {"note", to_string(n.call_id), to_string(n.id)}),
@@ -2940,21 +2943,7 @@ defmodule Hub.Tools do
   # Also for a follow-up bound to that session at the ask and still pending (`ask --re N`).
   defp not_running_status(%Call{status: status, from_name: name, to_session: number} = c, name)
        when status == "delivered" or (status == "pending" and is_binary(number)) do
-    if Hub.seen_again?(c.to_session), do: %{}, else: not_running_event(c)
-  end
-
-  defp not_running_status(_call, _name), do: %{}
-
-  defp not_running_event(c) do
-    query =
-      from(e in Hub.Event,
-        where: e.call_id == ^c.id and e.kind == "not_running",
-        order_by: [asc: e.id],
-        limit: 1,
-        select: e.inserted_at
-      )
-
-    case Hub.repo().one(query) do
+    case Hub.not_running_times([c])[c.id] do
       nil ->
         %{}
 
@@ -2962,6 +2951,11 @@ defmodule Hub.Tools do
         %{not_running: not_running_line(c, at), not_running_since: at}
     end
   end
+
+  defp not_running_status(_call, _name), do: %{}
+
+  defp not_running_line(%Call{status: "pending", to_session: nil} = c, _at),
+    do: Hub.unheld_text(c)
 
   # a pending call bound to a session (a follow-up, or `ask --session`) that session has not
   # taken yet

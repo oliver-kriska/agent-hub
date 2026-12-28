@@ -17,7 +17,7 @@ defmodule Hub.LedgerPlansTest do
     caller = attach("lp-caller")
     _bob = attach("lp-bob")
     # a push connection that takes lines: the sweep then looks for the loud lines it missed
-    _pusher = attach("lp-push", push: true, push_kinds: ~w(request line))
+    _pusher = attach("lp-push", push: true, push_kinds: ~w(request line not_running))
     for _ <- 1..3, do: call_tool(caller, "ask", %{"to" => "lp-bob", "request" => "x"})
     call_tool(caller, "say", %{"to" => "lp-bob", "text" => "a line"})
     call_tool(caller, "say", %{"to" => "lp-push", "text" => "a quiet line", "quiet" => true})
