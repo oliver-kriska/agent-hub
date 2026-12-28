@@ -1,28 +1,31 @@
-# Seconds each of the slowest test files took in a run on 2026-12-10, and "*" for every other
-# file (their average then). script/test-partitions.sh deals these out first, heaviest first,
-# each to the partition with the least so far; then the rest. A file missing here only costs
-# balance, never a test (file_name_encoding and folder_beyond_ascii: on 2026-12-26, each alone).
-# To refresh: run script/test-partitions.sh -n 4 -- --slowest-modules 200
-# (that sets --trace, so the run is slower; only for this), then
-#   cat tmp/test-partitions/4-*.log | awk '/ \([0-9.]+ms\)$/ { s = $NF; gsub(/[()ms]/, "", s) } /^ \[test\/.*\.exs\]$/ { f = $1; gsub(/[][]/, "", f); printf "%d %s\n", s / 1000 + 0.5, f }' | sort -rn | head -20
-231 test/hub/codex_push_test.exs
-219 test/hub/wait_hook_test.exs
-169 test/hub/cli_test.exs
-131 test/script/antigravity_probe_test.exs
-50 test/hub/cli_auto_name_test.exs
-42 test/hub/antigravity_client_test.exs
-41 test/hub/ask_wait_word_test.exs
-27 test/hub/delivery_test.exs
-20 test/hub/cli_rex_name_test.exs
-20 test/hub/amp_session_numbers_test.exs
+# Seconds from a green five-way run on 2026-12-28, sharing the async phase among concurrent
+# modules. See docs/developing.md to refresh. The * is the mean of the remaining files;
+# an unlisted test still runs.
+388 test/hub/wait_hook_test.exs
+309 test/hub/codex_push_test.exs
+171 test/hub/cli_test.exs
+169 test/hub/release_trial_test.exs
+77 test/script/antigravity_probe_test.exs
+46 test/hub/antigravity_client_test.exs
+40 test/hub/ask_wait_word_test.exs
+40 test/hub/cli_auto_name_test.exs
+35 test/hub/gate_script_test.exs
+35 test/hub/hub_client_build_test.exs
+29 test/hub/wake_cap_test.exs
+28 test/hub/delivery_test.exs
 18 test/hub/hook_ack_gap_test.exs
-17 test/hub/wake_cap_test.exs
-15 test/hub/tail_test.exs
-13 test/hub/held_test.exs
+18 test/hub/mcp_asked_note_test.exs
+17 test/hub/idle_reminder_test.exs
+17 test/hub/mcp_reconnect_test.exs
+14 test/hub/tail_test.exs
+14 test/hub/amp_session_numbers_test.exs
+13 test/hub/status_wait_test.exs
+13 test/hub/if_idle_line_test.exs
+12 test/hub/held_test.exs
+12 test/hub/cli_rex_name_test.exs
 12 test/hub/hub_test.exs
-12 test/hub/file_name_encoding_test.exs
-11 test/hub/codex_shared_name_test.exs
 11 test/hub/answers_ack_test.exs
+11 test/hub/mcp_cancel_wait_test.exs
 11 test/hub/agents_folder_test.exs
-10 test/hub/folder_beyond_ascii_test.exs
+10 test/hub/file_name_encoding_test.exs
 2 *

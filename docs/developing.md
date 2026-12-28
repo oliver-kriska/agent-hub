@@ -83,6 +83,16 @@ its own `MIX_TEST_PARTITION`. With `script/test-partitions.times`, the slowest f
 out first. `--failed` reruns only what failed in the last run. Each partition writes its log to
 `tmp/test-partitions/`. (`script/test-partitions.sh`)
 
+To refresh the weights without changing test concurrency, run the following from the root.
+After a green run, compare the output with `script/test-partitions.times`. Replace the slow
+rows and keep `*` for the other files. The formatter divides each partition's async time among
+its concurrent modules in proportion to their elapsed time, including setup and cleanup.
+
+```sh
+script/test-lock.sh -- script/test-partitions.sh -n 5 -- --formatter=ExUnit.CLIFormatter --formatter=Hub.Test.PartitionTimes &&
+  awk '$1 >= 10' tmp/test-partitions/weights-[1-5].txt | sort -rn
+```
+
 **Linux (experimental).** Run `script/test-linux.sh` for arm64 or
 `LINUX_ARCH=x86_64 script/test-linux.sh` for x86_64 with Docker running.
 It takes the test lock itself. It builds a Debian image with the pinned OTP,
