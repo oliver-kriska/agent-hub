@@ -689,10 +689,16 @@ defmodule HubCli do
     if near = nearest(typed, known), do: "; did you mean `hub #{near}`?", else: ""
   end
 
-  defp plain_terminal?, do: is_nil(HubNumber.antigravity_env()) and HubNumber.agentless?()
+  @ps_failed "could not verify a plain terminal: `ps` failed to list parent processes"
+  defp plain_terminal, do: is_nil(HubNumber.antigravity_env()) and HubNumber.agentless_status()
 
   defp add_person(socket, name, dry?) do
-    unless plain_terminal?(), do: die("run person add in a plain terminal outside an agent session")
+    case plain_terminal() do
+      true -> :ok
+      false -> die("run person add in a plain terminal outside an agent session")
+      :error -> die(@ps_failed)
+    end
+
     unless valid_name?(name), do: die("not a hub name: use letters, digits, dot, dash or underscore (max 64), starting with a letter or digit")
 
     # Ask first, even for a real add: an older hub must refuse before we touch a file.
@@ -703,7 +709,7 @@ defmodule HubCli do
     if File.lstat(dir) != {:error, :enoent} do
       if why = names_dir_error(dir, false), do: die(why)
     end
-    unless File.lstat(path) == {:error, :enoent}, do: die("cannot claim #{path}; choose a fresh name")
+    unless File.lstat(path) == {:error, :enoent}, do: die(cannot_claim(path))
 
     if dry? do
       print("Would register #{name} as a local person and save a new secret in #{path}. Nothing written.")
@@ -712,8 +718,8 @@ defmodule HubCli do
       # keep it even if the reply is lost: the hub may have committed the name.
       secret = Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)
       case write_secret(path, name, secret, :fresh) do
-        {:ok, ^secret} ->
-          person_request(socket, Map.merge(msg, %{dry_run: false, secret: secret}))
+        {:ok, saved} ->
+          person_request(socket, Map.merge(msg, %{dry_run: false, secret: secret}), saved)
           print("Registered #{name} as a local person. Read questions with `hub --as #{name} asked`.")
 
         {:error, why} -> die(why)
@@ -721,18 +727,42 @@ defmodule HubCli do
     end
   end
 
-  defp person_request(socket, msg) do
-    sock = connect!(socket)
-    if why = trust_error(socket), do: die(untrusted(socket, why))
-    with :ok <- send_line(sock, msg), {:ok, %{"type" => "person_ok"}} <- recv(sock, 60_000) do
-      :gen_tcp.close(sock)
-    else
-      {:ok, %{"type" => "rejected", "reason" => "hello or attach first"}} ->
-        die("this hub does not know person add; restart it on the current version")
-      {:ok, %{"type" => "rejected", "reason" => why}} -> die(why)
-      _ -> die("no confirmation from the hub; check `hub agents --all` before trying again")
+  defp cannot_claim(path) do
+    "cannot claim #{path}; choose a fresh name. Remove a leftover file only if no add is in progress " <>
+      "and `hub agents --all` shows no such name, even with different capitalization"
+  end
+
+  defp person_request(socket, msg, saved \\ nil) do
+    if why = socket_path_error(socket), do: die(why)
+
+    sock =
+      case connect(socket) do
+        {:ok, sock} -> sock
+        {:error, reason} -> unconfirmed(unreachable(socket, reason), saved)
+      end
+
+    if why = trust_error(socket), do: unconfirmed(untrusted(socket, why), saved)
+    reply = with :ok <- send_line(sock, msg), do: recv(sock, 60_000)
+    :gen_tcp.close(sock)
+
+    case reply do
+      {:ok, %{"type" => "person_ok"}} -> :ok
+      {:ok, %{"type" => "rejected", "reason" => why}} when is_binary(why) ->
+        if saved, do: discard_secret(saved)
+
+        cond do
+          why == "hello or attach first" -> die("this hub does not know person add; restart it on the current version")
+          saved -> die(String.replace(why, saved.secret, "[redacted]"))
+          true -> die(why)
+        end
+
+      _ -> unconfirmed("no confirmation from the hub", saved)
     end
   end
+
+  defp unconfirmed(why, nil), do: die(why)
+  defp unconfirmed(why, saved),
+    do: die("#{why}; kept the secret in #{saved.path}; check `hub agents --all` before trying again")
 
   defp cli(socket, plan, opts, args) do
     follow_up? = is_integer(opts[:re]) or is_integer(opts[:replaces])
@@ -1700,6 +1730,8 @@ defmodule HubCli do
   end
 
   defp send_attach(sock, socket, name, secret, a) do
+    terminal = a[:check_terminal] && plain_terminal()
+
     msg =
       %{"type" => "attach", "name" => name, "harness" => a.harness, "push" => a[:push] == true,
         "description" => a[:description], "register" => Map.get(a, :register, true),
@@ -1710,7 +1742,7 @@ defmodule HubCli do
         # which client build runs it, and for one that lives on (an MCP server, a listener)
         # what it is, for `hub.doctor`'s line on clients older than the install
         "role" => a[:role], "client" => client_build(),
-        "terminal" => if(a[:check_terminal] && plain_terminal?(), do: true)}
+        "terminal" => if(terminal == true, do: true)}
       |> Map.merge(Map.new(a[:numbered] || %{}, fn {k, v} -> {Atom.to_string(k), v} end))
       |> Map.reject(fn {_, v} -> is_nil(v) end)
 
@@ -1758,6 +1790,9 @@ defmodule HubCli do
       # `retry`: the hub was busy (its database), not refusing this attach for good
       {:ok, %{"type" => "rejected", "reason" => r, "retry" => true}} when is_binary(r) ->
         {:error, "hub busy: " <> r}
+
+      {:ok, %{"type" => "rejected", "reason" => "a person's name needs" <> _ = r}} when terminal == :error ->
+        {:error, "hub refused: #{r}; #{@ps_failed}"}
 
       {:ok, %{"type" => "rejected", "reason" => r}} when is_binary(r) ->
         {:error, "hub refused: " <> r}
@@ -1818,26 +1853,91 @@ defmodule HubCli do
     dir = Path.dirname(path)
     tmp = path <> "~" <> Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
 
-    with nil <- names_dir_error(dir),
-         {:ok, :ok} <- File.open(tmp, [:write, :exclusive, :binary], fn io ->
-                         with :ok <- File.chmod(tmp, 0o600), do: IO.binwrite(io, secret)
-                       end),
-         :ok <- if(mode == :fresh, do: File.ln(tmp, path), else: File.rename(tmp, path)),
-         :ok <- if(mode == :fresh, do: File.rm(tmp), else: :ok) do
-      {:ok, secret}
-    else
+    write = fn io -> with :ok <- File.chmod(tmp, 0o600), do: IO.binwrite(io, secret) end
+
+    result =
+      with nil <- names_dir_error(dir),
+           {:ok, written} <- File.open(tmp, [:write, :exclusive, :binary], write) do
+        # Only clean up a temporary file this invocation created.
+        result = with :ok <- written, do: publish_secret(tmp, path, secret, mode)
+        unless match?({:ok, _}, result), do: remove_temp_secret(tmp)
+        result
+      end
+
+    case result do
+      {:ok, _} -> result
+      {:error, :eexist} when mode == :fresh -> {:error, cannot_claim(path)}
       error when mode == :fresh ->
-        unless is_binary(error), do: File.rm(tmp)
         {:error, "cannot save a new secret for #{name} in #{dir} (#{inspect(error)}); no person registered"}
+
+      :different_case ->
+        {:error, "not saving the secret for #{name}: #{path} belongs to a differently capitalized name"}
 
       why when is_binary(why) ->
         {:error, "not saving the secret for #{name}: #{why}; " <>
                    "the name is yours on the hub, but the next attach will need --takeover"}
 
       error ->
-        File.rm(tmp)
         {:error, "cannot save the secret for #{name} in #{dir} (#{inspect(error)}); " <>
                    "the name is yours on the hub, but the next attach will need --takeover"}
+    end
+  end
+
+  defp remove_temp_secret(tmp) do
+    case File.rm(tmp) do
+      {:error, reason} when reason != :enoent -> warn("cannot remove temporary secret #{tmp} (#{reason})")
+      _ -> :ok
+    end
+  end
+
+  # On a case-insensitive volume lstat can find another name's file. Only an exact
+  # directory entry may be replaced. On a case-sensitive volume the names are distinct.
+  defp publish_secret(tmp, path, secret, :replace) do
+    case File.lstat(path) do
+      {:error, :enoent} -> with :ok <- File.rename(tmp, path), do: {:ok, secret}
+      {:ok, _} ->
+        with {:ok, entries} <- File.ls(Path.dirname(path)),
+             true <- (Path.basename(path) in entries or :different_case),
+             :ok <- File.rename(tmp, path), do: {:ok, secret}
+      error -> error
+    end
+  end
+
+  defp publish_secret(tmp, path, secret, :fresh) do
+    with {:ok, stat} <- File.lstat(tmp), :ok <- File.ln(tmp, path) do
+      saved = %{path: path, secret: secret, inode: stat.inode, device: stat.major_device}
+      # read_secret refuses multiple links. Do not register until the temporary one is gone.
+      case File.rm(tmp) do
+        :ok -> {:ok, saved}
+        error ->
+          discard_secret(saved)
+          error
+      end
+    end
+  end
+
+  defp our_secret?(path, %{secret: secret, inode: inode, device: device}) do
+    match?({:ok, %File.Stat{type: :regular, inode: ^inode, major_device: ^device}}, File.lstat(path)) and
+      File.read(path) == {:ok, secret}
+  end
+
+  # A concurrent attach may have replaced the file. Check again under a private name
+  # before unlinking; if the rename caught a replacement, put it back without clobbering.
+  defp discard_secret(%{path: path} = saved) do
+    aside = path <> "~" <> Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+    with nil <- names_dir_error(Path.dirname(path), false),
+         true <- our_secret?(path, saved),
+         :ok <- File.rename(path, aside) do
+      if our_secret?(aside, saved) or File.ln(aside, path) == :ok do
+        remove_temp_secret(aside)
+      else
+        warn("#{path} changed during cleanup; its replacement was preserved at #{aside}")
+      end
+    else
+      false -> :ok
+      {:error, :enoent} -> :ok
+      _ -> warn("cannot clean up #{path}; check `hub agents --all` before removing any leftover file")
     end
   end
 

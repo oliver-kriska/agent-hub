@@ -70,7 +70,8 @@ defmodule Hub.CliAutoNameTest do
   # The client under `chain`, outermost first: "claude"/"amp" (perl by that name), :sh (a
   # shell that stays), or "perl" (a program of its own). Returns {pid of the outermost, port}.
   defp start(ctx, chain, args, env \\ []) do
-    hub = [System.find_executable("elixir"), @client, "--socket", Hub.Socket.socket_path() | args]
+    socket = ctx[:socket] || Hub.Socket.socket_path()
+    hub = [System.find_executable("elixir"), @client, "--socket", socket | args]
 
     argv =
       chain
@@ -186,6 +187,132 @@ defmodule Hub.CliAutoNameTest do
     assert {_, 0} = run(ctx, [], as ++ ["answer", id, "Tuesday"], env)
     assert {reply, false} = Hub.Test.Helpers.call_tool(caller, "status", %{"call_id" => id})
     assert JSON.decode!(reply)["answer"] == "Tuesday"
+  end
+
+  test "an ordinary welcome cannot overwrite a differently capitalized secret", ctx do
+    dir = Path.join([Path.dirname(Hub.Socket.socket_path()), "hub", "names"])
+    File.mkdir_p!(dir)
+    original = Path.join(dir, "person-case")
+    other = Path.join(dir, "Person-case")
+    File.write!(original, "original")
+    same_file? = File.exists?(other)
+
+    # No row for the original: exercise the client's protection independently of the hub's.
+    assert {out, 0} = run(ctx, [], ["--as", "Person-case", "inbox"])
+    assert File.read!(original) == "original"
+    refute out =~ "original"
+
+    if same_file? do
+      assert out =~ "not saving the secret for Person-case"
+    else
+      assert File.read!(other) != "original"
+    end
+  end
+
+  describe "person add with the hub's replies under test control" do
+    setup do
+      socket = Hub.Test.Helpers.stand_in_path()
+      opts = [:binary, packet: :line, ifaddr: {:local, socket}, active: false]
+      {:ok, listen} = :gen_tcp.listen(0, opts)
+      %{socket: socket, listen: listen}
+    end
+
+    defp start_add(ctx, name) do
+      client = start(ctx, [], ["person", "add", name], [{"ANTIGRAVITY_CONVERSATION_ID", nil}])
+      {:ok, check} = :gen_tcp.accept(ctx.listen, @start_ms)
+      msg = Hub.Test.Helpers.recv(check, @start_ms)
+      assert %{"type" => "person_add", "dry_run" => true, "name" => ^name} = msg
+      refute Map.has_key?(msg, "secret")
+      {client, check}
+    end
+
+    defp reply(sock, msg) do
+      :ok = Hub.Test.Helpers.send_line(sock, msg)
+      :gen_tcp.close(sock)
+    end
+
+    defp registration(ctx, name, checks) do
+      for check <- checks, do: reply(check, %{type: "person_ok"})
+      {:ok, sock} = :gen_tcp.accept(ctx.listen, @start_ms)
+      msg = Hub.Test.Helpers.recv(sock, @start_ms)
+      assert %{"type" => "person_add", "dry_run" => false, "name" => ^name} = msg
+      secret = Map.fetch!(msg, "secret")
+      path = Path.join([Path.dirname(ctx.socket), "hub", "names", name])
+      assert File.read!(path) == secret
+      assert File.stat!(path).links == 1
+      {sock, path, secret}
+    end
+
+    test "a refusal after saving removes just the rejected secret", ctx do
+      name = "person-refused"
+      {client, check} = start_add(ctx, name)
+      {sock, path, secret} = registration(ctx, name, [check])
+      reply(sock, %{type: "rejected", reason: "registration refused: #{secret}"})
+      assert {out, 1} = collect(client)
+      assert out =~ "registration refused"
+      refute out =~ secret
+      refute File.exists?(path)
+      assert Path.wildcard(path <> "~*") == []
+    end
+
+    test "a refusal leaves a changed secret or a replacement file alone", ctx do
+      for change <- [:edit, :replace] do
+        name = "person-#{change}"
+        {client, check} = start_add(ctx, name)
+        {sock, path, secret} = registration(ctx, name, [check])
+
+        if change == :edit do
+          File.write!(path, "changed")
+        else
+          File.write!(path <> "~next", secret)
+          File.rename!(path <> "~next", path)
+        end
+
+        reply(sock, %{type: "rejected", reason: "already registered"})
+        assert {out, 1} = collect(client)
+        refute out =~ secret
+        assert File.read!(path) == if(change == :edit, do: "changed", else: secret)
+      end
+    end
+
+    test "a lost reply leaves the secret and names its path", ctx do
+      name = "person-lost"
+      {client, check} = start_add(ctx, name)
+      {sock, path, secret} = registration(ctx, name, [check])
+      :gen_tcp.close(sock)
+      assert {out, 1} = collect(client)
+      assert out =~ "kept the secret in #{path}"
+      assert out =~ "hub agents --all"
+      refute out =~ secret
+      assert File.read!(path) == secret
+    end
+
+    test "two simultaneous adds pass the check but only one claims the name", ctx do
+      name = "person-race"
+      {first, check1} = start_add(ctx, name)
+      {second, check2} = start_add(ctx, name)
+      {sock, path, secret} = registration(ctx, name, [check1, check2])
+      :gen_tcp.close(ctx.listen)
+      reply(sock, %{type: "person_ok"})
+
+      assert [{won, 0}, {lost, 1}] = Enum.sort_by([collect(first), collect(second)], &elem(&1, 1))
+      assert won =~ "Registered #{name}"
+      assert lost =~ "cannot claim #{path}"
+      assert lost =~ "hub agents --all"
+      refute won =~ secret
+      refute lost =~ secret
+      assert File.read!(path) == secret
+      assert Path.wildcard(path <> "~*") == []
+    end
+
+    test "an older hub refuses before the client saves a secret", ctx do
+      name = "person-older"
+      {client, check} = start_add(ctx, name)
+      reply(check, %{type: "rejected", reason: "hello or attach first"})
+      assert {out, 1} = collect(client)
+      assert out =~ "this hub does not know person add"
+      refute File.exists?(Path.join([Path.dirname(ctx.socket), "hub", "names", name]))
+    end
   end
 
   # `start/4`, returning once the client has read the names file without its agent and asked

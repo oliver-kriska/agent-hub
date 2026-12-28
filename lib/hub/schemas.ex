@@ -6,6 +6,7 @@ defmodule Hub.Endpoint do
   """
   use Ecto.Schema
   import Ecto.Changeset
+  import Ecto.Query, only: [from: 2]
 
   @kinds ~w(session amp_thread codex_thread)
   def kinds, do: @kinds
@@ -70,12 +71,43 @@ defmodule Hub.Endpoint do
     )
     |> validate_inclusion(:kind, @kinds)
     |> validate_length(:description, max: 500, count: :graphemes)
-    |> validate_exclusion(:harness, ["person"], message: "is reserved for `hub person add`")
+    |> validate_change(:harness, fn :harness, label ->
+      if person_label?(label), do: [harness: "is reserved for `hub person add`"], else: []
+    end)
     |> validate_length(:harness, max: 40, count: :graphemes)
     |> validate_amp_thread()
     |> validate_codex_thread()
     |> unique_constraint(:name)
+    |> protect_secret_path()
   end
+
+  def person_label?(label),
+    do: is_binary(label) and String.downcase(String.trim(label)) == "person"
+
+  # Names are ASCII. Two spellings can share one secret file on a case-insensitive disk.
+  # Check in the insert's immediate transaction, including for automatically chosen names.
+  def matching_name(name),
+    do: from(e in __MODULE__, where: fragment("? = ? COLLATE NOCASE", e.name, ^name))
+
+  defp protect_secret_path(%{changes: %{name: name}} = cs) do
+    prepare_changes(cs, fn cs ->
+      matches = matching_name(name)
+
+      conflicts =
+        if get_field(cs, :harness) == "person",
+          do: matches,
+          else: from(e in matches, where: e.harness == "person")
+
+      if cs.repo.exists?(conflicts),
+        do:
+          add_error(cs, :name, "is already registered (ignoring case); choose a fresh name",
+            validation: :secret_path
+          ),
+        else: cs
+    end)
+  end
+
+  defp protect_secret_path(cs), do: cs
 
   # The session id goes into Codex's argv and the directory is where its turns run: a UUID
   # and an absolute path, nothing that could read as an option.
@@ -303,6 +335,8 @@ defmodule Hub.Call do
     # N (`ask --replaces N`, which cancelled N as it opened this one)
     field :re_call_id, :integer
     field :replaces, :boolean, default: false
+    # For the sender's receipt only, from the name resolved inside Hub.say/2.
+    field :to_person, :boolean, virtual: true, default: false
     # a quiet line (`Hub.say/2` with `quiet: true`), as read by `Hub.inbox/2`; not stored here
     # (its `line` event's meta says it)
     field :quiet, :boolean, virtual: true, default: false

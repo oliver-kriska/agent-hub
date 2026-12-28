@@ -1508,17 +1508,18 @@ defmodule Hub.Conn do
   # Registration has no presence or welcome. An older hub rejects this first line
   # instead of silently creating an ordinary session. Never log the supplied secret.
   defp handle_msg(%{"type" => "person_add"} = msg, %{mode: nil} = state) do
-    case Hub.Tools.add_person(msg) do
-      :ok ->
-        write(state.sock, %{"type" => "person_ok"})
-        :gen_tcp.close(state.sock)
-        nil
-
-      {:error, reason} ->
-        reject(state, reason)
-    end
+    Hub.Tools.add_person(msg)
   rescue
     e -> reject(state, "hub error checking or adding a person" <> retry_if_busy(e))
+  else
+    # A failed write after commit is never a rejection: the client must keep its secret.
+    :ok ->
+      write(state.sock, %{"type" => "person_ok"})
+      :gen_tcp.close(state.sock)
+      nil
+
+    {:error, reason} ->
+      reject(state, reason)
   end
 
   # The attach line carries the name's secret: a failure here is logged by its message only,

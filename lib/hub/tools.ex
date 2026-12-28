@@ -76,7 +76,7 @@ defmodule Hub.Tools do
     agent = agent(msg["agent"])
 
     cond do
-      msg["harness"] == "person" ->
+      Endpoint.person_label?(msg["harness"]) ->
         {:error, "person is reserved; use `hub person add NAME` from a plain terminal"}
 
       msg["name"] in [nil, ""] and agent != nil ->
@@ -150,28 +150,35 @@ defmodule Hub.Tools do
           {:error,
            "use a name starting with a letter or digit, then letters, digits, dot, dash or underscore (max 64)"}
 
-        Hub.repo().exists?(from e in Endpoint, where: e.name == ^name) ->
-          {:error, "#{name} is already registered; choose a fresh name"}
-
         msg["dry_run"] == true ->
-          :ok
+          if Hub.repo().exists?(Endpoint.matching_name(name)),
+            do: {:error, "#{name} is already registered (ignoring case); choose a fresh name"},
+            else: :ok
 
         msg["dry_run"] == false and is_binary(secret) and byte_size(secret) == 43 ->
-          %Endpoint{harness: "person", secret_hash: hash(secret)}
-          |> Endpoint.changeset(%{name: name, kind: "session"})
-          |> Hub.repo().insert()
-          |> case do
-            {:ok, ep} ->
-              Hub.log(nil, "endpoint_registered", registry(), nil, %{
-                name: name,
-                kind: ep.kind,
-                harness: "person"
-              })
+          # A rejected reply lets the client discard its secret. The row and event must
+          # therefore commit together, even if writing the event fails.
+          changeset =
+            Endpoint.changeset(%Endpoint{harness: "person", secret_hash: hash(secret)}, %{
+              name: name,
+              kind: "session"
+            })
 
-              :ok
+          case Hub.repo().transaction(fn repo ->
+                 case repo.insert(changeset) do
+                   {:ok, ep} ->
+                     Hub.log(nil, "endpoint_registered", registry(), nil, %{
+                       name: name,
+                       kind: ep.kind,
+                       harness: "person"
+                     })
 
-            {:error, cs} ->
-              {:error, errors(cs)}
+                   {:error, cs} ->
+                     repo.rollback(errors(cs))
+                 end
+               end) do
+            {:ok, _} -> :ok
+            {:error, _} = error -> error
           end
 
         true ->
@@ -506,10 +513,13 @@ defmodule Hub.Tools do
 
       {:error, cs} ->
         # only the name being there already is a race to retry; anything else is refused
-        if Keyword.get_values(cs.errors, :name)
-           |> Enum.any?(fn {_, o} -> o[:constraint] == :unique end),
-           do: :conflict,
-           else: {:error, "attach refused: #{errors(cs)}"}
+        reasons = Keyword.get_values(cs.errors, :name)
+
+        cond do
+          Enum.any?(reasons, fn {_, o} -> o[:validation] == :secret_path end) -> :taken
+          Enum.any?(reasons, fn {_, o} -> o[:constraint] == :unique end) -> :conflict
+          true -> {:error, "attach refused: #{errors(cs)}"}
+        end
     end
   end
 
@@ -2576,6 +2586,8 @@ defmodule Hub.Tools do
         "`status ID` shows it. It owes no answer."
   end
 
+  defp idle_told(%Call{to_person: true} = line, _asked_at), do: "#{line.to_name} reads by hand"
+
   defp idle_told(line, asked_at) do
     said =
       with [] <- Hub.Presence.idle_said(line.to_name, line.to_session) do
@@ -2642,6 +2654,8 @@ defmodule Hub.Tools do
 
   # When quiet lines arrive, by receiver.
   defp quiet_arrives(lines) do
+    {people, lines} = Enum.split_with(lines, & &1.to_person)
+
     # a Codex push session gets none along (each event a turn of its own): its `inbox` alone
     {codex, others} =
       lines
@@ -2666,7 +2680,7 @@ defmodule Hub.Tools do
         Enum.map(
           counted,
           &"#{&1} is a Codex session nothing reaches now: it is only told how many lines wait, and sees it at its next `inbox` read"
-        )
+        ) ++ Enum.map(people, &"#{&1.to_name} is a person who reads lines only in `inbox`")
 
     Enum.join(arrives, "; ")
   end
@@ -3724,6 +3738,9 @@ defmodule Hub.Tools do
 
   # The `say` warning when nothing in the receiving session takes lines now: no push that
   # names `line` (a client older than lines names its kinds without it), no waiting `next`.
+  defp unheard_line(%Call{to_person: true} = line),
+    do: "#{line.to_name} is a person. They see line #{line.id} in `inbox`, not in `asked`."
+
   defp unheard_line(line) do
     if Hub.Presence.listening(line.to_name, "line") == "none",
       do:
@@ -3752,11 +3769,6 @@ defmodule Hub.Tools do
     now = DateTime.utc_now()
 
     %{deadline_at: c.deadline_at, deadline_in: left(DateTime.diff(c.deadline_at, now))}
-    |> Map.merge(
-      if c.status == "pending" and c.to_kind == "session",
-        do: %{listening: Hub.Presence.listening_in(c.to_name, c.to_session)},
-        else: %{}
-    )
     |> Map.merge(if c.undelivered_at, do: %{undelivered_at: c.undelivered_at}, else: %{})
     |> Map.merge(
       if c.still_undelivered_at,
@@ -3781,6 +3793,9 @@ defmodule Hub.Tools do
 
       nil ->
         %{}
+
+      callee when c.to_kind == "session" ->
+        %{callee: callee, listening: Hub.Presence.listening_in(c.to_name, c.to_session)}
 
       callee ->
         %{callee: callee}

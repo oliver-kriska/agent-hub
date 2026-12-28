@@ -2255,16 +2255,21 @@ hub person add mira
 
 The first command checks the name and shows where the secret would go. It writes nothing.
 The second saves the secret beside the socket and registers a local person. Neither attaches
-a session. An existing name stays as it is, even if you own it. Keep the secret: `--takeover`
-cannot replace it. You can close the terminal. `hub agents` lists the person locally even
-when offline, with the number of open questions and when the oldest was asked. Other hubs
-cannot list or ask the person.
+a session. Pick a name that differs from every registered name by more than letter case:
+`mira` and `Mira` can share a secret file on disk. Use the exact spelling when asking.
+Keep the secret: `--takeover` cannot replace it. If the reply is lost, keep the file and
+check `hub agents --all` before trying again.
+
+You can close the terminal. `hub agents` lists the person locally even when offline, with
+the number of open questions, the age of the oldest and a separate count of other unread
+mail, including answers and lines. Other hubs cannot list or ask the person.
 
 Any local agent can now ask `hub --as atlas ask mira "Which day works?"`. The hub gives
 the caller a call number and keeps the question until its deadline, 24 hours by default.
-Both `ask` and `status 1` tell the caller that Mira reads questions when she checks her
+Both `ask` and `status 1` tell the caller that a person reads questions when they check their
 mailbox and give the deadline in UTC. There is no notification, listener or external
 account. The hub does not retry delivery or warn the caller that nobody is listening.
+Plain `status` keeps the question in `open_calls` and leaves it out of `overdue`.
 The caller can still add a note or cancel the question.
 
 Back at the same hub, use the number from your list in place of `1`:
@@ -2279,7 +2284,9 @@ hub --as mira answer 1 "Tuesday"
 delivery. You can answer directly: the hub confirms it recorded the answer, the row
 disappears and `hub --as atlas inbox` gives the caller `Tuesday`.
 
-Use `hub --as mira inbox` to take delivery and read notes. You can pipe these commands.
+Use `hub --as mira inbox` to take delivery and read notes. Lines sent with `hub say mira`
+appear only in `inbox`. You can pipe these commands.
+
 Use the current CLI: a 0.1.19 client can list and ask people on a newer hub but cannot act
 as one. The CLI checks for an agent above it. This prevents accidents, not impersonation:
 a detached or unrecognised process may look like a terminal and programs under the same
@@ -2290,6 +2297,16 @@ Expired questions leave the list. If you kept the number, the hub can still hand
 late answer for less than seven days after the deadline on this hub. An asking session
 must have supplied a session number. For a plain terminal caller without one, the hub
 refuses the late answer and suggests sending a line with `hub say --re` instead.
+
+To remove a person, run `hubctl hub.unregister mira` (`mix hub.unregister mira` from
+source). The hub refuses while any question to or from that person is open. If the secret
+is lost, restore it from backup or have callers cancel their questions and wait for any
+remaining ones to expire. Removal leaves the ledger and secret file in place. Retire the
+name: reusing it can give the next owner access to past mail.
+
+An existing session marked exactly `person` becomes a protected mailbox on upgrade.
+Downgrading the hub to 0.1.19 allows takeover and lets an agent attach and change that
+label. Upgrading again does not restore a label or secret that changed.
 
 ## Open questions: `hub --as ME asked`
 

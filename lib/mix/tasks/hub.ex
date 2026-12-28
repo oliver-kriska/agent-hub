@@ -365,12 +365,13 @@ defmodule Mix.Tasks.Hub.RegisterSession do
 end
 
 defmodule Mix.Tasks.Hub.Unregister do
-  @shortdoc "Remove a session or Amp thread endpoint"
+  @shortdoc "Remove a session, person, Amp thread or Codex thread endpoint"
   @moduledoc """
   usage: mix hub.unregister NAME
 
-  Deletes the endpoint NAME (a session, an Amp thread or a Codex thread) from the hub's
-  database; the calls to and from it stay in the ledger. There is no --dry-run: `mix hub.endpoints` lists what is there.
+  Deletes the endpoint NAME from the hub's database. A person cannot be removed while
+  questions to or from them are open. The ledger and local secret file stay in place.
+  There is no --dry-run: `mix hub.endpoints` lists what is there.
 
   It has no option of its own.
   """

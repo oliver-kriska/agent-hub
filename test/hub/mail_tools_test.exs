@@ -281,15 +281,67 @@ defmodule Hub.MailToolsTest do
     test "an ordinary registration cannot create a person or convert an existing name", %{
       add: add
     } do
-      assert {:error, _} = Hub.register(%{name: "pretend", kind: "session", harness: "person"})
-      assert {:rejected, _} = attach("pretend", harness: "person")
+      for label <- ["person", " Person "] do
+        assert {:error, _} = Hub.register(%{name: "pretend", kind: "session", harness: label})
+        assert {:rejected, _} = attach("pretend", harness: label)
+      end
+
       assert {:error, _} = Hub.register(%{name: "reader-one", kind: "session", harness: "amp"})
       assert {:error, _} = Hub.Tools.add_person(%{add | "name" => "other", "terminal" => false})
       assert {:ok, _} = Hub.register_session("occupied")
       assert {:error, _} = Hub.Tools.add_person(%{add | "name" => "occupied"})
       assert {:error, _} = Hub.Tools.add_person(%{add | "name" => "occupied", "dry_run" => true})
+    end
 
-      assert {:error, _} =
+    test "a person's secret path is reserved regardless of case on either registration order", %{
+      add: add
+    } do
+      assert {:rejected, _} = attach("Reader-One")
+      assert {:error, _} = Hub.register_session("READER-one")
+      assert {:error, _} = Hub.resolve("Reader-One")
+
+      agent = %{
+        "pid" => 4_000_000,
+        "started" => "Thu Jan  1 00:00:00 1970",
+        "base" => "Reader-One"
+      }
+
+      assert {_, %{"name" => "Reader-One-2"}} = attach_welcome(nil, agent: agent)
+
+      assert {:ok, _} = Hub.register_session("Occupied")
+
+      for dry <- [true, false] do
+        assert {:error, _} = Hub.Tools.add_person(%{add | "name" => "occupied", "dry_run" => dry})
+      end
+
+      assert {:ok, _} = Hub.register_session("occupied")
+    end
+
+    test "a rejected registration never leaves a person without a usable secret", %{add: add} do
+      Hub.repo().query!("""
+      CREATE TEMP TRIGGER refuse_registration BEFORE INSERT ON hub_events
+      WHEN NEW.kind='endpoint_registered' BEGIN SELECT RAISE(ABORT, 'refused'); END
+      """)
+
+      {:ok, sock} =
+        :gen_tcp.connect({:local, Hub.Socket.socket_path()}, 0, [
+          :binary,
+          packet: :line,
+          active: false
+        ])
+
+      send_line(sock, Map.merge(add, %{"type" => "person_add", "name" => "reader-two"}))
+      assert %{"type" => "rejected"} = recv(sock)
+      Hub.repo().query!("DROP TRIGGER temp.refuse_registration")
+      assert {:error, _} = Hub.resolve("reader-two")
+      assert :ok = Hub.Tools.add_person(%{add | "name" => "reader-two"})
+    end
+
+    test "a peer cannot distinguish a person from an unknown name" do
+      assert {:error, reason} = Hub.resolve("missing")
+      hidden = String.replace(reason, "missing", "reader-one")
+
+      assert {:error, ^hidden} =
                Hub.call(%{
                  from: %{name: "sender@away", kind: "peer"},
                  to: "reader-one",
@@ -365,12 +417,68 @@ defmodule Hub.MailToolsTest do
       status = JSON.decode!(text)
       assert status["callee"]["sentence"] == warning
       assert status["next_move"] =~ "check their mailbox"
+      refute Map.has_key?(status, "listening")
       assert [%{"call_id" => ^id}] = inbox(reader)["requests"]
       assert [%{shown: true}] = Hub.notes([id])
       {text, false} = call_tool(caller, "status", %{"call_id" => id})
       assert %{"status" => "delivered", "callee" => %{"state" => "person"}} = JSON.decode!(text)
       assert {_, false} = call_tool(reader, "answer", %{"call_id" => id, "text" => "Tuesday"})
       assert [%{"call_id" => ^id, "answer" => "Tuesday"}] = inbox(caller)["answers"]
+    end
+
+    test "manual questions stay open without overdue warnings and protect the name until answered",
+         %{terminal: opts} do
+      caller = attach("writer")
+      reader = attach("reader-one", opts)
+      id = ask!(caller, "reader-one")
+      set(id, inserted_at: ago(4000))
+
+      for phase <- ["pending", "delivered"] do
+        if phase == "delivered" do
+          assert [%{"call_id" => ^id}] = inbox(reader)["requests"]
+          set(id, delivered_at: ago(2000))
+        end
+
+        {text, false} = call_tool(caller, "status", %{})
+        assert %{"open_calls" => [%{"call_id" => ^id}], "overdue" => []} = JSON.decode!(text)
+        assert {:error, reason} = Hub.unregister("reader-one")
+        assert reason =~ "open"
+      end
+
+      assert {_, false} = call_tool(reader, "answer", %{"call_id" => id, "text" => "yes"})
+      outgoing = ask!(reader, "writer")
+      assert {:error, _} = Hub.unregister("reader-one")
+      assert {_, false} = call_tool(reader, "cancel", %{"call_id" => outgoing})
+      assert {:ok, _} = Hub.unregister("reader-one")
+    end
+
+    test "the caller receives expiry and can get a late answer from a person", %{terminal: opts} do
+      caller = attach("writer", seen("claude:late-1"))
+      id = ask!(caller, "reader-one")
+      set(id, deadline_at: ago(60))
+      Hub.sweep()
+      assert [%{"call_id" => ^id, "status" => "expired"}] = inbox(caller)["answers"]
+      reader = attach("reader-one", opts)
+      assert {_, false} = call_tool(reader, "answer", %{"call_id" => id, "text" => "later"})
+      assert [%{"call_id" => ^id, "answer" => "later"}] = inbox(caller)["answers"]
+    end
+
+    test "a line to a person names inbox, not a missing listener", %{terminal: opts} do
+      caller = attach("writer")
+      ref = tool(caller, "say", %{"to" => "reader-one", "text" => "FYI"})
+      assert %{"ref" => ^ref, "warning" => warning} = recv(caller)
+      assert warning =~ "person"
+      assert warning =~ "inbox"
+      reader = attach("reader-one", opts)
+      assert [%{"text" => "FYI"}] = inbox(reader)["lines"]
+
+      for option <- ["quiet", "if_idle"] do
+        {text, false} =
+          call_tool(caller, "say", %{"to" => "reader-one", "text" => "FYI", option => true})
+
+        assert text =~ "only in `inbox`"
+        assert [%{"text" => "FYI", "quiet" => true}] = inbox(reader)["lines"]
+      end
     end
 
     test "a mixed ask still reaches the agent; pending questions can expire or be cancelled" do

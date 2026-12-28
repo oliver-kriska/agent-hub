@@ -138,7 +138,8 @@ defmodule Hub do
   Everyone reachable from here. `local_only: true` leaves out peer hubs and local people (that
   is what a peer gets when it asks us, so it carries no `waiting` either: those counts stay here).
   A person's row has `person: true`, `open_questions` (even zero) and, when any are open,
-  `oldest_question_at` instead of the unseen mail count: reading does not answer a question.
+  `oldest_question_at`. Its `waiting` counts other unread mail, including lines: reading
+  does not answer a question.
   With `project:` (the caller's, `Hub.Tools.attach/1`), an endpoint of this machine in that
   project is marked `here: true`, except the `caller:` itself: a session by the project its
   client sent, an Amp or Codex thread by the folder its turns run in.
@@ -164,11 +165,12 @@ defmodule Hub do
 
     # what waits for each session, not shown to it yet, and what a session's wake cap holds
     # (one ask of the counter for all rows); a peer never gets these counts
-    waiting = if opts[:local_only], do: %{}, else: waiting_mail()
     wake_caps = if opts[:local_only], do: %{}, else: Hub.WakeCap.agents_fields()
     endpoints = repo().all(from e in Endpoint, order_by: e.name)
     endpoints = if opts[:local_only], do: Enum.reject(endpoints, &person_row?/1), else: endpoints
-    questions = person_questions(for e <- endpoints, person_row?(e), do: e.name)
+    people = for e <- endpoints, person_row?(e), do: e.name
+    waiting = if opts[:local_only], do: %{}, else: waiting_mail(people)
+    questions = person_questions(people)
 
     # who is connected, asked once per name: the rows and `idle_since` read the same answer
     online =
@@ -506,9 +508,15 @@ defmodule Hub do
 
   # Only a session looks at its inbox itself; a thread's pending requests are the hub's queue.
   defp inbox_fields(%Endpoint{kind: "session"} = e, waiting, questions) do
-    if person_row?(e),
-      do: Map.put(Map.get(questions, e.name, %{open_questions: 0}), :person, true),
-      else: Map.get(waiting, e.name, %{})
+    mail = Map.get(waiting, e.name, %{})
+
+    if person_row?(e) do
+      mail
+      |> Map.merge(Map.get(questions, e.name, %{open_questions: 0}))
+      |> Map.put(:person, true)
+    else
+      mail
+    end
   end
 
   defp inbox_fields(_endpoint, _waiting, _questions), do: %{}
@@ -780,12 +788,15 @@ defmodule Hub do
         {:ok, if(person_row?(ep), do: Map.put(target, :person, true), else: target)}
 
       true ->
-        # NAME as it is, not the name asked for: that text came from an agent, and a command
-        # to run must not be made of it
-        {:error,
-         "no endpoint named #{inspect(name)}; check the directory (`agents`). A name exists once " <>
-           "its session has run `hub --as NAME inbox` or attached its MCP server"}
+        unknown_endpoint(name)
     end
+  end
+
+  # Keep NAME literal in the example: the name asked for is untrusted text.
+  defp unknown_endpoint(name) do
+    {:error,
+     "no endpoint named #{inspect(name)}; check the directory (`agents`). A name exists once " <>
+       "its session has run `hub --as NAME inbox` or attached its MCP server"}
   end
 
   # ---------------------------------------------------------------- endpoints
@@ -956,10 +967,24 @@ defmodule Hub do
   end
 
   def unregister(name) do
-    case repo().get_by(Endpoint, name: name) do
-      nil -> {:error, "no endpoint named #{inspect(name)}"}
-      ep -> {:ok, repo().delete!(ep)}
-    end
+    repo().transaction(fn repo ->
+      ep =
+        repo.get_by(Endpoint, name: name) || repo.rollback("no endpoint named #{inspect(name)}")
+
+      if person_row?(ep) and
+           repo.exists?(
+             from c in Call,
+               where:
+                 c.status in ^Call.open_statuses() and
+                   (c.to_name == ^name or c.from_name == ^name)
+           ) do
+        repo.rollback(
+          "#{name} has open questions; answer or cancel them, or wait for them to expire"
+        )
+      end
+
+      repo.delete!(ep)
+    end)
   end
 
   def touch(name) do
@@ -1396,8 +1421,7 @@ defmodule Hub do
     end
   end
 
-  defp local_sender(%{kind: "peer"}, %{person: true}),
-    do: {:error, "a person accepts only local requests"}
+  defp local_sender(%{kind: "peer"}, %{person: true, name: name}), do: unknown_endpoint(name)
 
   defp local_sender(_, _), do: :ok
 
@@ -2798,6 +2822,7 @@ defmodule Hub do
          :ok <- size(body),
          {:ok, re} <- line_re(repo, from.name, attrs[:re_call_id]),
          {:ok, target} <- resolve(attrs[:to]),
+         :ok <- local_sender(from, target),
          :ok <- not_self(from.name, target.name),
          :ok <- line_party(re, target),
          true <-
@@ -2832,7 +2857,7 @@ defmodule Hub do
       meta = if quiet?, do: Map.put(meta, :quiet, true), else: meta
       meta = if if_idle?, do: Map.put(meta, :if_idle, true), else: meta
       insert_event(repo, line.id, "line", sender(from), body, Map.merge(meta, re_meta(line)))
-      {:ok, %{line | quiet: quiet?, if_idle: if_idle?}}
+      {:ok, %{line | quiet: quiet?, if_idle: if_idle?, to_person: target[:person] == true}}
     end
   end
 
@@ -5677,8 +5702,25 @@ defmodule Hub do
   """
   def waiting, do: Map.new(waiting_mail(), fn {name, mail} -> {name, mail.waiting} end)
 
-  defp waiting_mail do
-    for {name, _, _, count, at} <- waiting_groups(), reduce: %{} do
+  defp waiting_mail(people \\ []) do
+    # In the directory a person's questions already have a separate count. Lines are
+    # inbox-only for them; don't change the listener diagnostics for ordinary sessions.
+    lines =
+      if people == [],
+        do: [],
+        else:
+          repo().all(
+            from c in unseen_lines_query(now()),
+              where: c.to_name in ^people,
+              group_by: c.to_name,
+              select:
+                {c.to_name, nil, "line", count(c.id),
+                 type(min(c.inserted_at), :utc_datetime_usec)}
+          )
+
+    for {name, _, kind, count, at} <- waiting_groups() ++ lines,
+        kind != "request" or name not in people,
+        reduce: %{} do
       acc ->
         Map.update(acc, name, %{waiting: count, waiting_since: at}, fn mail ->
           oldest =
@@ -6439,7 +6481,10 @@ defmodule Hub do
     mine =
       repo().all(
         from c in by_number(Call, :from_session, number),
-          where: c.from_name == ^name and is_nil(c.held_at) and c.status in ^Call.open_statuses()
+          left_join: p in Endpoint,
+          on: p.name == c.to_name and p.harness == "person" and p.kind == "session",
+          where: c.from_name == ^name and is_nil(c.held_at) and c.status in ^Call.open_statuses(),
+          where: is_nil(p.id)
       )
 
     ids = Enum.map(owe ++ mine, & &1.id)

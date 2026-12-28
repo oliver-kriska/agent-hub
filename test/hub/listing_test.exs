@@ -110,6 +110,17 @@ defmodule Hub.ListingTest do
       )
     end
 
+    Hub.repo().insert!(%Hub.Call{
+      from_name: "mira",
+      from_kind: "session",
+      to_name: "nix",
+      to_kind: "session",
+      body: "private question",
+      status: "answered",
+      answered_at: DateTime.add(now, -300),
+      deadline_at: DateTime.add(now, 3600)
+    })
+
     {json, queries} = QueryPlans.capture(fn -> Hub.directory_json() end)
     assert [query] = Enum.filter(queries, &(&1.sql =~ "held_at" and &1.sql =~ "deadline_at"))
 
@@ -122,13 +133,16 @@ defmodule Hub.ListingTest do
 
     assert %{"endpoints" => [mira, teva]} = Jason.decode!(json)
     assert %{"name" => "mira", "open_questions" => 2} = mira
+    # One answer and one line, separate from the two questions.
+    assert mira["waiting"] == 2
+    refute Map.has_key?(teva, "waiting")
     assert mira["oldest_question_at"] == DateTime.to_iso8601(DateTime.truncate(oldest, :second))
     assert %{"name" => "teva", "open_questions" => 1} = teva
     assert %{oldest_question_at: ^oldest} = Enum.find(Hub.directory(), &(&1.name == "mira"))
     assert Hub.Stats.summary().unheard == %{names: [], more: 0}
 
     text = AgentList.text(json, now)
-    assert text =~ ~r/mira +person +none +2 questions, oldest 25 min ago/
+    assert text =~ ~r/mira +person +none +2 questions, oldest 25 min ago, 2 other unread/
     assert text =~ ~r/teva +person +none +1 question, oldest 1 h ago/
     refute text =~ "!"
   end

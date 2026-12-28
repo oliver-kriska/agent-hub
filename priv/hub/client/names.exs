@@ -140,13 +140,16 @@ defmodule HubNumber do
   server). Read once per client process as `agent/1` is (two `ps` runs): an attach made again
   must follow its connect at once. Not kept when ps failed: that is no answer.
   """
-  def agentless? do
+  def agentless?, do: agentless_status() == true
+
+  @doc "Like `agentless?/0`, but distinguishes a failed ps (`:error`) from an agent."
+  def agentless_status do
     key = {__MODULE__, :agentless}
 
-    with :unread <- :persistent_term.get(key, :unread) do
-      chain = HubProcs.chain()
+    with :unread <- :persistent_term.get(key, :unread),
+         {:ok, _} = chain <- HubProcs.chain() do
       found = agentless?(chain)
-      if match?({:ok, _}, chain), do: :persistent_term.put(key, found)
+      :persistent_term.put(key, found)
       found
     end
   end

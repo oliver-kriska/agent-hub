@@ -734,10 +734,13 @@ defmodule AgentList do
   defp waiting(%{"person" => true, "open_questions" => n} = e, now) when is_integer(n) do
     questions = if n == 1, do: "1 question", else: "#{n} questions"
 
-    case DateTime.from_iso8601(to_string(e["oldest_question_at"])) do
-      {:ok, at, _} -> "#{questions}, oldest #{ago(at, now)}"
-      _ -> questions
+    oldest = case DateTime.from_iso8601(to_string(e["oldest_question_at"])) do
+      {:ok, at, _} -> ", oldest #{ago(at, now)}"
+      _ -> ""
     end
+
+    other = if n = count(e["waiting"]), do: ", #{n} other unread", else: ""
+    questions <> oldest <> other
   end
 
   defp waiting(e, now) do
