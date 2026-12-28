@@ -105,7 +105,8 @@
 #                         inside another agent) where listening is not turned off (`listen`);
 #                         else exit 0, silent; HUB_HOOK_DEBUG=/abs/file appends why, one line each.
 #                         --rearm: its hook after each tool call, which arms only when the
-#                         session's listener delivered since it armed: inside a turn too)
+#                         session's listener delivered since it armed, or can only say that
+#                         mail waits: inside a turn too)
 #   hub.exs codex-hook   (Codex's SessionStart and UserPromptSubmit hook: tells this session's
 #                         `mcp --harness codex` its thread id, so requests start a turn in it;
 #                         under Codex's shared app server it records nothing and, at a prompt,
@@ -210,7 +211,7 @@ defmodule HubCli do
     push: :boolean, description: :string, socket: :string, takeover: :boolean,
     # Antigravity: the server offers `listen`, the Stop hook may say to call it
     listen: :boolean,
-    # wait-hook: run after a tool call, arms only after a delivery (`HubRearm`)
+    # wait-hook: run after a tool call, arms only with the session's mark there (`HubRearm`)
     rearm: :boolean,
     help: :boolean, version: :boolean,
     # tail

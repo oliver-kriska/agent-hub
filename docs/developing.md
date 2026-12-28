@@ -264,8 +264,9 @@ listener confirms), as one wake, at most one in 10 s over all sessions. A client
 `idle_s` gets none, and an older hub ignores it. (`test/hub/idle_reminder_test.exs`)
 
 **The hook's fast path.** In a Claude Code session, `hub wait-hook --rearm` runs after every
-tool call, and has work only after the session's listener delivered something; the listener
-leaves a mark for that. The release's `bin/hub` looks for that mark first, with shell builtins
+tool call, and has work only after the session's listener delivered something, or while one is
+armed that can only say that mail waits (after a tool whose hook text Claude Code may withhold);
+the listener leaves a mark for that. The release's `bin/hub` looks for that mark first, with shell builtins
 only. With no mark it starts nothing, which takes about 5 ms instead of a runtime's 150. When
 it does start the client, it starts the runtime directly, without the release's start
 scripts, and with tables and schedulers sized for a client. Anything not as expected goes the

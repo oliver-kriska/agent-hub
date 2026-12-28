@@ -67,9 +67,9 @@ defmodule Mix.Tasks.Hub.Setup do
     With Claude Code 2.1.139 or newer (`claude --version`) it also adds one on PostToolUse
     and one on PostToolUseFailure: `<hub>` with `"args": ["wait-hook", "--rearm"]`, after
     every tool call. A listener ends when it delivers something inside a turn; this entry
-    starts the next one there and then, rather than at the turn's end. When nothing was
-    delivered it ends in the launcher's shell before any runtime starts (about 5 ms, in the
-    background). With an older Claude Code, or one whose version it cannot read, it leaves
+    starts the next one there and then, rather than at the turn's end. It also takes over from
+    a listener that can only say that mail waits. With neither it ends in the launcher's shell
+    before any runtime starts (about 5 ms, in the background). With an older Claude Code, or one whose version it cannot read, it leaves
     these two out and says why; `--rearm` adds them whatever the version, after naming the
     minimum. It looks for `claude` on PATH, then in `~/.local/bin`, `~/.claude/local` and
     `/opt/homebrew/bin`. It records the settings file, the version it read, and that the two

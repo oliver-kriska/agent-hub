@@ -38,7 +38,7 @@ defmodule Hub.RearmTest do
     assert File.ls!(HubRearm.dir(sock)) == ["#{me.pid}"]
     assert Bitwise.band(File.stat!(HubRearm.dir(sock)).mode, 0o777) == 0o700
 
-    assert HubRearm.claim(sock, me.pid) == {:ok, 0, false}
+    assert HubRearm.claim(sock, me.pid) == {:ok, 0, false, nil}
     assert HubRearm.claim(sock, me.pid) == :none
     assert File.ls!(HubRearm.dir(sock)) == []
     assert HubRearm.claim(sock, nil) == :none
@@ -66,15 +66,19 @@ defmodule Hub.RearmTest do
     assert HubRearm.quick(5, HubRearm.pause_ms(5)) == 0
 
     assert HubRearm.mark(sock, me, 5) == :ok
-    assert HubRearm.claim(sock, me.pid) == {:ok, 5, false}
+    assert HubRearm.claim(sock, me.pid) == {:ok, 5, false, nil}
 
     # that the session was only told of waiting mail stays with the mark
     assert HubRearm.mark(sock, me, 2, true) == :ok
-    assert HubRearm.claim(sock, me.pid) == {:ok, 2, true}
+    assert HubRearm.claim(sock, me.pid) == {:ok, 2, true, nil}
+
+    # with a listener there that can only say so: since when
+    assert HubRearm.mark(sock, me, 2, true, 1_700_000_000_000) == :ok
+    assert HubRearm.claim(sock, me.pid) == {:ok, 2, true, 1_700_000_000_000}
 
     # a mark it cannot read counts as the most: its listener holds back
     File.write!(HubRearm.path(sock, me.pid), "{")
-    assert {:ok, n, false} = HubRearm.claim(sock, me.pid)
+    assert {:ok, n, false, nil} = HubRearm.claim(sock, me.pid)
     assert HubRearm.pause_ms(n) > 0
   end
 
@@ -102,12 +106,43 @@ defmodule Hub.RearmTest do
       won =
         1..8
         |> Task.async_stream(fn _ -> HubRearm.claim(sock, me.pid) end, max_concurrency: 8)
-        |> Enum.count(&(&1 == {:ok, {:ok, 0, false}}))
+        |> Enum.count(&(&1 == {:ok, {:ok, 0, false, nil}}))
 
       assert won == 1
       assert File.ls!(HubRearm.dir(sock)) == []
     end
   end
+
+  test "a hook that takes over from no listener leaves the mark of one that can only give a notice: it only reads it",
+       %{sock: sock, me: me} do
+    mark = HubRearm.path(sock, me.pid)
+    :ok = HubRearm.mark(sock, me, 2, true, 1_700_000_000_000)
+    before = File.read!(mark)
+
+    # no file can be renamed or written in this folder: nothing is taken and put back
+    File.chmod!(HubRearm.dir(sock), 0o500)
+    on_exit(fn -> File.chmod(HubRearm.dir(sock), 0o700) end)
+    assert HubRearm.claim(sock, me.pid, true) == :left
+    File.chmod!(HubRearm.dir(sock), 0o700)
+    assert File.read!(mark) == before
+
+    # so the hook of a call that ends at the same moment finds it, whoever looks first
+    for _round <- 1..100 do
+      :ok = HubRearm.mark(sock, me, 2, true)
+      lookers = for _ <- 1..4, do: Task.async(fn -> looks(sock, me.pid) end)
+      assert HubRearm.claim(sock, me.pid) == {:ok, 2, true, nil}
+      assert Enum.all?(Task.await_many(lookers))
+    end
+
+    # any other mark it takes, as every hook does
+    :ok = HubRearm.mark(sock, me, 3)
+    assert HubRearm.claim(sock, me.pid, true) == {:ok, 3, false, nil}
+    assert HubRearm.claim(sock, me.pid, true) == :none
+    assert HubRearm.claim(sock, nil, true) == :none
+  end
+
+  defp looks(sock, pid),
+    do: Enum.all?(1..20, fn _ -> HubRearm.claim(sock, pid, true) in [:left, :none] end)
 
   test "the sweep: marks of sessions that are gone, or whose pid another process has, and old pieces go",
        %{sock: sock, me: me} do

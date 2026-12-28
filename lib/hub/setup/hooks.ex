@@ -7,7 +7,8 @@ defmodule Hub.Setup.Hooks do
   spawned without a shell, so the client's launcher sees Claude Code as its parent), which arms
   the listener again inside a turn after a delivery ended it (`HubRearm` in priv/hub/client/claude_code.exs).
   That one runs after every tool call and ends in the launcher's shell unless the session's
-  listener has delivered since it armed (about 5 ms, in the background).
+  listener has delivered since it armed, or can only say that mail waits (about 5 ms, in the
+  background).
 
   They go into Claude Code's user settings (`~/.claude/settings.json`, or
   `$CLAUDE_CONFIG_DIR/settings.json`), and only when asked: plain `hub.setup` says whether

@@ -129,7 +129,9 @@ hub's socket, normally in the [data folder](hub-reference.md#install).
    waits. The Stop hook's line says "is held by hook pid N (this session's)". An ask sent to
    the idle session wakes it.
 5. **A subagent.** Have the session use a subagent that runs a few `sleep 10`. An ask
-   during it arms again with the same session pid P.
+   during it arms again with the same session pid P: "armed for trial-a (session pid P) after a
+   subagent's call". Both the ask and one sent right after it reach the session itself, not
+   only the subagent.
 6. **Many in one turn.** Ask for one turn of twelve `sleep 5` and send ten asks about 5 s
    apart (asks that queue together come as one delivery). Six deliveries reach the model
    inside the turn (the first, then five after tool calls); the log then says "no re-arm mark: enough deliveries inside this turn, the rest at its end",
@@ -138,17 +140,27 @@ hub's socket, normally in the [data folder](hub-reference.md#install).
    after the eighth wake in a row.
 7. **What it costs.** A turn of tool calls with no delivery adds no line to the log and
    leaves the `hub/rearm` folder empty.
+8. **After `Poll`** (only in a session that has `REPL` and `Poll`, and account memory). Ask for
+   one turn: a script that runs `sleep 20`, a `Poll` for it, a script that runs `echo a`, then
+   one that runs `sleep 90` with a `Poll` for it. Send one ask during the `sleep 20` and one
+   during the `sleep 90`. The log has "delivered to trial-a", "armed for trial-a" (after the
+   `Poll`; a file P is there), then "ended the listener (pid N) armed inside the turn, whose text
+   may be withheld" and "armed for trial-a" (no file). Those two come after the `echo`, or
+   already after the `sleep 20`, when the hook of that Bash call runs after the `Poll`'s. The
+   second ask reaches the model whole, not as "mail waits", and nothing shows in the session
+   when the listener is ended.
 
 Afterwards, `hub stats --full` has "Late Pickup By Kind Of Session": how many requests were
 taken, how many of those late, and how many of the late ones while the callee was busy on the
 hub. The legend says how many minutes count as late. With the entries in, late requests
 to Claude Code sessions that were busy in a long turn become rare.
 
-Two things nobody knows yet; what you see is worth writing down:
-- **Esc during a tool call.** After a re-arm is logged, start `sleep 60` and press Esc during
-  it, then look at `hub agents` and the log. Whether the listener armed after an earlier tool
-  call survives is not known. If it ends, the session hears nothing until its next turn ends
-  (Claude Code runs no Stop hook after an interrupt).
+**Esc during a tool call** does not end a listener armed after an earlier one (seen once, in
+Claude Code 2.1.358, during a `sleep 60`): what is sent afterwards reaches the session once. To
+see it yourself, start `sleep 60` after a re-arm is logged, press Esc during it, and look at
+`hub agents` and the log.
+
+One thing nobody knows yet; what you see is worth writing down:
 - **A Claude Code older than 2.1.139 with all four entries.** What it does with an entry that
   has `args` is not known: it may run `hub` alone, which prints its help and exits 0, or not
   load the settings file at all. Setup does not write them for such a version. Try it only

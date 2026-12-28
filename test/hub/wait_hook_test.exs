@@ -348,14 +348,16 @@ defmodule Hub.WaitHookTest do
     "mkdir -p #{sessions}; printf #{q(json)} \"$(date +%s)\" > #{sessions}/$PPID.json; "
   end
 
-  # the hook input after a call of `tool`
-  defp after_tool(tool),
+  # the hook input after a call of `tool` (`more`: other fields)
+  defp after_tool(tool, more \\ %{}),
     do:
-      JSON.encode!(%{
-        "session_id" => "s-1",
-        "hook_event_name" => "PostToolUse",
-        "tool_name" => tool
-      })
+      %{"session_id" => "s-1", "hook_event_name" => "PostToolUse", "tool_name" => tool}
+      |> Map.merge(more)
+      |> JSON.encode!()
+
+  # the same inside a subagent, as Claude Code's hooks reference has it
+  defp after_subagent(tool),
+    do: after_tool(tool, %{"agent_id" => "agent-abc123", "agent_type" => "Explore"})
 
   # the re-arm mark of `dir`'s session (`HubRearm`)
   defp rearm_mark(dir),
@@ -3338,7 +3340,10 @@ defmodule Hub.WaitHookTest do
 
       go(dir)
       assert {"", 0} = await_run(dir)
-      assert debug(dir) =~ "the session was told already that mail waits"
+
+      assert debug(dir) =~
+               "not armed: after REPL, whose hook text may be withheld: the mark of a listener"
+
       assert %{"noticed" => true, "count" => 0} = JSON.decode!(File.read!(mark))
 
       dir =
@@ -3430,6 +3435,231 @@ defmodule Hub.WaitHookTest do
       refute out =~ "mail waits"
       assert File.read!(Path.join(dir, "out-first")) == ""
       assert locks("over") == []
+    end
+
+    test "so does the next tool whose text is shown, inside the turn: mail that comes later in it is shown whole" do
+      dir =
+        start_hook(["--as", "mid", "wait-hook", "--rearm"],
+          pair: ["--as", "mid", "wait-hook", "--rearm"],
+          pair_input: after_tool("Poll"),
+          marked: true,
+          input: after_tool("Bash")
+        )
+
+      await_waiting("mid")
+      mark = rearm_mark(dir)
+      # once armed it put the mark back, with when it started
+      await_child(fn -> File.exists?(mark) end)
+      assert %{"noticed" => true, "count" => 0, "since" => since} = JSON.decode!(File.read!(mark))
+      assert_in_delta since, System.os_time(:millisecond), child_wait_ms()
+
+      # as after five quick deliveries in a row, the last of them over a minute ago: no pause
+      late = %{JSON.decode!(File.read!(mark)) | "count" => 5, "since" => since - 61_000}
+      File.write!(mark, JSON.encode!(late))
+
+      go(dir)
+      await_child(fn -> debug(dir) =~ "armed for mid" end)
+
+      assert debug(dir) =~
+               ~r/ended the listener \(pid \d+\) armed inside the turn, whose text may be withheld/
+
+      refute File.exists?(mark)
+      for lock <- locks("mid"), do: refute(JSON.decode!(File.read!(lock))["withheld"])
+
+      {_, 0} = hub(["--as", "caller", "ask", "mid", "later in the turn"])
+      assert {out, 2} = await_run(dir)
+      assert out =~ "later in the turn"
+      refute out =~ "mail waits"
+      assert File.read!(Path.join(dir, "out-first")) == ""
+      # a mark as after any delivery; no quick one, though this listener has just armed
+      assert %{"count" => 0} = left = JSON.decode!(File.read!(mark))
+      refute left["noticed"]
+    end
+
+    test "another tool whose text may be withheld changes nothing: the listener stays, and says at once that mail waits" do
+      dir =
+        start_hook(["--as", "poller", "wait-hook", "--rearm"],
+          pair: ["--as", "poller", "wait-hook", "--rearm"],
+          pair_input: after_tool("Poll"),
+          marked: true,
+          input: after_tool("REPL")
+        )
+
+      await_waiting("poller")
+      mark = rearm_mark(dir)
+      await_child(fn -> File.exists?(mark) end)
+      left = JSON.decode!(File.read!(mark))
+      held = fn -> for l <- locks("poller"), do: JSON.decode!(File.read!(l))["pid"] end
+      await_child(fn -> length(held.()) == 2 end)
+      before = held.()
+
+      # in a folder where no file can be renamed or written: the mark is only read, so the hook
+      # of a call that ends at the same moment finds it
+      File.chmod!(Path.dirname(mark), 0o500)
+      on_exit(fn -> File.chmod(Path.dirname(mark), 0o700) end)
+      go(dir)
+      assert {"", 0} = await_run(dir)
+      File.chmod!(Path.dirname(mark), 0o700)
+
+      assert debug(dir) =~
+               "not armed: after REPL, whose hook text may be withheld: the mark of a listener that can " <>
+                 "only say that mail waits stays for the main conversation's next tool whose text is shown"
+
+      assert held.() == before
+      assert JSON.decode!(File.read!(mark)) == left
+
+      {_, 0} = hub(["--as", "caller", "ask", "poller", "while it polls"])
+      out = fn -> File.read!(Path.join(dir, "out-first")) end
+      await_child(fn -> out.() =~ "hub: mail waits for poller on the agent hub: 1 request." end)
+      refute out.() =~ "while it polls"
+    end
+
+    test "a subagent's call does not take over from such a listener, whatever its tool" do
+      dir =
+        start_hook(["--as", "lead", "wait-hook", "--rearm"],
+          pair: ["--as", "lead", "wait-hook", "--rearm"],
+          pair_input: after_tool("REPL"),
+          marked: true,
+          input: after_subagent("Bash")
+        )
+
+      await_waiting("lead")
+      mark = rearm_mark(dir)
+      await_child(fn -> File.exists?(mark) end)
+      left = File.read!(mark)
+
+      go(dir)
+      assert {"", 0} = await_run(dir)
+
+      assert debug(dir) =~
+               "not armed: a subagent's call: the mark of a listener that can only say that mail waits stays"
+
+      refute debug(dir) =~ "ended the listener"
+      assert File.read!(mark) == left
+
+      {_, 0} = hub(["--as", "caller", "ask", "lead", "for the main conversation"])
+      out = fn -> File.read!(Path.join(dir, "out-first")) end
+      await_child(fn -> out.() =~ "hub: mail waits for lead on the agent hub: 1 request." end)
+      refute out.() =~ "for the main conversation"
+    end
+
+    test "such a mark goes when this session is not one to serve: it was another's, with the same pid" do
+      dir =
+        start_hook(["--as", "printer", "wait-hook", "--rearm"],
+          pair: ["--as", "printer", "wait-hook"],
+          input: after_tool("REPL"),
+          env: [{"CLAUDE_CODE_ENTRYPOINT", "sdk-cli"}]
+        )
+
+      mark = rearm_mark(dir)
+      # the first hook has cleared what was there
+      first = Path.join(dir, "debug-first")
+
+      await_child(fn ->
+        match?({:ok, "" <> _}, File.read(first)) and File.read!(first) =~ "not armed"
+      end)
+
+      File.mkdir_p!(Path.dirname(mark))
+      File.write!(mark, ~s({"count":0,"noticed":true}))
+
+      go(dir)
+      assert {"", 0} = await_run(dir)
+      assert debug(dir) =~ "not armed: the session (pid #{session_pid(dir)})"
+      refute File.exists?(mark)
+    end
+
+    test "after a delivery a subagent's call arms the next wait, and its debug line says so" do
+      dir =
+        start_hook(["--as", "crew", "wait-hook", "--rearm"],
+          pair: ["--as", "crew", "wait-hook"],
+          input: after_subagent("Bash")
+        )
+
+      await_waiting("crew")
+      mark = rearm_mark(dir)
+      {_, 0} = hub(["--as", "caller", "ask", "crew", "one"])
+      await_child(fn -> File.exists?(mark) end)
+
+      go(dir)
+      await_child(fn -> debug(dir) =~ "armed for crew" end)
+
+      assert debug(dir) =~
+               "armed for crew (session pid #{session_pid(dir)}) after a subagent's call\n"
+
+      {_, 0} = hub(["--as", "caller", "ask", "crew", "two"])
+      assert {out, 2} = await_run(dir)
+      assert out =~ "two"
+    end
+
+    test "a mark that cannot be written once armed is said in the debug line; the listener stays" do
+      dir =
+        start_hook(["--as", "bare", "wait-hook", "--rearm"],
+          pair: ["--as", "bare", "wait-hook"],
+          input: after_tool("Poll")
+        )
+
+      await_waiting("bare")
+      mark = rearm_mark(dir)
+      {_, 0} = hub(["--as", "caller", "ask", "bare", "one"])
+      await_child(fn -> File.exists?(mark) end)
+
+      # a folder others may write to: a mark there is taken, none is left (`HubCli.hub_dir_error/1`)
+      File.chmod!(Path.dirname(mark), 0o777)
+      on_exit(fn -> File.chmod(Path.dirname(mark), 0o700) end)
+
+      go(dir)
+      await_child(fn -> debug(dir) =~ "armed for bare" end)
+
+      assert debug(dir) =~
+               ~r/armed for bare \(session pid \d+\); no re-arm mark \(.*writable by group or others\)/
+
+      File.chmod!(Path.dirname(mark), 0o700)
+      {_, 0} = hub(["--as", "caller", "ask", "bare", "two"])
+      assert {out, 2} = await_run(dir)
+      assert out =~ "hub: mail waits for bare on the agent hub: 1 request."
+    end
+
+    test "a tool whose text is shown leaves a listener that gives the items itself" do
+      dir =
+        start_hook(["--as", "keeper", "wait-hook", "--rearm"],
+          pair: ["--as", "keeper", "wait-hook", "--rearm"],
+          pair_input: after_tool("Read"),
+          marked: true,
+          input: after_tool("Bash")
+        )
+
+      await_waiting("keeper")
+      refute File.exists?(rearm_mark(dir))
+      # a mark that should not be there
+      File.write!(rearm_mark(dir), ~s({"count":0,"noticed":true}))
+
+      go(dir)
+      assert {"", 0} = await_run(dir)
+      assert debug(dir) =~ "not armed: keeper is held by hook pid "
+      refute debug(dir) =~ "ended the listener"
+      {_, 0} = hub(["--as", "caller", "ask", "keeper", "still the first"])
+      await_child(fn -> File.read!(Path.join(dir, "out-first")) =~ "still the first" end)
+    end
+
+    test "mail that comes while a tool's hook takes over is shown whole by it, whoever got it first" do
+      dir =
+        start_hook(["--as", "midgap", "wait-hook", "--rearm"],
+          pair: ["--as", "midgap", "wait-hook", "--rearm"],
+          pair_input: after_tool("REPL"),
+          marked: true,
+          input: after_tool("Edit")
+        )
+
+      await_waiting("midgap")
+      await_child(fn -> File.exists?(rearm_mark(dir)) end)
+      go(dir)
+      {_, 0} = hub(["--as", "caller", "ask", "midgap", "in the gap"])
+
+      assert {out, 2} = await_run(dir)
+      assert out =~ "in the gap"
+      refute File.read!(Path.join(dir, "out-first")) =~ "in the gap"
+      await_child(fn -> File.exists?(rearm_mark(dir)) end)
+      refute JSON.decode!(File.read!(rearm_mark(dir)))["noticed"]
     end
 
     test "mail that comes while the Stop takes over is shown whole by the Stop's listener, whoever got it first" do

@@ -373,8 +373,9 @@ for an hour.
   the next tool call's entry takes; after an Esc that interrupts the turn while the model
   writes text, no tool call runs and Claude Code runs no Stop hook, so the session hears new
   mail only from its next turn. That entry runs after every tool call, but it starts
-  no runtime unless the session's listener delivered since it armed: its launcher looks for
-  that and ends, about 5 ms, in the background, so no tool call waits for it. What arrives
+  no runtime unless the session's listener delivered since it armed, or is one that can only say
+  that mail waits (next point): its launcher looks for that and ends, about 5 ms, in the
+  background, so no tool call waits for it. What arrives
   reads as before; only its timing changes. An install whose hooks are from before has the
   first two entries only: `hub.setup` and `hub doctor` say so, and `hub setup
   --hooks` adds the two after each tool call; so does the hub itself, once, at its first start
@@ -391,14 +392,21 @@ for an hour.
   wake comes, the text does not. After such a tool, or one the client does not know, the hook
   prints no item and takes none: it says how many items wait and how to read them (`inbox`).
   They come whole after the session's next Bash, Read, Write, Edit or hub tool call, or when
-  the turn ends: a listener armed after such a tool says so in its lock, and the Stop hook
-  ends it and listens in its place. Mail that comes in between is not
+  the turn ends: a listener armed after such a tool says so in its lock, and the hook of that
+  next call, or the Stop hook, ends it and listens in its place. So only mail that comes before
+  that call ends is a notice first. Mail that comes in between is not
   lost: the first listener takes nothing, so what it was offered stays with the hub and the
   second one prints it whole. At worst the session first reads that mail waits, then the mail.
   One armed after a tool whose text is shown is left alone.
-- Not known yet: whether pressing Esc during a tool call also ends a listener armed after an
-  earlier one in that turn (Claude Code runs no Stop hook after an interrupt, so such a
-  session would hear nothing until its next turn ends).
+- A call inside a subagent (or a teammate in the same process) does not take over from such a
+  listener, and arms none when that one has said that mail waits and ended: this is left to the
+  main conversation's next Bash, Read, Write, Edit or hub tool call, or the turn's end. After a
+  delivery, a subagent's call does arm the next wait, as any call does. Seen in 2.1.358: mail that came 14 s after a subagent's call had armed a listener
+  was shown whole in the main conversation, while the subagent was still at work. Not tried:
+  mail that already waits when a subagent's call arms one. `HUB_HOOK_DEBUG` says "after a
+  subagent's call" for a listener armed that way.
+- Pressing Esc during a tool call does not end a listener armed after an earlier one in that
+  turn (seen in 2.1.358): the session goes on hearing its mail.
 - To keep the first two and not these: `hub setup --no-rearm` takes them out and
   records the choice. Neither `--hooks` nor the hub at start adds them again until
   `hub setup --hooks --rearm` (`--rearm` alone does it too). `--dry-run` and
@@ -514,15 +522,16 @@ Known limits:
     at four things: which session the file is about, whether that session is idle, since when,
     and whether a question to its user is open. The hub is told only how many seconds the session
     has been idle, or that it cannot be told.
-  - **When it cannot be told:** that file is not documented (seen in 2.1.333 to 2.1.353). Where
+  - **When it cannot be told:** that file is not documented (seen in 2.1.333 to 2.1.358). Where
     it is missing, reads otherwise, or gives a time that cannot be right (in the future, before
     the session's process started, more than 24.8 days ago), that session gets no reminder and
     everything else works as before. `hub doctor` says how many listening sessions that is.
   - **What others see:** `status N` says that the reminder went out (`reminded`), to the asker
     too, and `hub stats` counts the reminders and what came after them.
-  - **Not known yet:** what Claude Code's file says while a session's turn has ended and its
-    background subagents still work. If it says idle, such a session can be reminded of a
-    request that a subagent is working on; a `progress` line prevents that for 30 minutes.
+  - **Background subagents:** while one still works, Claude Code's file says busy although the
+    session's own turn has ended (seen in 2.1.358), so no reminder comes; the 10 minutes start
+    when it has finished. Not known: whether a shell command left running in the background
+    counts the same. A `progress` line keeps the reminder away for 30 minutes either way.
 
 To check by hand that a session listens again inside a turn, follow
 [Checking that a session listens again inside a turn](hub-listen-check.md#checking-that-a-session-listens-again-inside-a-turn).
