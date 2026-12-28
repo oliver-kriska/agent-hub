@@ -725,8 +725,12 @@ defmodule HubCli do
           takeover: opts[:takeover] == true}
 
     plan = HubName.settle(plan, socket)
-    if tool == "next",
-      do: Next.run(socket, plan, Map.put(a, :role, "listener"), opts, Map.put(HubListen.for_next(socket, plan.name), :ack, true))
+    if tool == "next" do
+      how = HubListen.for_next(socket, plan.name)
+      if opts[:wait] != nil,
+        do: warn("next --wait #{opts[:wait]} is per round, not a deadline; `hub inbox --wait N` waits once")
+      Next.run(socket, plan, Map.put(a, :role, "listener"), opts, Map.put(how, :ack, true))
+    end
 
     hook = tool == "inbox" and targs["wait_seconds"] && HubListen.hook_for(socket, plan.name)
 

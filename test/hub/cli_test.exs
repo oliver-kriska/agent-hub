@@ -749,6 +749,8 @@ defmodule Hub.CliTest do
   defp clean?(out),
     do: not String.contains?(out, ["\e", "\a", "\u0085", "\u202e", "\u202c"])
 
+  @round_hint "hub: next --wait 1 is per round, not a deadline; `hub inbox --wait N` waits once\n"
+
   test "ask --wait and next print another agent's text without terminal controls" do
     bob = attach("bob", push: true)
     task = Task.async(fn -> hub(["--as", "shell-n", "ask", "bob", "q", "--wait", "20"]) end)
@@ -764,7 +766,10 @@ defmodule Hub.CliTest do
 
     {_, 0} = hub(["--as", "waiter-n", "inbox"])
     {_, false} = call_tool(bob, "ask", %{"to" => "waiter-n", "request" => @nasty})
-    assert {out, 0} = hub(["--as", "waiter-n", "next", "--wait", "1", "--retry-for", "5"])
+
+    assert {out, @round_hint, 0} =
+             hub_apart(["--as", "waiter-n", "next", "--wait", "1", "--retry-for", "5"])
+
     assert clean?(out)
     assert [%{"request" => request}] = Jason.decode!(out)["requests"]
     # JSON writes C0 controls as \\u escapes (text on a terminal); C1 and bidi are dropped
@@ -885,8 +890,9 @@ defmodule Hub.CliTest do
       assert Task.yield(task, 0) == nil
 
       {_, false} = call_tool(alice, "ask", %{"to" => "waiter", "request" => "new one"})
-      assert {out, 0} = Task.await(task, child_wait_ms())
-      assert out =~ "new one"
+      # hub/1 merges stderr and stdout: just one hint across all rounds, then the JSON.
+      assert {@round_hint <> out, 0} = Task.await(task, child_wait_ms())
+      assert Enum.any?(Jason.decode!(out)["requests"], &(&1["request"] == "new one"))
     end
 
     test "a note the caller adds to a request it already showed ends it; only the caller can" do
@@ -1214,7 +1220,7 @@ defmodule Hub.CliTest do
         welcome["secret"]
       )
 
-      assert {:ok, {out, 1}} =
+      assert {:ok, {@round_hint <> out, 1}} =
                Task.yield(task, child_wait_ms()) || Task.shutdown(task, :brutal_kill)
 
       assert out =~ ~r/^hub: hub refused: kept is owned by another session/
@@ -1237,7 +1243,7 @@ defmodule Hub.CliTest do
           dispatch: :none
         )
 
-      assert {out, 0} = Task.await(task, child_wait_ms())
+      assert {@round_hint <> out, 0} = Task.await(task, child_wait_ms())
       assert [%{"request" => "while away"}] = Jason.decode!(out)["requests"]
       assert Hub.repo().get_by!(Hub.Endpoint, name: "waiter").secret_hash == hash
     end
@@ -1287,7 +1293,7 @@ defmodule Hub.CliTest do
         set: [status: "delivered", delivered_at: DateTime.utc_now()]
       )
 
-      assert {:ok, {out, 0}} =
+      assert {:ok, {@round_hint <> out, 0}} =
                Task.yield(task, child_wait_ms()) || Task.shutdown(task, :brutal_kill)
 
       assert [%{"request" => "lost in flight", "status" => "delivered"}] =
