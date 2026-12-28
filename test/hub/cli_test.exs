@@ -2093,16 +2093,20 @@ defmodule Hub.CliTest do
   test "asked prints only previews and leaves a pending call and its offline endpoint alone" do
     {:ok, _} = Hub.register(%{name: "reader", kind: "session"})
     caller = attach("writer")
-    {_, false} = call_tool(caller, "ask", %{"to" => "reader", "request" => "Which day?\nprivate"})
+
+    {_, false} =
+      call_tool(caller, "ask", %{"to" => "reader", "request" => "Which day?\nQ//hidden"})
+
     ep = Hub.repo().get_by!(Hub.Endpoint, name: "reader")
     call = Hub.repo().get_by!(Hub.Call, to_name: "reader")
     args = ["--as", "reader", "asked"]
     tty = [{"HUB_TAIL_COLUMNS", "80"}]
     assert {page, 0} = hub(args, tty)
-    assert page =~ "Which day?"
-    assert page =~ "--as reader status ID"
-    assert page =~ "--as reader answer ID"
-    refute page =~ "private"
+    [preview, commands] = String.split(page, "\nRead:", parts: 2)
+    assert preview =~ "Which day?"
+    refute preview =~ "Q//hidden"
+    assert commands =~ "--as reader status ID"
+    assert commands =~ "--as reader answer ID"
     assert {json, 0} = hub(args ++ ["--json"], tty)
 
     assert %{"asked" => [%{"request" => "Which day?", "status" => "pending"}]} =

@@ -60,7 +60,7 @@ defmodule Hub.OwedTest do
 
   test "asked keeps unseen and delivered questions in ask order, without taking mail", %{ep: ep} do
     ep = as(ep, "claude:here")
-    delivered = request(3, inserted_at: ago(10), to_session: ep.number, body: "First?\nprivate")
+    delivered = request(3, inserted_at: ago(10), to_session: ep.number, body: "First?\nQ//hidden")
 
     unseen =
       request(0,
@@ -78,7 +78,7 @@ defmodule Hub.OwedTest do
     caller = %{name: "boss", kind: "session"}
     callee = %{name: "me", kind: "session"}
     {:ok, _} = Hub.progress(unseen.id, callee, "earlier")
-    {:ok, _} = Hub.note(unseen.id, caller, "Latest note\nprivate")
+    {:ok, _} = Hub.note(unseen.id, caller, "Latest note\nN//hidden")
     {:ok, _} = Hub.note(delivered.id, caller, "older", dispatch: :none)
     {:ok, _} = Hub.progress(delivered.id, callee, "Latest progress")
 
