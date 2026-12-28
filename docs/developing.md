@@ -307,14 +307,16 @@ mix run --no-start script/hub-analysis.exs --since 2026-12-01 --until 2026-12-02
 - The records it looks for are Claude Code's own and may change with a version. Many
   deliveries under `no wake` are the sign of it.
 
-**Whose sessions you read.** Never copy the installed ledger. Tell the machine's owner what
-you will read before reading transcripts. An agent uses only this project's folder unless the
+**Whose sessions you read.** The ledger and the transcripts on a machine also hold the work of
+other projects. Never copy the installed ledger. Tell the machine's owner what you will read
+before reading transcripts. An agent uses only this project's folder unless the
 owner explicitly authorizes all projects. A folder containing `.jsonl` files selects those
 files alone. Otherwise the script looks one level down, so `--projects ~/.claude/projects`
 selects all projects. Before opening transcripts it prints the file and project counts on
 stderr. It searches tool inputs and message text for tool names, hub commands, deliveries,
 call ids and the hub's error texts. Outside the script, read only times, event kinds and ids
-from other projects, never messages or tool inputs. Report counts, never private text.
+from other projects, never messages or tool inputs. Report counts, never private text. The
+script's own output has hub names, session ids and call ids in it: look before you share it.
 
 ## What the logs may hold
 
