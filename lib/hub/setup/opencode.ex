@@ -172,7 +172,8 @@ defmodule Hub.Setup.OpenCode do
            mcp: mcp,
            added: added,
            removed: removed,
-           skipped: skipped
+           skipped: skipped,
+           asks: matching_asks(config, skipped)
          }}
       else
         {:error, why} -> {:error, "#{path}: #{why}"}
@@ -199,15 +200,23 @@ defmodule Hub.Setup.OpenCode do
     end
   end
 
-  # Last match wins. Never append past a matching denial (including a granular rule or
-  # legacy tools: false), replace an exact ask, or rewrite a global scalar into an object.
+  # Last match wins. The global "*": "ask" permits exact exceptions; a more specific
+  # ask, a denial (including a granular rule or legacy tools: false) or an exact rule stays.
   defp protected?(name, permissions, legacy) do
     Map.has_key?(permissions, name) or
       Enum.any?(permissions, fn {pattern, value} ->
-        value not in ["ask", "allow"] and matches?(pattern, name)
+        value != "allow" and {pattern, value} != {"*", "ask"} and matches?(pattern, name)
       end) or
       Enum.any?(legacy, fn {pattern, value} -> value == false and matches?(pattern, name) end)
   end
+
+  defp matching_asks(%{"permission" => rules}, skipped) when is_map(rules) do
+    for {pattern, "ask"} when pattern != "*" <- rules,
+        Enum.any?(skipped, &matches?(pattern, &1)),
+        do: Jason.encode!(pattern) <> ": \"ask\""
+  end
+
+  defp matching_asks(_, _), do: []
 
   defp matches?(pattern, name) do
     glob = pattern |> Regex.escape() |> String.replace("\\*", ".*") |> String.replace("\\?", ".")
@@ -261,6 +270,11 @@ defmodule Hub.Setup.OpenCode do
       ),
       if(plan.skipped != [],
         do: "allow:  existing OpenCode rules left alone: #{Enum.join(plan.skipped, ", ")}"
+      ),
+      if(plan.asks != [],
+        do:
+          "allow:  kept #{Enum.join(plan.asks, ", ")}. Without those rules, a later --allow-tools " <>
+            "could allow matching tools without asking, unless another rule protects them."
       ),
       if(not opts.dry_run and (plan.action == :write or relinked?),
         do: "Restart OpenCode to pick up changes."

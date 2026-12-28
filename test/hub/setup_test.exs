@@ -528,6 +528,30 @@ defmodule Hub.SetupTest do
       assert Path.wildcard(path <> "*.bak") == []
     end
 
+    test "Hub-specific ask patterns survive --allow-tools and the report names them", ctx do
+      File.mkdir_p!(ctx.config)
+      install = Map.put(ctx.install, :opencode_allow, :all)
+      run(ctx.install)
+      initial = Jason.decode!(File.read!(ctx.json))
+      original = Jason.encode!(Map.put(initial, "permission", %{"hub_*" => "ask"}))
+      File.write!(ctx.json, original)
+
+      dry = run(%{install | dry_run: true})
+      actual = run(install)
+      assert File.read!(ctx.json) == original
+
+      for out <- [dry, actual] do
+        assert out =~ ~s("hub_*": "ask")
+        assert out =~ "could allow matching tools without asking"
+      end
+
+      File.write!(ctx.json, Jason.encode!(Map.put(initial, "permission", %{"hub_a*" => "ask"})))
+      run(install)
+      permissions = Jason.decode!(File.read!(ctx.json))["permission"]
+      refute permissions["hub_answer"] || permissions["hub_ask"]
+      assert permissions["hub_status"] == "allow"
+    end
+
     test "exact tier exceptions only; never override wildcard denials, legacy false, or exact ask",
          ctx do
       initial = %{

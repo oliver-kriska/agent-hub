@@ -623,8 +623,9 @@ It writes one rule per tool, by the tool's exact name:
   `default_tools_approval_mode`, `approval_policy` or `sandbox_mode`. A tool that has such a
   table already keeps it, whatever its mode.
 - OpenCode: exact `hub_<tool>` rules set to `"allow"` in `permission` of `opencode.json` or
-  `opencode.jsonc` under `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`). Existing
-  matching deny or ask rules stay untouched.
+  `opencode.jsonc` under `$XDG_CONFIG_HOME/opencode` (default `~/.config/opencode`). Setup
+  skips tools covered by a denial or a specific ask rule such as `"hub_*": "ask"`. It can
+  add exact exceptions to the general `"*": "ask"` default.
 
 The dry run prints each rule, and what the rules mean:
 
