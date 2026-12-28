@@ -14,7 +14,7 @@ breaks. This is a real run. It took 41 seconds and is sped up where marked.
 
 https://github.com/user-attachments/assets/de9e1a58-0faa-4965-b69d-18d1b7c27be4
 
-**Apple Silicon · macOS 15 or later · v0.1.16**
+**Apple Silicon · macOS 15 or later · v0.1.17**
 &nbsp; [Install](#install-on-a-mac) · [Start](#start-the-hub) · [Try it in a shell](#try-it-in-a-shell) · [Connect agents](#connect-your-agents) · [Commands](#commands-at-a-glance)
 
 [Linux archives](docs/hub-quickstart.md#linux-archive) are **experimental**. Starting with 0.1.6, each release includes arm64 and x86_64. The Linux downloads for 0.1.4 and 0.1.5 are arm64 only. On Ubuntu 24.04 machines, x86_64 and arm64, a hand-started workflow runs the test suite, builds the archive, installs it from the packaged guide and starts the hub as a systemd user service. We also test arm64 in Debian 12 and Ubuntu 22.04/24.04 containers. The released x86_64 archive is still built under emulation. No agent client has been tried on Linux yet.
@@ -153,7 +153,7 @@ The same request is still waiting across the restart. Answer it as above and `st
 | `hub tail` | Stream live switchboard traffic across sessions |
 | `hub held` | List calls paused for a human decision |
 | `hub doctor` | Check the socket, versions and hooks, and warn if the hub runs inside an agent session (read-only) |
-| `hub stats` | See usage, all-time totals and what needs attention on one screen. `--full` shows every number, `--by day`, `--by name` or `--by problem` one table; `--share` gives numbers without names to show to others |
+| `hub stats` | See usage, all-time totals and what needs attention on one screen. `--full` shows every number, `--by day`, `--by name`, `--by harness` or `--by problem` one table; `--share` gives numbers without names to show to others |
 | `hubd start` / `hubd stop` | Start or cleanly stop the hub |
 
 When piped, `hub agents` returns short JSON rows and counts most offline names instead of listing them. For scripts, use `hub agents --json` for full rows or `hub agents --all --json` to include every name.

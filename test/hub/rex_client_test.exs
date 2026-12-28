@@ -51,7 +51,7 @@ defmodule Hub.Rex.ClientTest do
                "client" => %{
                  "kind" => "agent",
                  "name" => "agent-hub",
-                 "version" => "0.1.16",
+                 "version" => "0.1.17",
                  "label" => "agent-hub@mini"
                }
              }
