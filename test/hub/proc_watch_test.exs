@@ -3,7 +3,9 @@ defmodule Hub.ProcWatchTest do
   # processes; TMPDIR is pointed at this test's directory, so the module is not async.
   use ExUnit.Case, async: false
 
-  import Hub.Test.Helpers, only: [child_wait_ms: 0, eventually: 1, eventually: 2]
+  import Hub.Test.Helpers,
+    only: [await_child: 1, child_wait_ms: 0, eventually: 1, eventually: 2]
+
   alias Hub.Test.ProcHelpers
   alias Hub.Proc
 
@@ -90,6 +92,14 @@ defmodule Hub.ProcWatchTest do
     end)
   end
 
+  # the watchers `Proc.watched/5` started for this job
+  defp watchers(job) do
+    for pid <- Task.Supervisor.children(Hub.TaskSup),
+        {:dictionary, dictionary} <- [Process.info(pid, :dictionary)],
+        job in Keyword.get(dictionary, :"$callers", []),
+        do: pid
+  end
+
   # ps, not kill -0: a killed child that is not reaped yet counts as gone
   defp gone?(pids), do: Enum.all?(pids, &(not ProcHelpers.alive?(&1)))
   defp running?(pids), do: Enum.all?(pids, &ProcHelpers.alive?/1)
@@ -127,11 +137,7 @@ defmodule Hub.ProcWatchTest do
     assert_receive {:os_pid, _}, 5_000
     pids = started_pids(ctx)
 
-    [watcher] =
-      for pid <- Task.Supervisor.children(Hub.TaskSup),
-          job in (Process.info(pid, :dictionary) |> elem(1) |> Keyword.get(:"$callers", [])),
-          do: pid
-
+    [watcher] = watchers(job)
     Process.exit(watcher, :shutdown)
 
     eventually(fn -> gone?(pids) end)
@@ -205,6 +211,111 @@ defmodule Hub.ProcWatchTest do
     # removed before watched/5 returns, not eventually
     assert stdin_files(ctx) == []
     refute File.exists?(ctx.err)
+  end
+
+  # Runs `start` in a process of its own; the program it starts through `Hub.Proc` ends before
+  # the hub reads its process id, every time and not by luck. One helper process of this VM
+  # (`erl_child_setup`) starts every port program. It is stopped first, so the process that
+  # opens the port waits inside `open_port/2`. That process is suspended there, the helper goes
+  # on, and the program runs to its end and its port closes. Only then does the process go on.
+  defp ended_first(start) do
+    test = self()
+
+    # Never the VM: nothing could let it go on. `read` ends at the newline, and when this test's
+    # process is gone: the helper always goes on.
+    hold =
+      ~S([ "$PPID" != "$1" ] || exit 9; kill -STOP $PPID && echo held; read line; kill -CONT $PPID)
+
+    args = [:binary, :exit_status, args: ["-c", hold, "sh", System.pid()]]
+    holder = Port.open({:spawn_executable, "/bin/sh"}, args)
+    assert_receive {^holder, held}, child_wait_ms()
+
+    assert held == {:data, "held\n"},
+           "the holder said #{inspect(held)}, not \"held\"; exit status 9: this VM starts port " <>
+             "programs itself, with no erl_child_setup between, and this test cannot stop it"
+
+    job = spawn_link(fn -> send(test, {:result, start.()}) end)
+
+    opener = await_child(fn -> Enum.find([job | watchers(job)], &opening_port?/1) end)
+    :erlang.suspend_process(opener)
+    # caught where it matters: before it has the port
+    assert opening_port?(opener)
+
+    Port.command(holder, "\n")
+    assert_receive {^holder, {:exit_status, 0}}, child_wait_ms()
+
+    port =
+      await_child(fn ->
+        {:messages, messages} = Process.info(opener, :messages)
+
+        Enum.find_value(
+          messages,
+          &with({port, {:exit_status, _}} <- &1, do: port, else: (_ -> nil))
+        )
+      end)
+
+    await_child(fn -> Port.info(port) == nil end)
+    :erlang.resume_process(opener)
+
+    assert_receive {:result, result}, child_wait_ms()
+    result
+  end
+
+  defp opening_port?(pid),
+    do: Process.info(pid, :current_function) == {:current_function, {:erlang, :open_port, 2}}
+
+  @tag timeout: 6 * child_wait_ms()
+  test "a turn that ends before its process id is read: status, output and stderr as ever",
+       ctx do
+    script = Path.join(ctx.dir, "echo.sh")
+    File.write!(script, "#!/bin/sh\ncat\necho oops >&2\nexit 3\n")
+    File.chmod!(script, 0o755)
+
+    watched = fn ->
+      Proc.watched(script, [], opts(ctx), "the prompt", fn port, pid ->
+        {pid, Proc.collect(port, pid, 5_000), File.read!(ctx.err)}
+      end)
+    end
+
+    assert ended_first(watched) == {nil, {:exit, 3, "the prompt"}, "oops\n"}
+    assert stdin_files(ctx) == []
+    refute File.exists?(ctx.err)
+
+    # without the watcher
+    alone = fn ->
+      with {:ok, port, pid} <- Proc.spawn(script, [], opts(ctx)),
+           do: {pid, Proc.collect(port, pid, 5_000), File.read!(ctx.err)}
+    end
+
+    assert ended_first(alone) == {nil, {:exit, 3, ""}, "oops\n"}
+  end
+
+  @tag timeout: 3 * child_wait_ms()
+  test "kill_group/3 without a process id signals nothing and gives the output back" do
+    test = self()
+
+    killer =
+      spawn_link(fn ->
+        receive do: (:go -> :ok)
+
+        port =
+          Port.open({:spawn_executable, "/bin/echo"}, [:binary, :exit_status, args: ["late"]])
+
+        # ended, with its messages here: the wait for it is not the kill's short grace
+        await_child(fn -> Port.info(port) == nil end)
+        send(test, {:left, IO.iodata_to_binary(Proc.kill_group(port, nil, ["early "]))})
+      end)
+
+    1 = :erlang.trace(killer, true, [:call])
+    1 = :erlang.trace_pattern({System, :cmd, 3}, true, [])
+    on_exit(fn -> :erlang.trace_pattern({System, :cmd, 3}, false, []) end)
+    send(killer, :go)
+
+    assert_receive {:left, "early late\n"}, child_wait_ms()
+    # every trace message of the killer has arrived before this one
+    delivered = :erlang.trace_delivered(killer)
+    assert_receive {:trace_delivered, ^killer, ^delivered}, child_wait_ms()
+    refute_received {:trace, ^killer, :call, _}
   end
 
   # No signal once the exit is reported: the leader is reaped and its pid could be reused.

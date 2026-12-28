@@ -16,8 +16,7 @@ defmodule Hub.Proc do
       keeps running until it finishes or writes to its closed stdout; its temp files stay.
       `watched/5` (Amp turns) ends the group in that case; `spawn/3` does not;
     * if the BEAM itself dies (SIGKILL, power loss) nothing kills the group; the child keeps
-      running until it finishes or hits a broken stdout pipe. Boot reconciliation detects a
-      still-alive os_pid and records it, but does not kill or relaunch;
+      running until it finishes or hits a broken stdout pipe;
     * `alive?/1` is `kill -0`, so a recycled pid after a long downtime can read as alive.
   """
 
@@ -29,6 +28,10 @@ defmodule Hub.Proc do
   @doc """
   Spawn `exe args` in `cd`. Returns `{:ok, port, os_pid}` or `{:error, reason}`.
   Stdin is `/dev/null` unless `:stdin_path` names a file owned by the caller.
+
+  `os_pid` is nil when the program had ended before its id was read (a usage error on a busy
+  machine). Its output and exit status are then in the caller's mailbox: `collect/3` returns
+  them as for any other turn, and `kill_group/3` signals nothing.
   """
   def spawn(exe, args, opts) do
     cd = Keyword.fetch!(opts, :cd)
@@ -79,7 +82,9 @@ defmodule Hub.Proc do
         env: [{~c"HUB_HEADLESS_TURN", ~c"1"} | Hub.ChildEnv.port_env()]
       ])
 
-    {:os_pid, os_pid} = Port.info(port, :os_pid)
+    # nil: the program has ended and the port is closed. A port sends its output and the exit
+    # status before it closes, so nothing of the turn is lost.
+    os_pid = with {:os_pid, os_pid} <- Port.info(port, :os_pid), do: os_pid
     {:ok, port, os_pid}
   rescue
     error in [ErlangError, ArgumentError] ->
@@ -118,7 +123,8 @@ defmodule Hub.Proc do
 
   @doc """
   `with_stdin/2` and `spawn/3` for a caller that can be killed while the turn runs (an Oban
-  job), then `fun.(port, os_pid)` in the caller, which collects as usual (`collect/3`).
+  job), then `fun.(port, os_pid)` in the caller, which collects as usual (`collect/3`); `os_pid`
+  can be nil, as `spawn/3` says.
 
   A watcher process creates the stdin file, opens the port and relays every port message to
   the caller unchanged. It runs under `Hub.TaskSup`, is not linked to the caller, and monitors
@@ -433,6 +439,9 @@ defmodule Hub.Proc do
       ms -> {:running, acc}
     end
   end
+
+  # the program ended before its id was read (`spawn/3`): no group to name, so no signal
+  defp signal_group(nil, _sig), do: :ok
 
   defp signal_group(os_pid, sig) do
     System.cmd(Hub.AgentProc.system_tool("kill"), ["-#{sig}", "--", "-#{os_pid}"],
