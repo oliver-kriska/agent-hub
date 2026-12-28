@@ -474,6 +474,13 @@ defmodule Hub.Doctor do
   # What to do about builds that differ, from the hub's own report of the build installed and
   # whether it restarts onto it by itself (`Hub.Upgrade.status/0`), as the client words its
   # warning; the usual case after an upgrade first, so nobody stops a hub about to restart.
+  defp build_fix(_hub, %{build: mine}, %{"installed" => mine, "needs_room" => room}),
+    do:
+      "free some disk space: this build copies the ledger before it migrates it, which needs up " <>
+        "to #{room["needs_mb"]} MB beside it, and #{room["has_mb"]} MB are free; the hub then " <>
+        "restarts onto this build by itself within a minute. New turns of agents the hub starts " <>
+        "(Codex, Amp) wait queued until then"
+
   defp build_fix(_hub, %{build: mine}, %{"installed" => mine, "restarts" => "itself"} = up),
     do: "nothing to do: the hub restarts onto this build by itself #{restart_when(up)}"
 

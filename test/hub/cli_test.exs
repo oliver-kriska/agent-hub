@@ -3775,6 +3775,18 @@ defmodule Hub.CliTest do
       # 0 running: it stops at its next check
       assert says(%{"installed" => mine, "restarts" => "itself", "waiting_for" => 0}) =~
                "by itself within about 2 minutes\n"
+
+      # no turn runs, but the disk has no room for the copy the new build makes first
+      room = %{"needs_mb" => 60, "has_mb" => 12}
+
+      assert says(%{
+               "installed" => mine,
+               "restarts" => "itself",
+               "waiting_for" => 0,
+               "needs_room" => room
+             }) =~
+               "restart nothing, the hub restarts onto it by itself once the disk has room for " <>
+                 "a copy of the ledger (`hub doctor` says how much)\n"
     end
 
     test "hub tail says it from its own welcome" do

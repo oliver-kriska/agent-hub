@@ -209,7 +209,9 @@ hub: the running hub is agent-hub 0.2.0 (commit …), this client is agent-hub 0
 ```
 
 When the hub reports turns it started that still run, the time reads "once the 2 turn(s) it
-started have ended" instead. A hub that does not restart by itself (`HUB_AUTO_RESTART=0`,
+started have ended" instead. While the disk has no room for the copy that the new version makes
+of the ledger, it reads "once the disk has room for a copy of the ledger (`hub doctor` says how
+much)". A hub that does not restart by itself (`HUB_AUTO_RESTART=0`,
 or started without `hubd start`'s restart) gets "restart the hub to run it (it does not
 restart by itself)". A hub so old that it reports no build gets no line. A hub that gives
 its build but no install report (one not started by the version-free path, or one started
@@ -263,8 +265,11 @@ hubd: the version started by the handover exited N after S s; not restarting it
 The hub then stays down. When it refused to start, the line before that one,
 `hubd: not starting: …`, says why and what to do. After a long copy of a large ledger that line
 can stand alone: the hub is not started again then either. A migration that failed is rolled back, and the
-copy made before it is beside `hub.db` (`hub.db.<old version>-<commit>.bak`). With a full disk
-there may be no room for that copy: the database is then as it was. Free the space the line
+copy made before it is beside `hub.db` (`hub.db.<old version>-<commit>.bak`). The hub looks for room
+for that copy before it hands over, and without it stays up on the old version (0.1.18 and older
+do not look). New turns of a callee (Codex, Amp) wait queued until there is room: Homebrew has
+deleted the files the old version starts them with. Without room at the start, the new version does not start, and the database is as it
+was. Free the space the line
 names, then run the command it gives (`brew services restart agent-hub` for the service). After a
 crash instead of such a line, the crash dump is in the data directory. To go back, see below.
 

@@ -124,6 +124,79 @@ defmodule Hub.UpgradeTest do
     refute_received :stopped
   end
 
+  test "no room for the copy of the ledger: the hub stays up, says so, and stops once there is room",
+       %{tmp_dir: dir} do
+    {root, stable} = install(dir, @running)
+    room = start_supervised!({Agent, fn -> {:short, %{db: "/d/hub.db", needs: 60, has: 12}} end})
+
+    {pid, busy} =
+      watcher(root, stable, busy: 1, wait_limit_ms: 0, room: fn -> Agent.get(room, & &1) end)
+
+    File.write!(Path.join(root, "BUILD"), @installed <> "\n")
+    seen(pid)
+    # turns first: the room is of no interest yet
+    assert capture_log(fn -> check(pid) end) =~ "1 turn(s) started before"
+    refute Map.has_key?(status(pid), "needs_room")
+
+    # said at once, though another line was said just now
+    :counters.put(busy, 1, 0)
+    log = capture_log(fn -> check(pid) end)
+
+    assert log =~
+             "hub: #{@installed} is installed, but it copies the ledger before it migrates it, " <>
+               "and the disk has no room for that: it needs up to 60 MB beside /d/hub.db, and " <>
+               "12 MB are free. This hub, #{@running}, stays up and restarts onto it once there " <>
+               "is room; callee turns wait queued until then"
+
+    assert status(pid)["needs_room"] == %{"needs_mb" => 60, "has_mb" => 12}
+
+    # then at most hourly, with the room of now for clients
+    Agent.update(room, fn _ -> {:short, %{db: "/d/hub.db", needs: 60, has: 30}} end)
+    refute capture_log(fn -> check(pid) end) =~ "hub:"
+    assert status(pid)["needs_room"]["has_mb"] == 30
+    refute_received :stopped
+    refute_received :resumed
+
+    Agent.update(room, fn _ -> :ok end)
+    assert capture_log(fn -> check(pid) end) =~ "stopping so that #{@installed} starts (exit 75)"
+    assert_received :stopped
+    refute Map.has_key?(status(pid), "needs_room")
+  end
+
+  test "a look at the room that fails stops nothing: the installed build looks itself",
+       %{tmp_dir: dir} do
+    {root, stable} = install(dir, @running)
+    test = self()
+
+    {pid, _} =
+      watcher(root, stable,
+        room: fn ->
+          send(test, :looked)
+          raise "no df"
+        end
+      )
+
+    File.write!(Path.join(root, "BUILD"), @installed <> "\n")
+    seen(pid)
+    check(pid)
+    assert_received :looked
+    assert_received :stopped
+  end
+
+  test "no room, then the running build back: the queues run again, nothing more is said of it",
+       %{tmp_dir: dir} do
+    {root, stable} = install(dir, @running)
+    short = {:short, %{db: "/d/hub.db", needs: 60, has: 12}}
+    {pid, _} = watcher(root, stable, room: fn -> short end)
+    File.write!(Path.join(root, "BUILD"), @installed <> "\n")
+    seen(pid)
+    check(pid)
+    File.write!(Path.join(root, "BUILD"), @running <> "\n")
+    check(pid)
+    assert_received :resumed
+    assert status(pid) == %{"installed" => @running, "restarts" => "itself"}
+  end
+
   test "a changing BUILD is read again until two reads agree", %{tmp_dir: dir} do
     {root, stable} = install(dir, @running)
     {pid, _} = watcher(root, stable)

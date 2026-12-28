@@ -516,6 +516,19 @@ defmodule Hub.DoctorTest do
                  "nothing to do: the hub restarts onto this build by itself once the 2 turn(s) it started have ended"
              } =
                hub_build!(ctx, "agent-hub 0.1.0-pre.29 (commit a)", Map.put(up, "waiting_for", 2))
+
+      # what the hub waits for is the reader's to do
+      room = %{"needs_mb" => 60, "has_mb" => 12}
+
+      assert %{fix: "free some disk space: " <> fix} =
+               hub_build!(
+                 ctx,
+                 "agent-hub 0.1.0-pre.29 (commit a)",
+                 Map.put(up, "needs_room", room)
+               )
+
+      assert fix =~ "needs up to 60 MB beside it, and 12 MB are free; the hub then restarts onto "
+      assert fix =~ "(Codex, Amp) wait queued until then"
     end
 
     test "no report from the hub: the usual case first, the stop and start after", ctx do

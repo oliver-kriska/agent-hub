@@ -19,6 +19,9 @@ defmodule Hub.Upgrade do
      status 75 (`System.stop/1`): the start wrapper (which sets `HUB_RESTARTABLE=1`) then
      starts the installed version, which runs what was queued. The new hub compares against
      its own build, so it does not stop again.
+     Not without room for the copy of the ledger that a build with new migrations makes first
+     (`Hub.Upgrade.Room`): it would refuse to start. This hub then stays up, says so at most
+     hourly, and looks again at each check.
   3. Without `HUB_RESTARTABLE=1`, it says instead that a restart is needed, at most hourly.
      A turn still running after 15 minutes is not killed: the hub says what it waits for, at
      most hourly, and stops once it ends.
@@ -47,7 +50,8 @@ defmodule Hub.Upgrade do
   @doc """
   For `welcome` (`"upgrade"`): `%{"installed" => build | nil, "restarts" => "itself" |
   "by_hand"}`, with `"waiting_for"` (turns still running, 0 once none is) from the first count
-  of the turns on a held hub; `nil`
+  of the turns on a held hub, and `"needs_room"` (`%{"needs_mb" => n, "has_mb" => n}`) while
+  the disk has no room for the copy of the ledger the build makes first; `nil`
   when nothing is watched (a checkout, a release started from elsewhere): no stable root, no
   restart by itself. `:hub, upgrade_status:` in config overrides it, for tests.
   """
@@ -76,6 +80,7 @@ defmodule Hub.Upgrade do
         hold: opts[:hold] || (&hold_queues/0),
         busy: opts[:busy] || (&running_jobs/0),
         resume: opts[:resume] || (&resume_queues/0),
+        room: opts[:room] || fn -> Hub.Upgrade.Room.check(stable) end,
         stop: opts[:stop] || fn -> System.stop(75) end,
         candidate: nil,
         installed: nil,
@@ -86,6 +91,7 @@ defmodule Hub.Upgrade do
         status_key: opts[:status_key] || @status_key,
         build_read: nil,
         waiting: nil,
+        short: nil,
         published: nil
       }
 
@@ -139,7 +145,17 @@ defmodule Hub.Upgrade do
   defp back(state) do
     if state.held?, do: guarded(state.resume)
     Logger.info("hub: #{state.running} is installed again; callee turns run again")
-    %{state | candidate: nil, installed: nil, held?: false, since: nil, said: nil, waiting: nil}
+
+    %{
+      state
+      | candidate: nil,
+        installed: nil,
+        held?: false,
+        since: nil,
+        said: nil,
+        waiting: nil,
+        short: nil
+    }
   end
 
   defp seen(state, build) do
@@ -176,12 +192,10 @@ defmodule Hub.Upgrade do
   defp waited(state, n) do
     case n do
       0 when state.restartable? ->
-        Logger.info(
-          "hub: nothing is running; stopping so that #{state.installed} starts (exit 75)"
-        )
-
-        state.stop.()
-        %{state | stopping?: true}
+        case guarded(state.room) do
+          {:short, short} -> no_room(state, short)
+          _ -> stop(%{state | short: nil})
+        end
 
       0 ->
         say(state, restart_line(state))
@@ -198,6 +212,23 @@ defmodule Hub.Upgrade do
     end
   end
 
+  defp stop(state) do
+    Logger.info("hub: nothing is running; stopping so that #{state.installed} starts (exit 75)")
+    state.stop.()
+    %{state | stopping?: true}
+  end
+
+  # said at once the first time, whatever was said before
+  defp no_room(state, %{db: db, needs: needs, has: has} = short) do
+    say(
+      %{state | short: short, said: if(state.short, do: state.said)},
+      "hub: #{state.installed} is installed, but it copies the ledger before it migrates it, and " <>
+        "the disk has no room for that: it needs up to #{needs} MB beside #{db}, and #{has} MB are " <>
+        "free. This hub, #{state.running}, stays up and restarts onto it once there is room; " <>
+        "callee turns wait queued until then"
+    )
+  end
+
   # Only a change is written: every write of a persistent term costs a global GC. Never
   # erased: a restart under the supervisor writes it again in init (nothing published yet),
   # and the hub's own restart onto a new build ends the VM with it.
@@ -210,6 +241,7 @@ defmodule Hub.Upgrade do
         },
         state.waiting
       )
+      |> put_short(state.short)
 
     if status != state.published, do: :persistent_term.put(key, status)
     %{state | published: status}
@@ -217,6 +249,11 @@ defmodule Hub.Upgrade do
 
   defp put_waiting(status, nil), do: status
   defp put_waiting(status, n), do: Map.put(status, "waiting_for", n)
+
+  defp put_short(status, nil), do: status
+
+  defp put_short(status, short),
+    do: Map.put(status, "needs_room", %{"needs_mb" => short.needs, "has_mb" => short.has})
 
   defp guarded(fun) do
     fun.()

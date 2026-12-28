@@ -464,7 +464,8 @@ files. A new CPU target needs its own inventory, loader check, library paths and
 - A database that has a migration this build doesn't know is refused, unchanged, with the way
   out (`lib/hub/release.ex`, `migrate_at_start`).
 - An installed hub watches its install. When another build is installed, it starts no new
-  agent turn, waits for running ones, and stops with exit 75. The start wrapper then starts
+  agent turn, waits for running ones (and for room on the disk when the new build has to copy
+  the database first: `lib/hub/upgrade/room.ex`), and stops with exit 75. The start wrapper then starts
   the new build (`lib/hub/upgrade.ex`).
 - A database from before the hub was a project of its own comes over with
   `hub import-ledger --from DIR` (`lib/hub/ledger_import.ex`;

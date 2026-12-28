@@ -1903,7 +1903,10 @@ defmodule HubCli do
     do: "the running hub is #{hub}, this client is #{mine}: restart whichever was not restarted after the upgrade (the hub, or this client)"
 
   # It reads BUILD every 30 s, acts on two reads that agree, then stops once nothing it
-  # started runs.
+  # started runs, and not before the disk has room for the copy the new build makes first.
+  defp restart_when(%{"needs_room" => %{}}),
+    do: "once the disk has room for a copy of the ledger (`hub doctor` says how much)"
+
   defp restart_when(%{"waiting_for" => n}) when is_integer(n) and n > 0,
     do: "once the #{n} turn(s) it started have ended"
 

@@ -3031,6 +3031,13 @@ grep "the last day" "$HOME/Library/Application Support/agent-hub/logs/hub.log"
   The hub logs a line with the size before it copies: a large ledger can take a while, and the
   hub is not up until that is done.
 - **No room for the copy.** A copy needs up to as much room as `hub.db` with its `-wal`.
+  A running hub that hands over to a new version looks first: without the room it stays up on its
+  own version, logs a line with the room needed and the room there is, at most hourly, and
+  restarts within a minute once there is enough. New turns of agents the hub starts itself (Codex,
+  Amp) wait queued meanwhile, for as long as that takes: an upgrade can delete the files the
+  running version starts them with. `hub doctor` says it too. The version you upgrade from does this:
+  0.1.18 and older do not look, and stop.
+
   When the copy cannot be made at a start, the hub does not start: it prints one line with the
   reason, the room it needs and the command to run once there is room. The database is unchanged
   and the older copies are still there: you can move those to another disk to make room, except
@@ -3263,7 +3270,8 @@ curl -fLO "https://github.com/oliver-kriska/agent-hub/releases/download/v$V/agen
 ```
 
 **Only after that succeeds**, run `ln -sfn "agent-hub-$V" current` for a hub started through
-`current/bin/hubd start`. It waits for running turns, then hands over,
+`current/bin/hubd start`. It waits for running turns, and for room on the disk when the new
+version has to copy the database first, then hands over,
 backs up the database if a migration is needed, and restarts. Check both lines of
 `current/bin/hub --version`. See [the Homebrew page](hub-brew-install.md#upgrade) for the
 same handover through `opt`. `HUB_AUTO_RESTART=0` turns it off.
