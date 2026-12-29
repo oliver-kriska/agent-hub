@@ -69,6 +69,7 @@
 #   hub.exs person add NAME [--dry-run]   (claim a fresh local name for a person, from a plain
 #                         terminal. --dry-run checks the name without writing or attaching.
 #                         At a terminal, inbox and status ID show pages; --json for scripts.)
+#   hub.exs person slack setup --dry-run   (preview a synthetic thread offline; beta only)
 #   hub.exs mcp [--as NAME] [--harness claude|amp|codex|…] [--push] [--description TEXT]
 #   hub.exs tail ['#CHANNEL'] [-n N] [--after EVENT_ID] [--no-follow] [--name NAME] [--call ID]
 #                         [--channel CHANNEL] [--full] [--json]
@@ -290,6 +291,8 @@ defmodule HubCli do
       match?(["opencode-hook", _], args) -> HubMcpRouted.opencode_mail(socket, List.last(args))
       args == ["opencode-listen"] -> preload(); HubMcpRouted.opencode_listen(socket, explicit)
       opts[:help] -> usage(0, List.first(args))
+      match?(["person", "slack" | _], args) and opts[:version] == true ->
+        bad_usage("offline beta only: use `hub person slack setup --dry-run`")
       # `hub version` is `--version`: a person types either
       opts[:version] || args == ["version"] ->
         version(socket, if(explicit, do: elem(explicit, 0), else: user_name()))
@@ -310,11 +313,23 @@ defmodule HubCli do
         bad_usage("--interval and --once are options of watch only")
       opts[:interval] != nil and opts[:interval] not in 1..4_294_967 ->
         bad_usage("watch --interval takes a whole number of seconds from 1 to 4294967")
+      args == ["person", "slack", "setup"] ->
+        if Keyword.drop(opts, [:socket]) != [dry_run: true],
+          do: bad_usage("offline beta only: use `hub person slack setup --dry-run`")
+        print("""
+        Slack beta preview. No connection, no files written. Live setup is unavailable.
+        A: Which build? Waiting: A. Reply to answer A.
+          Does Tuesday's include the fix?
+          B: Yes. Which platform?
+        A live bridge would share permitted questions, lines, deadlines and status with
+        everyone in one private channel. Hub keeps replies in its ledger, tail and exports.
+        Choose allowed accounts and enrollment lifetime (weeks or no expiry). Confirmation off.
+        """)
       match?(["person", "add", _], args) ->
         if Keyword.drop(opts, [:socket, :dry_run]) != [] or opts[:dry_run] == false,
           do: bad_usage("person add takes only NAME and an optional --dry-run")
         add_person(socket, List.last(args), opts)
-      opts[:dry_run] != nil -> bad_usage("--dry-run is for person add only")
+      opts[:dry_run] != nil -> bad_usage("--dry-run is for person add or person slack setup only")
       args == ["asked"] and is_nil(explicit) -> bad_usage("asked needs --as NAME or HUB_NAME")
       args == ["asked"] and opts[:takeover] == true -> bad_usage("asked is read-only; it cannot take over a name")
       opts[:timeline] == true and not match?(["status", _], args) ->
@@ -651,7 +666,8 @@ defmodule HubCli do
   def args_error([], _opts), do: "no command given"
   def args_error(["status"], _opts), do: nil
   def args_error(["person", "add", _], _opts), do: nil
-  def args_error(["person" | _], _opts), do: "use `hub person add NAME [--dry-run]`"
+  def args_error(["person", "slack", "setup"], _opts), do: nil
+  def args_error(["person" | _], _opts), do: "use `hub person add NAME [--dry-run]` or `hub person slack setup --dry-run`"
   def args_error(["listen" | rest], _opts) when length(rest) <= 1, do: nil
   def args_error(["listen", verb, _folder], _opts) when verb in ["off", "on"], do: nil
   def args_error(["listen", "reminders", verb], _opts) when verb in ["off", "on"], do: nil

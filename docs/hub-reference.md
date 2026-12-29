@@ -2278,6 +2278,9 @@ one and says why.
 
 ## Ask a person
 
+`hub person slack setup --dry-run` prints a synthetic thread. This [offline beta](../script/person-bridge/README.md)
+does not connect to Slack or Hub, register a person or write settings. Live setup is unavailable.
+
 In a plain terminal outside an agent session, pick a **fresh** name:
 
 ```sh

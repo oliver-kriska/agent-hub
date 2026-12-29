@@ -1,0 +1,10 @@
+{
+  "display_information": {"name": "Hub threads"},
+  "features": {"bot_user": {"display_name": "Hub threads", "always_online": false}},
+  "oauth_config": {"scopes": {"bot": ["chat:write", "groups:history", "groups:read"]}},
+  "settings": {
+    "event_subscriptions": {"bot_events": ["message.groups"]},
+    "socket_mode_enabled": true,
+    "org_deploy_enabled": false
+  }
+}

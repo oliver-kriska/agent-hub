@@ -145,6 +145,18 @@ defmodule Hub.CliAutoNameTest do
 
   defp run(ctx, chain, args, env \\ []), do: start(ctx, chain, args, env) |> collect()
 
+  test "Slack setup only previews invented data without a hub or home writes", ctx do
+    ctx = Map.put(ctx, :socket, Path.join(ctx.tmp_dir, "missing.sock"))
+    before = Path.wildcard(ctx.tmp_dir <> "/**/*", match_dot: true)
+    assert {preview, 0} = run(ctx, [], ~w(person slack setup --dry-run))
+    assert preview =~ "Slack beta preview"
+    assert preview =~ "Confirmation off"
+    assert {_, 2} = run(ctx, [], ~w(person slack setup))
+    assert {_, 2} = run(ctx, [], ~w(person slack setup --no-dry-run))
+    assert {_, 2} = run(ctx, [], ~w(person slack setup --dry-run --version))
+    assert before == Path.wildcard(ctx.tmp_dir <> "/**/*", match_dot: true)
+  end
+
   test "person add checks without claiming, then only a plain terminal can use that name", ctx do
     name = "person-shell"
     path = Path.join([Path.dirname(Hub.Socket.socket_path()), "hub", "names", name])
