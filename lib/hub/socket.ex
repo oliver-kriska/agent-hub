@@ -333,11 +333,18 @@ defmodule Hub.Socket do
     end
   end
 
-  # Linked to the listener: it must not die over one connection. A connection it cannot hand
-  # over is closed. A failed accept or hand-over is logged once, and the next try waits a pause,
-  # until one works again.
+  @file_errors [:emfile, :enfile]
+
+  # Linked to the listener: it must not die over one connection. Log the first failure
+  # and the first file shortage, even if a different failure came first.
   @doc false
-  def accept_loop(lsock, owner, accept \\ &:gen_tcp.accept/1, failures \\ 0) do
+  def accept_loop(
+        lsock,
+        owner,
+        accept \\ &:gen_tcp.accept/1,
+        failures \\ 0,
+        warned_files? \\ false
+      ) do
     result =
       case accept.(lsock) do
         {:ok, sock} ->
@@ -350,27 +357,34 @@ defmodule Hub.Socket do
     case result do
       :ok ->
         if failures > 0, do: Logger.info("hub accepts again, after #{failures} failures")
-        accept_loop(lsock, owner, accept, 0)
+        accept_loop(lsock, owner, accept)
 
       {:error, :closed} ->
         :ok
 
       {:error, reason} ->
-        if failures == 0, do: accept_warning(reason)
+        shortage? = reason in @file_errors
+        if failures == 0 or (shortage? and not warned_files?), do: accept_warning(reason)
 
         Process.sleep(@accept_pause_ms)
-        accept_loop(lsock, owner, accept, failures + 1)
+        accept_loop(lsock, owner, accept, failures + 1, warned_files? or shortage?)
     end
   end
 
-  defp accept_warning(reason) when reason in [:emfile, :enfile] do
+  defp accept_warning(reason) when reason in @file_errors do
     why =
       if reason == :emfile,
         do: ":emfile, hub out of open files",
         else: ":enfile, system out of open files"
 
     limit = file_limit() || "unknown"
-    connections = DynamicSupervisor.count_children(Hub.ConnSup).active
+
+    connections =
+      try do
+        DynamicSupervisor.count_children(Hub.ConnSup).active
+      catch
+        :exit, _ -> "unknown"
+      end
 
     Logger.warning(
       "hub accept failed: #{why} (hub limit #{limit}, #{connections} connections); close unused sessions or raise the open-file limit; retrying every #{@accept_pause_ms} ms",

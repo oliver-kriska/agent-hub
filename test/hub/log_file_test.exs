@@ -83,7 +83,10 @@ defmodule Hub.LogFileTest do
     tmp_dir: tmp
   } do
     Hub.LogFile.attach(dir: tmp, enabled: true)
-    for result <- [:emfile, :emfile, :closed], do: send(self(), {:accept, result})
+
+    for result <- [:econnaborted, :emfile, :econnaborted, :emfile, :closed],
+        do: send(self(), {:accept, result})
+
     accept = fn _ -> receive do: ({:accept, result} -> {:error, result}) end
 
     ExUnit.CaptureLog.capture_log(fn ->

@@ -93,6 +93,26 @@ defmodule Hub.AcceptLoopTest do
     assert System.monotonic_time(:millisecond) - started >= 300
   end
 
+  test "file exhaustion still warns and retries while the connection supervisor is down" do
+    supervisor = Process.whereis(Hub.ConnSup)
+    Process.unregister(Hub.ConnSup)
+
+    try do
+      for result <- [:enfile, :closed], do: send(self(), {:accept, result})
+      accept = fn _ -> receive do: ({:accept, result} -> {:error, result}) end
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Hub.Socket.accept_loop(:no_socket, self(), accept) == :ok
+        end)
+
+      assert log =~ ":enfile, system out of open files"
+      assert log =~ "unknown connections"
+    after
+      Process.register(supervisor, Hub.ConnSup)
+    end
+  end
+
   test "a tool call under a ref still open is refused; the open one goes on" do
     caller = attach("waiter")
     ref = tool(caller, "inbox", %{"wait_seconds" => 30})
