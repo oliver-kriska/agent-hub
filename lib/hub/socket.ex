@@ -950,13 +950,16 @@ defmodule Hub.Conn do
   def handle_call({:offer, event, deadline, which}, from, %{mode: :attached} = state) do
     if moved?(state, which),
       do: {:reply, false, state},
-      else: offer(state, from, event, deadline, which)
+      else: offer(state, from, event, deadline, round_kind(which))
   end
 
   def handle_call({:offer, _event, _deadline, _which}, _from, state), do: {:reply, false, state}
 
+  defp round_kind({:waiting, _number}), do: :waiting
+  defp round_kind(which), do: which
+
   # Check again after any slow reads: a hook may have reported a new session meanwhile.
-  defp moved?(state, {kind, number}) when kind in [:session, :bind],
+  defp moved?(state, {kind, number}) when kind in [:session, :bind, :waiting],
     do: Hub.Numbers.of(state.ep) != number
 
   defp moved?(_state, _which), do: false
@@ -1720,6 +1723,21 @@ defmodule Hub.Conn do
   end
 
   # ---------------------------------------------------------------- protocol
+
+  # One frame, no attach or presence. Do not echo the bearer or a database error.
+  defp handle_msg(%{"type" => "person_bridge"} = msg, %{mode: nil} = state) do
+    case Hub.PersonBridge.handle(msg) do
+      {:ok, response} ->
+        write(state.sock, response)
+        :gen_tcp.close(state.sock)
+        nil
+
+      {:error, reason} ->
+        reject(state, reason)
+    end
+  rescue
+    _ -> reject(state, "bridge read refused")
+  end
 
   # Registration has no presence or welcome. An older hub rejects this first line
   # instead of silently creating an ordinary session. Never log the supplied secret.

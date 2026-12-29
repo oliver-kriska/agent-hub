@@ -1,0 +1,383 @@
+defmodule Hub.PersonBridge do
+  @moduledoc false
+  # One frame per connection. Only the source trial creates the grant table.
+  import Ecto.Query
+  alias Hub.{Call, Endpoint, Event}
+
+  @max_bytes 4_096
+  @refused {:error, "bridge read refused"}
+
+  # Called inside the opening transaction, never by a subsequent delivery.
+  def mark(meta, %{person: true}, %Call{} = call) do
+    with %{} = grant <- lookup(call.to_name),
+         true <- call.from_kind == "session" and call.from_name == grant.caller,
+         true <- call.from_session == grant.session and is_nil(call.to_session),
+         true <- is_nil(call.origin_host) and is_nil(call.origin_call_id),
+         true <-
+           byte_size(call.body) <= @max_bytes and
+             :crypto.hash(:sha256, call.body) in grant.questions,
+         true <- registered?(grant),
+         thread when is_integer(thread) <- thread(call, grant) do
+      ref = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
+      Map.put(meta, :bridge, %{generation: grant.generation, ref: ref, thread: thread})
+    else
+      _ -> meta
+    end
+  end
+
+  def mark(meta, _, _), do: meta
+
+  # Copy the root from the immediately preceding enrolled event. Delegation
+  # (parent_call_id) and historical or unshared chains never grant access.
+  defp thread(%Call{re_call_id: nil, status: "said"}, _), do: nil
+  defp thread(%Call{re_call_id: nil, id: id}, _), do: id
+
+  defp thread(%Call{re_call_id: id}, g) do
+    Hub.repo().one(
+      from e in Event,
+        where: e.call_id == ^id and e.kind in ["request", "line"],
+        where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation,
+        select: fragment("json_extract(?, '$.bridge.thread')", e.meta)
+    )
+  end
+
+  def handle(%{"type" => "person_bridge", "version" => 1, "grant" => token} = frame)
+      when is_binary(token) and byte_size(token) == 43 do
+    with %{} = grant <- lookup(:grant),
+         true <- :crypto.hash_equals(grant.digest, :crypto.hash(:sha256, token)) do
+      perform(grant, Map.drop(frame, ["type", "version", "grant"]))
+    else
+      _ -> @refused
+    end
+  end
+
+  def handle(_), do: @refused
+
+  defp perform(
+         grant,
+         %{
+           "op" => "list",
+           "after" => cursor,
+           "limit" => limit
+         } = frame
+       )
+       when map_size(frame) == 3 and
+              cursor in 0..9_223_372_036_854_775_807 and limit in 1..50 do
+    with rows <- page(grant, cursor, limit + 1),
+         true <- registered?(grant),
+         ^grant <- lookup(:grant) do
+      {items, rest} = Enum.split(rows, limit)
+      next = if rest != [], do: List.last(items).id
+      {:ok, %{type: "person_page", version: 1, items: items, next: next}}
+    else
+      _ -> @refused
+    end
+  end
+
+  defp perform(g, %{"op" => "state", "id" => id, "revision" => revision, "ref" => ref} = f)
+       when map_size(f) == 4 do
+    with true <- Hub.call_id?(id) and Hub.call_id?(revision) and opaque?(ref),
+         true <- registered?(g),
+         {status, deadline, thread} <- turn(g, id, revision, ref),
+         ^g <- lookup(:grant) do
+      state =
+        cond do
+          status not in Call.open_statuses() -> status
+          DateTime.compare(deadline, g.clock.()) != :gt -> "expired"
+          Hub.repo().exists?(from c in eligible(g), where: c.id == ^id) -> "waiting"
+          true -> "terminal"
+        end
+
+      {:ok, %{type: "person_state", version: 1, state: state, thread: thread}}
+    else
+      _ -> @refused
+    end
+  end
+
+  defp perform(g, %{"id" => id, "revision" => revision, "ref" => ref, "post" => post} = frame) do
+    with true <- Hub.call_id?(id) and Hub.call_id?(revision) and opaque?(ref) and opaque?(post),
+         {operation, text, mode} <- operation(frame),
+         {:ok, {receipt, dispatch}} <-
+           Hub.repo().transaction(
+             fn ->
+               write(g, id, revision, ref, post, operation, text, mode)
+             end,
+             mode: :immediate
+           ) do
+      case dispatch do
+        true -> Hub.dispatch_async(id)
+        %Call{} = line -> Hub.show_lines([line])
+        false -> :ok
+      end
+
+      {:ok, %{type: "person_receipt", version: 1, receipt: receipt}}
+    else
+      _ -> @refused
+    end
+  end
+
+  defp perform(_, _), do: @refused
+
+  defp opaque?(s), do: is_binary(s) and byte_size(s) == 32 and s =~ ~r/\A[A-Za-z0-9_-]+\z/
+
+  # The stable post key is itself the handoff's operation ID. A reply must have its own.
+  defp operation(%{"op" => "handoff", "post" => post} = f) when map_size(f) == 5,
+    do: {post, nil, "handoff"}
+
+  defp operation(%{"op" => mode, "operation" => op, "answer" => text} = f)
+       when mode in ["settle", "sole", "line"] and map_size(f) == 7 and is_binary(text) and
+              byte_size(text) <= @max_bytes do
+    if opaque?(op) and String.trim(text) != "" and not String.contains?(text, <<0>>),
+      do: {op, text, mode}
+  end
+
+  defp operation(_), do: nil
+
+  # BEGIN IMMEDIATE precedes every decision, including retries. The offline trial
+  # checks every target since enrollment for duplicate operation IDs.
+  defp write(g, id, revision, ref, post, operation, text, mode) do
+    repo = Hub.repo()
+    unless lookup(:grant) == g and registered?(g), do: repo.rollback(:refused)
+
+    key = %{
+      "mode" => mode,
+      "generation" => g.generation,
+      "ref" => ref,
+      "revision" => revision,
+      "post" => post,
+      "operation" => operation
+    }
+
+    previous =
+      repo.one(
+        from e in Event,
+          where: e.id > ^g.floor,
+          where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation,
+          where: fragment("json_extract(?, '$.bridge.operation')", e.meta) == ^operation
+      )
+
+    result =
+      case previous do
+        %Event{call_id: ^id, body: ^text, meta: %{"bridge" => ^key, "receipt" => receipt}} ->
+          {receipt, false}
+
+        nil ->
+          commit_new(g, id, key, text)
+
+        _ ->
+          repo.rollback(:refused)
+      end
+
+    # Recheck after the ledger read or write, including for exact retries.
+    if lookup(:grant) != g, do: repo.rollback(:refused)
+    result
+  end
+
+  defp turn(g, id, revision, ref) do
+    Hub.repo().one(
+      from c in Call,
+        join: e in Event,
+        on: e.call_id == c.id and e.kind == "request",
+        where: c.id == ^id and e.id == ^revision and c.from_session == ^g.session,
+        where: c.from_name == ^g.caller and c.to_name == ^g.person and c.body == e.body,
+        where: fragment("json_extract(?, '$.bridge.ref')", e.meta) == ^ref,
+        where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation,
+        select: {c.status, c.deadline_at, fragment("json_extract(?, '$.bridge.thread')", e.meta)}
+    )
+  end
+
+  # The Slack snapshot is only a suggestion. A new question or a terminal
+  # answer between intake and commit must never change the selected operation.
+  defp check_waiting(g, thread, expected) do
+    now = g.clock.()
+
+    open =
+      Hub.repo().all(
+        from c in eligible(g),
+          hints: ["INDEXED BY hub_calls_to_name_status_index"],
+          join: e in Event,
+          on: e.call_id == c.id and e.kind == "request",
+          where: c.status in ^Call.open_statuses() and c.body == e.body and c.deadline_at > ^now,
+          where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation,
+          where: fragment("json_extract(?, '$.bridge.thread')", e.meta) == ^thread,
+          select: c.id,
+          limit: 2
+      )
+
+    if open != expected, do: Hub.repo().rollback(:refused)
+  end
+
+  defp commit_new(g, id, key, text) do
+    repo = Hub.repo()
+    binding = %{key | "operation" => key["post"], "mode" => "handoff"}
+
+    handoff =
+      repo.one(
+        from e in Event,
+          where: e.call_id == ^id and e.kind in ["delivered", "bridge_handoff"],
+          where: fragment("json_extract(?, '$.bridge.post') IS NOT NULL", e.meta),
+          select: e.meta
+      )
+
+    case {text, handoff} do
+      {nil, nil} -> :ok
+      {answer, %{"bridge" => ^binding}} when is_binary(answer) -> :ok
+      _ -> repo.rollback(:refused)
+    end
+
+    request =
+      from e in Event,
+        where: e.id == ^key["revision"] and e.call_id == ^id and e.kind == "request",
+        where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation,
+        where: fragment("json_extract(?, '$.bridge.ref')", e.meta) == ^key["ref"],
+        select: e.body
+
+    target =
+      from c in eligible(g),
+        where: c.id == ^id and c.status in ^Call.open_statuses() and c.body in subquery(request)
+
+    receipt = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
+    meta = %{bridge: key, receipt: receipt, how: "bridge"}
+    by = %{kind: "endpoint", principal: g.person, via: "person_bridge"}
+
+    case key["mode"] do
+      "line" ->
+        {_, _, thread} = turn(g, id, key["revision"], key["ref"])
+        check_waiting(g, thread, [])
+
+        attrs = %{
+          from: %{name: g.person, kind: "session", via: "person_bridge"},
+          body: text,
+          re_call_id: id,
+          bridge_session: g.session,
+          bridge_thread: %{generation: g.generation, thread: thread}
+        }
+
+        case Hub.say(attrs, [g.caller]) do
+          {:ok, [line]} ->
+            Hub.log(id, "bridge_line", by, text, Map.put(meta, :line_id, line.id))
+            {receipt, line}
+
+          _ ->
+            repo.rollback(:refused)
+        end
+
+      mode when mode in ["settle", "sole"] ->
+        if mode == "sole" do
+          {_, _, thread} = turn(g, id, key["revision"], key["ref"])
+          check_waiting(g, thread, [id])
+        end
+
+        now = g.clock.()
+        query = from c in target, where: c.deadline_at > ^now
+
+        {count, _} =
+          repo.update_all(query,
+            set: [
+              status: "answered",
+              answer: text,
+              answer_from: g.person,
+              answer_via: by.via,
+              answered_at: now,
+              next_attempt_at: now,
+              updated_at: now
+            ]
+          )
+
+        if count != 1, do: repo.rollback(:refused)
+        Hub.log(id, "answered", by, text, meta)
+        {receipt, true}
+
+      "handoff" ->
+        status = repo.one(from c in target, select: c.status)
+        now = g.clock.()
+        query = from c in target, where: c.deadline_at > ^now
+
+        case status do
+          "pending" ->
+            {count, _} =
+              repo.update_all(query,
+                set: [status: "delivered", delivered_at: now, updated_at: now]
+              )
+
+            if count != 1, do: repo.rollback(:refused)
+            Hub.log(id, "delivered", by, nil, meta)
+
+          "delivered" ->
+            if not repo.exists?(query), do: repo.rollback(:refused)
+            Hub.log(id, "bridge_handoff", by, nil, meta)
+
+          _ ->
+            repo.rollback(:refused)
+        end
+
+        {receipt, false}
+    end
+  end
+
+  defp lookup(key) do
+    with table when table != :undefined <- :ets.whereis(__MODULE__),
+         [{_, grant}] <- :ets.lookup(table, key),
+         true <- is_nil(grant.expires) or System.system_time(:millisecond) < grant.expires do
+      grant
+    else
+      _ -> nil
+    end
+  rescue
+    # The grant owner can stop between whereis and lookup.
+    ArgumentError -> nil
+  end
+
+  @doc false
+  def registered?(g) do
+    Hub.repo().exists?(
+      from r in Endpoint,
+        join: w in Endpoint,
+        on: w.id == ^g.writer_id,
+        where: r.id == ^g.reader_id and r.name == ^g.person and r.harness == "person",
+        where: r.kind == "session" and r.secret_hash == ^g.reader_hash,
+        where: w.name == ^g.caller and w.kind == "session" and w.secret_hash == ^g.writer_hash
+    )
+  end
+
+  # Apply the same exclusions to the UPDATE as to the page, including old notes and holds.
+  defp eligible(g) do
+    from c in Call,
+      as: :question,
+      where: c.to_name == ^g.person and c.to_kind == "session" and is_nil(c.to_session),
+      where:
+        c.from_name == ^g.caller and c.from_session == ^g.session and c.from_kind == "session",
+      where: is_nil(c.origin_host) and is_nil(c.origin_call_id) and is_nil(c.held_at),
+      where:
+        not exists(
+          from n in Event,
+            where: n.call_id == parent_as(:question).id and n.kind in ["note", "held"],
+            select: 1
+        )
+  end
+
+  defp page(g, cursor, count) do
+    Hub.repo().all(
+      from c in eligible(g),
+        # Otherwise SQLite walks every local call via the two NULL origin columns.
+        hints: ["INDEXED BY hub_calls_to_name_status_index"],
+        join: e in Event,
+        on: e.call_id == c.id and e.kind in ["request", "line"],
+        where: c.status in ^["said" | Call.open_statuses()],
+        where: c.id > ^cursor and c.deadline_at > ^DateTime.utc_now(),
+        where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation,
+        where: c.body == e.body,
+        order_by: c.id,
+        limit: ^count,
+        select: %{
+          kind: e.kind,
+          thread: fragment("json_extract(?, '$.bridge.thread')", e.meta),
+          ref: fragment("json_extract(?, '$.bridge.ref')", e.meta),
+          id: c.id,
+          revision: e.id,
+          deadline: c.deadline_at,
+          text: c.body
+        }
+    )
+  end
+end

@@ -1202,7 +1202,7 @@ defmodule Hub.Tools do
       from: %{
         name: ep.name,
         kind: ep.kind,
-        via: ep.harness || "session",
+        via: session_route(ep),
         session: Hub.Numbers.of(ep)
       },
       body: args["text"],
@@ -1344,7 +1344,7 @@ defmodule Hub.Tools do
     unseen = if Hub.call_id?(id), do: [id] |> Hub.notes() |> Enum.reject(& &1.shown), else: []
 
     case Hub.answer(id, ep.name, args["text"],
-           via: ep.harness || "session",
+           via: session_route(ep),
            status: if(args["status"] == "failed", do: "failed", else: "answered"),
            also: also,
            session: Hub.Numbers.of(ep),
@@ -1493,6 +1493,9 @@ defmodule Hub.Tools do
     case Hub.call_id?(id) && Hub.repo().get(Call, id) do
       %Call{from_name: from} = call when from == ep.name ->
         cond do
+          call.answer_via == "person_bridge" and call.from_session != Hub.Numbers.of(ep) ->
+            {:reply, "this answer waits for the original session", true}
+
           call.status in Call.open_statuses() ->
             {:wait, %{type: :answer, call_id: call.id}, wait_ms(args), nil}
 
@@ -2854,6 +2857,10 @@ defmodule Hub.Tools do
 
   # ---------------------------------------------------------------- helpers
 
+  # A client may name its harness, but cannot select the bridge's delivery rules.
+  defp session_route(%{harness: "person_bridge"}), do: "session"
+  defp session_route(ep), do: ep.harness || "session"
+
   # The session number this connection counts as and where it came from (`Hub.Numbers`).
   defp number_view(ep) do
     case Hub.Numbers.of(ep) do
@@ -4014,6 +4021,7 @@ defmodule Hub.Tools do
   # How the request reached its callee, from its `delivered` event's meta `how` (an adapter's
   # delivery, or an event from before `how` was recorded, has none).
   @delivered_how %{
+    "bridge" => "accepted by chat",
     "push" => "pushed to a channel",
     "inbox" => "listed in an inbox",
     "waiting" => "taken by a waiting listener (next or a hook)"

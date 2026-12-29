@@ -816,6 +816,7 @@ defmodule Hub.Presence do
 
         # a holder (an Antigravity MCP server's own connection) takes nothing
         if pid == self() or v[:holder] or (which != :waiting and not for?(to, number, bound)) or
+             (event["meta"]["pinned"] == true and number != to) or
              beside_front?(front, number, v[:number_key]) do
           {took, bound, told, front}
         else
@@ -823,6 +824,7 @@ defmodule Hub.Presence do
           # Only a waiting ask goes by call id alone.
           target =
             cond do
+              which == :waiting and event["meta"]["pinned"] == true -> {:waiting, number}
               which == :waiting -> :waiting
               to == :bind and is_binary(number) -> {:bind, number}
               true -> {:session, number}
