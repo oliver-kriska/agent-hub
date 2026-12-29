@@ -3016,7 +3016,7 @@ Upgrades and uninstalls leave the folder in place.
 | other folders under `hub/` | per-session state of running sessions (a listener's lock is removed within a day of its end) |
 | `hub-setup.json` | setup's record, which the hub reads at startup |
 | `logs/` | the hub's log file |
-| `hub.db.<build>.bak` | a copy of the ledger, made before an upgrade migrates it; an older one of the same name has its time in it (`hub.db.<build>.<date>-<time>.bak`); the hub never removes one that ends in `.unfinished.bak` |
+| `hub.db.<build>.bak` | a copy of the ledger made before migration; older copies may have a date and time or end in `.unfinished.bak`. The hub keeps every distinct copy. |
 | `hub.db.upgrading` | there only while an upgrade is unfinished: the name of the copy to go back to (`-` when none is known, as after an upgrade by hand that stopped), and the migrations the ledger had then |
 
 The hub prints its output to the terminal or service log. With `brew services` this is
@@ -3064,16 +3064,15 @@ grep "the last day" "$HOME/Library/Application Support/agent-hub/logs/hub.log"
   clocks change the line can come up to an hour late, and after the Mac slept through that
   time it can come late.
 - **Copies of the database.** Before a start migrates the database, the hub copies it beside
-  itself as `hub.db.<build>.bak`, for example `hub.db.0.2.0-e6a6777.bak`. Once
-  the migration has worked, the hub keeps the newest two such copies (the one just made and
-  the one before), removes older ones, and logs one line naming them. A migration that fails
-  removes nothing. A copy with any other name, such as one you made yourself, is never
-  touched. A start with nothing to migrate copies and removes nothing.
+  itself as `hub.db.<build>.bak`, for example `hub.db.0.2.0-e6a6777.bak`. The hub keeps
+  every distinct copy. An old one can hold calls that no other copy has. `hub doctor` shows
+  how much space the copies take. Check their calls before removing any by hand, and keep
+  them all while an upgrade is unfinished. Releases through 0.1.22 can still remove older
+  copies after a successful migration. A start with nothing to migrate makes no copy.
 
   No copy is overwritten. One of the same name from an earlier upgrade is moved to a name with
-  its time, for example `hub.db.0.2.0-e6a6777.20261228-181101.bak`, and the log says so. It
-  counts among the two that are kept. When the new copy would be the same as the one there, that
-  one stays and no other is kept.
+  its time, for example `hub.db.0.2.0-e6a6777.20261228-181101.bak`, and the log says so.
+  When the copy there is identical, the hub reuses it.
 
   When an upgrade stopped half way, the database holds some of the migrations already, and the
   copy from before is the clean one. The next try keeps it, makes no new one, and the log says
@@ -3194,11 +3193,10 @@ What it looks at:
   (its size on its own is no warning). `data.crash_dump`: an `erl_crash.dump` an earlier hub
   left when it crashed, with its size and date; it may hold calls' text, so keep it for a bug
   report if you want one and then remove it (the fix line is the `rm` command).
-  `data.copies`: copies of the database made by hand, `hub.db.before-…` from the
-  manual upgrade steps ([Upgrading](#upgrading)), how many, how much room they take and their
-  names; the hub never removes them, so remove the ones you no longer need. The copies the
-  hub makes itself at a migration (`hub.db.<version>.bak`) are not counted: it removes the
-  older ones itself. `data.garbled` (Linux): an older hub's calls and names are in a folder
+  `data.copies`: the number and total size of automatic copies (including dated and
+  `.unfinished.bak` copies) and `hub.db.before-…` copies from the manual upgrade steps
+  ([Upgrading](#upgrading)), with up to four of the oldest names.
+  `data.garbled` (Linux): an older hub's calls and names are in a folder
   with a garbled name (see [Upgrading](#upgrading)); the fix line has the command that brings
   them back.
 - **Where you run it.** Whether `hub listen off` covers the current folder, and whether

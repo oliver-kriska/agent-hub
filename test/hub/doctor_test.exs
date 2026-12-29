@@ -1817,8 +1817,8 @@ defmodule Hub.DoctorTest do
   end
 
   describe "the data folder" do
-    test "nothing to clear away: no line (the database, the hub's own copies, the log)", ctx do
-      for name <- ~w(hub.db hub.db-wal hub.db.0.1.0-pre.36-abcdef0.bak hub.setup),
+    test "no line for the database, an unrelated backup or the log", ctx do
+      for name <- ~w(hub.db hub.db-wal hub.db.mine.bak hub.setup),
           do: write!(Path.join(ctx.data, name), String.duplicate("x", 500_000))
 
       write!(Path.join(ctx.data, "logs/hub.log"), "a line\n")
@@ -1866,13 +1866,18 @@ defmodule Hub.DoctorTest do
       assert data_lines(Hub.Doctor.checks(opts(ctx))) == []
     end
 
-    test "copies made by hand: how many, their size, the four oldest names", ctx do
+    test "automatic and manual copies: how many, their size, the four oldest names", ctx do
       # dated in order, pre.9 the oldest: shown by date, not by name
       for {v, i} <- Enum.with_index(~w(pre.9 pre.10 pre.11 pre.12 pre.13 pre.14)) do
         path = Path.join(ctx.data, "hub.db.before-0.1.0-#{v}")
         write!(path, String.duplicate("x", 600_000))
         File.touch!(path, 1_765_000_000 + i * 86_400)
       end
+
+      for name <-
+            ~w(hub.db.0.1.0-pre.36-abcdef0.bak hub.db.schema-123.bak
+                     hub.db.schema-123.20261228-181101-2.bak hub.db.0.1.0-pre.36-abcdef0.20261228-181101.unfinished.bak),
+          do: write!(Path.join(ctx.data, name), String.duplicate("x", 100_000))
 
       # not copies of a regular file: a folder and a link with the name
       File.mkdir_p!(Path.join(ctx.data, "hub.db.before-dir"))
@@ -1882,10 +1887,11 @@ defmodule Hub.DoctorTest do
                id: "data.copies",
                status: :warn,
                found:
-                 "6 database copies made by hand in #{ctx.data} take 3.6 MB: " <>
+                 "10 database copies in #{ctx.data} take 4.0 MB: " <>
                    "hub.db.before-0.1.0-pre.9, hub.db.before-0.1.0-pre.10, " <>
-                   "hub.db.before-0.1.0-pre.11, hub.db.before-0.1.0-pre.12 and 2 more",
-               fix: "remove the ones you no longer need"
+                   "hub.db.before-0.1.0-pre.11, hub.db.before-0.1.0-pre.12 and 6 more",
+               fix:
+                 "check the calls before removing any copy by hand; keep all copies while an upgrade is unfinished"
              }
     end
 
@@ -1893,7 +1899,7 @@ defmodule Hub.DoctorTest do
       write!(Path.join(ctx.data, "hub.db.before-0.1.0-pre.36"), "x")
 
       assert by_id(Hub.Doctor.checks(opts(ctx)), "data.copies").found ==
-               "1 database copy made by hand in #{ctx.data} takes under 0.1 MB: hub.db.before-0.1.0-pre.36"
+               "1 database copy in #{ctx.data} takes under 0.1 MB: hub.db.before-0.1.0-pre.36"
     end
 
     test "an older hub's ledger in a folder with a garbled name: both names and the command",

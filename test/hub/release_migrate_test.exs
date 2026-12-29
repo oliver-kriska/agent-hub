@@ -140,7 +140,7 @@ defmodule Hub.ReleaseMigrateTest do
     assert File.read!(db <> ".build") == @build <> "\n"
   end
 
-  test "without a recorded build the copy is named by the schema; only the newest two stay, and the removed ones are named",
+  test "without a recorded build the copy is named by the schema; older copies stay",
        %{tmp_dir: dir} do
     db = Path.join(dir, "hub.db")
     one_behind(db)
@@ -154,11 +154,8 @@ defmodule Hub.ReleaseMigrateTest do
 
     {_, log} = with_info_log(fn -> assert migrate(db) == :ok end)
 
-    assert baks(dir) == Enum.sort(["hub.db.schema-#{previous}.bak", "hub.db.schema-3.bak"])
-
-    assert log =~
-             "hubd: removed 2 older database copies (2 are kept): " <>
-               "hub.db.schema-2.bak, hub.db.schema-1.bak"
+    assert baks(dir) == Enum.sort(for v <- [1, 2, 3, previous], do: "hub.db.schema-#{v}.bak")
+    refute log =~ "hubd: removed"
   end
 
   test "a migration that fails removes no copy: the older ones may be the way back",
@@ -239,7 +236,7 @@ defmodule Hub.ReleaseMigrateTest do
 
     assert {:ok, log} = upgrade(db, [{29_990_101_000_000, @good}])
 
-    # the older one keeps its place among the two, under a name with its time
+    # the older one stays under a name with its time
     moved = "hub.db.0.1.0-pre.9-9999999." <> Calendar.strftime(made, "%Y%m%d-%H%M%S") <> ".bak"
 
     assert log =~
@@ -306,7 +303,7 @@ defmodule Hub.ReleaseMigrateTest do
     assert baks(dir) == [@copy]
   end
 
-  # Two upgrades that work, each after a while: what pruning removes is gone after them.
+  # Two successful upgrades, each a day after the last.
   defp two_more_upgrades(db) do
     dir = Path.dirname(db)
 
@@ -883,7 +880,14 @@ defmodule Hub.ReleaseMigrateTest do
                "and made no new one: an upgrade after it stopped half way"
 
     refute log =~ "copied the database"
-    assert baks(dir) == [@copy, "hub.db.schema-1.bak"]
+
+    assert baks(dir) == [
+             @copy,
+             "hub.db.schema-1.bak",
+             "hub.db.schema-2.bak",
+             "hub.db.schema-3.bak"
+           ]
+
     assert said(copy) == ["before"]
     refute 29_990_101_000_000 in versions(copy)
     assert 29_990_102_000_000 in versions(db)
@@ -1413,7 +1417,7 @@ defmodule Hub.ReleaseMigrateTest do
         do: refute(File.read!(Path.join(path, file)) =~ "disable_ddl_transaction", file)
   end
 
-  test "only copies this code names are pruned; a person's own .bak is left", %{tmp_dir: dir} do
+  test "both earlier builds' copies and a person's own .bak are left", %{tmp_dir: dir} do
     db = Path.join(dir, "hub.db")
     one_behind(db)
     File.write!(db <> ".build", "agent-hub 0.1.0-pre.8 (commit e6a6777cdab2)\n")
@@ -1462,6 +1466,8 @@ defmodule Hub.ReleaseMigrateTest do
                "hub.db.0.1.0-pre.3-ddddddd.bak",
                "hub.db.0.1.0-pre.2-eeeeeee.bak"
              ] == [
+             "hub.db.0.1.0-pre.5-aaaaaaa.bak",
+             "hub.db.0.1.0-pre.6-bbbbbbb.bak",
              "hub.db.0.1.0-pre.8-e6a6777.bak",
              "hub.db.before-the-move.bak",
              "hub.db.mine.bak",

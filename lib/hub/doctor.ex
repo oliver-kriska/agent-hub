@@ -23,8 +23,8 @@ defmodule Hub.Doctor do
     endpoints need (`Hub.Programs`; its PATH is not this process's);
   - hook runs of a release that should have ended long ago (`Hub.Leftovers`): only named;
   - the data folder, a line only when there is something in it to clear away: a crash dump an
-    earlier hub left (it may hold calls' text), and database copies made by hand
-    (`hub.db.before-…`, the reference's manual upgrade steps; the hub never removes them);
+    earlier hub left (it may hold calls' text), and automatic and manual database copies
+    (including unfinished upgrades; the hub never removes them);
   - the caller: whether listening is off in the current folder (`hub listen off`'s list, or
     `HUB_LISTEN=off` in this environment), and, run by `hub doctor`, the name a `hub` command
     there would get and from where (worked out by the client, `HUB_DOCTOR_CALLER`);
@@ -896,7 +896,7 @@ defmodule Hub.Doctor do
   defp copies(dir, names) do
     found =
       for name <- names,
-          String.starts_with?(name, @copy_prefix),
+          String.starts_with?(name, @copy_prefix) or Hub.Release.backup_name?(name),
           {:ok, %File.Stat{type: :regular, size: size, mtime: mtime}} <-
             [File.lstat(Path.join(dir, name), time: :posix)],
           do: {mtime, name, size}
@@ -913,15 +913,15 @@ defmodule Hub.Doctor do
 
         what =
           if n == 1,
-            do: "1 database copy made by hand in #{dir} takes",
-            else: "#{n} database copies made by hand in #{dir} take"
+            do: "1 database copy in #{dir} takes",
+            else: "#{n} database copies in #{dir} take"
 
         [
           check(
             "data.copies",
             :warn,
             "#{what} #{mb(total)}: #{Enum.join(shown, ", ")}#{more}",
-            "remove the ones you no longer need"
+            "check the calls before removing any copy by hand; keep all copies while an upgrade is unfinished"
           )
         ]
     end

@@ -486,7 +486,7 @@ files. A new CPU target needs its own inventory, loader check, library paths and
 ### Upgrading a release
 
 - When a release hub starts with pending migrations, it first copies the database beside
-  itself (`hub.db.VERSION-COMMIT.bak`), then migrates, and keeps the two newest copies. A copy
+  itself (`hub.db.VERSION-COMMIT.bak`), then migrates, and keeps every distinct copy. A copy
   of that name from before is moved to a name with its time, never overwritten. While an upgrade
   is unfinished, `hub.db.upgrading` names the copy to go back to, and the next try keeps that
   one. Without room for the copy it refuses to start and leaves the database as it was.

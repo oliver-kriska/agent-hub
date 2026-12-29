@@ -13,12 +13,11 @@ defmodule Hub.Release do
 
   require Logger
 
-  @backups 2
   @missing "** FILE NOT FOUND **"
 
   defmodule NotKept do
     @moduledoc false
-    # a copy that must not be lost, and could not get a name that pruning does not know
+    # a copy that must not be lost, and could not get a name of its own
     defexception [:path, :reason]
 
     def message(e),
@@ -109,10 +108,8 @@ defmodule Hub.Release do
     the older one is the clean copy: it stays, and none is made (`hub.db.upgrading` names it,
     with the migrations the database had then, until an attempt has worked). With the clean one
     gone, a copy is made as `hub.db.schema-<newest migration>.bak`, and no line calls that the
-    way back. So too when the marker cannot be read. Then the migrations run; once they have
-    worked, only the newest #{@backups} such copies are kept (the one to go back to and the one
-    before), and one line names those removed; none is when this start's copy is not a clean
-    one. The copy is logged too: a line before it is made and one naming
+    way back. So too when the marker cannot be read. No older copy is deleted: it may be the
+    only one with a call that was lost in a restore. The log has a line before copying and one naming
     it, made or kept, then the migrations' own lines. A new database gets one line naming it
     instead.
   - A copy that cannot be made (a full disk), or a database that cannot be opened:
@@ -127,8 +124,7 @@ defmodule Hub.Release do
     into a new one.
   - A migration that fails: `{:error, line}` naming it, what was applied before it (it is
     rolled back itself), where the copy is and how to go back to the version before.
-  - Only copies named as above are pruned; any other `hub.db.*.bak` is left alone. So is the
-    copy `hub.db.upgrading` names (or the two, once the clean one was gone) when the database is
+  - The copy `hub.db.upgrading` names (or the two, once the clean one was gone) is set aside when the database is
     another one, or another state of it, by then: it may be the only one of its ledger, and gets
     a name of its own (`hub.db.<build>.<date>-<time>.unfinished.bak`). Where that cannot be
     done: `{:error, line}`.
@@ -217,13 +213,9 @@ defmodule Hub.Release do
                do: Logger.info("hubd: created the database at #{db}")
 
         true ->
-          # older copies go only once the migration has worked: until then they may be
-          # the way back
-          with {:ok, {how, copy} = way, earlier} <- backup(repo, db, build, statuses),
+          with {:ok, way, earlier} <- backup(repo, db, build, statuses),
                :ok <- run_or_say(repo, pid, paths, db, build, earlier ++ pending, way),
-               :ok <- finished(db, build, fn -> rows_of(repo) end),
-               # an older one may be the clean copy, when this start's is not
-               do: if(how == :clean, do: prune_copies(db, copy), else: :ok)
+               do: finished(db, build, fn -> rows_of(repo) end)
       end
     after
       repo.put_dynamic_repo(previous)
@@ -475,15 +467,17 @@ defmodule Hub.Release do
     "schema-#{newest}"
   end
 
-  # The names `from/2` gives, with the time a copy got when it was moved, and only those, are
-  # pruned: another copy beside the database (a person's own `hub.db.mine.bak`) is never
-  # counted or removed.
+  # The names `from/2` gives, with the time a copy got when it was moved.
   defp ours?(from),
     do:
       Regex.match?(
         ~r/\A(schema-\d+|\d[A-Za-z0-9.+_]*(-[A-Za-z0-9.+_]+)*-[0-9a-f]{7})(\.\d{8}-\d{6}(-\d+)?)?\z/,
         from
       )
+
+  @doc false
+  def backup_name?(file),
+    do: copy_of?("hub.db", String.replace_suffix(file, ".unfinished.bak", ".bak"))
 
   defp copy_of?(db, file) do
     base = Path.basename(db) <> "."
@@ -704,7 +698,7 @@ defmodule Hub.Release do
   end
 
   # Left there, the marker would make the next upgrade take this one's copy for the clean one.
-  # Its copies go out of pruning first, unless the database (`rows`: what it has) went on from
+  # Its copies get their own names first, unless the database (`rows`: what it has) went on from
   # them: they may be the only ones of what was there before a person replaced it. One that
   # cannot be read stays, as a later version may write it in another form.
   defp finished(db, build, rows) do
@@ -751,7 +745,7 @@ defmodule Hub.Release do
     end
   end
 
-  # A name that pruning does not know, for a copy that may be the only one of its ledger.
+  # A distinct name for a copy that may be the only one of its ledger.
   defp leave_out!(path) do
     if there?(path) do
       moved = unfinished(path)
@@ -773,52 +767,10 @@ defmodule Hub.Release do
   defp dated(path, suffix),
     do: free(String.replace_suffix(path, ".bak", made(path, ".%Y%m%d-%H%M%S")), suffix)
 
-  # After a migration that worked: the copies `from/2` names beyond the newest `@backups`
-  # (the one made for this start always among them) are removed, and one line names them.
-  # Housekeeping only: nothing here stops the start (the migration has been committed).
-  defp prune_copies(db, kept) do
-    removed =
-      beside(db)
-      |> Enum.filter(&copy_of?(db, &1))
-      |> Enum.map(&Path.join(Path.dirname(db), &1))
-      |> Enum.reject(&(Path.basename(&1) == Path.basename(kept)))
-      # a file only: a folder or a link of that name is someone else's
-      |> Enum.filter(&match?({:ok, %File.Stat{type: :regular}}, File.lstat(&1)))
-      # newest first; the name settles copies of the same second
-      |> Enum.sort_by(&{mtime(&1), &1}, :desc)
-      |> Enum.drop(@backups - 1)
-      |> Enum.filter(&(remove_copy(&1) == :ok))
-
-    if removed != [] do
-      Logger.info(
-        "hubd: removed #{length(removed)} older database " <>
-          if(length(removed) == 1, do: "copy", else: "copies") <>
-          " (#{@backups} are kept): " <> Enum.map_join(removed, ", ", &Path.basename/1)
-      )
-    end
-
-    :ok
-  end
-
   defp mtime(path) do
     case File.stat(path, time: :posix) do
       {:ok, stat} -> stat.mtime
       {:error, _} -> 0
-    end
-  end
-
-  # a copy removed meanwhile (by hand) is fine; one that cannot be removed is said and left
-  defp remove_copy(path) do
-    case File.rm(path) do
-      :ok ->
-        :ok
-
-      {:error, :enoent} ->
-        :gone
-
-      {:error, reason} ->
-        Logger.warning("hubd: could not remove the older database copy #{path}: #{reason}")
-        :kept
     end
   end
 
