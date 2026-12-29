@@ -457,7 +457,7 @@ for an hour.
 - `hub next` in a session the hook already serves prints one line saying so and exits 4
   (a loop that restarts `next` stops on 4). An `inbox --wait` of that session (MCP:
   `wait_seconds`) gets the first offer. If it takes the item, the hook skips it. But if
-  the first inbox read already lists a line or a request bound to this session before
+  the first inbox read already lists a line, an answer or a request bound to this session before
   the offer reaches it, the hook can show that same item to the session a second time.
   On a hub older than this client it lists the inbox without waiting, as before. A `next`
   started first keeps the name: the hook finds it held and exits 0, and listens from the
@@ -1636,8 +1636,9 @@ history. A registered person's page shows the last 20 in chronological order ins
 (up to 4,000 bytes). `progress` still carries the latest update and its sender.
 Both fields are absent before the first update. Reading the history wakes nobody.
 
-It also lists your answers: `answers_waiting`, the calls whose answers you have not been
-handed yet, and `answered_lately`, the first line of those handed over in the last hour. A
+It also lists your answers: `answers_waiting`, the calls whose answers wait in your `inbox`
+(not one that an `ask` still waiting through the same MCP server is about to give you), and
+`answered_lately`, the first line of those handed over in the last hour. A
 session that lost its conversation to a compaction finds there what it was told already.
 
 One text can answer several requests of the same caller: `hub --as bob answer 2 "…" --also 3,4`
@@ -1723,10 +1724,14 @@ Text read from standard input with `-` must be UTF-8, and so must every argument
 input exits 1 before the command sends anything. `hub mcp` rejects a malformed line with JSON-RPC error `-32700`
 and reads the next line normally.
 
-An answer that arrives while the ask is away is pushed to any other connection of alice's
-that takes pushes, such as an MCP server started with `--push`. Back, the ask then prints
-the same answer again: that session sees it twice. Without such a connection, the ask is the
-only place the answer goes.
+If the answer comes while the ask is away, it goes to whatever else of alice's takes it: an
+MCP server started with `--push`, a hub hook or an `inbox` that waits, or an `inbox` read.
+Back, the ask then prints the same answer again: that session sees it twice. If nothing took
+it, the ask gets it when it is back, and until the ask confirms that it showed the answer, the
+hub keeps it out of `inbox` and gives it to no other connection of alice's. If the wait is
+cancelled, the connection closes, or no confirmation comes within 60 s, the answer goes the
+normal way again. Rarely, an offer already on its way when the ask came back still shows the
+answer a second time.
 
 To ask several sessions the same thing, name them with commas: `hub --as alice ask
 bob,carol "Ready to merge?" --wait 60`. That opens one ordinary call to each (all of them, or
@@ -1743,6 +1748,10 @@ confirms it to the hub. If the wait is interrupted, the connection drops, or the
 unconfirmed for 60 s, those answers become available again. If an answer is missing from `inbox`, use `status`
 with its `call_id`. If you never saw the id, the operator can find recent calls in
 `hubctl hub.calls` (`--limit N` for more); plain `status` does not list answered outgoing calls.
+
+While an `ask` waits, an `inbox` read through the same MCP server leaves that ask's answers to
+it, so the session gets each once. The hub hook, or `hub inbox` in the session's shell, is
+another connection: read in the moment the ask gets its answer, it can list the same answer too.
 
 Bob's `next` (or `inbox`) shows the request. Bob answers with the call id it printed:
 
@@ -2131,7 +2140,8 @@ bound to no session.
 
 While one numbered session is taking an unbound request, another's `inbox` skips it
 and its notes. The same protection applies while an Antigravity or OpenCode listener
-can still give back its claim. `agents` counts the request until the hub records delivery.
+can still give back its claim. A connection without a session number is not covered: its
+`inbox` can still list the request. `agents` counts the request until the hub records delivery.
 A waiting inbox checks again if the first handoff fails. A client has a minute to
 confirm the reserved requests. A later receipt still confirms the rest of the batch.
 The one-minute limit covers all pending requests bound to Antigravity or OpenCode,
