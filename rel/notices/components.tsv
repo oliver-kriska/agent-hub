@@ -28,7 +28,7 @@ lib/jason-1.4.5	deps/jason/LICENSE Apache-2.0.txt	https://github.com/michalmuska
 lib/kernel-11.0.3	otp/LICENSE.txt	OTP:lib/kernel	Erlang/OTP kernel.
 lib/logger-1.20.4	elixir/LICENSE	Elixir:lib/logger	Elixir Logger.
 lib/mime-2.0.7	deps/mime/LICENSE Apache-2.0.txt	https://github.com/elixir-plug/mime/tree/4bb1ba13040a13b2f5d71bede10a7e3e45fc8e93	Copyright (c) 2016 Plataformatec.
-lib/mint-1.12.1	deps/mint/LICENSE.txt hex/mint-shims.txt	https://github.com/elixir-mint/mint/tree/5a65111680ea3098e7e93c34d436d19486490792	Copyright 2018 Eric Meadows-Jönsson and Andrea Leopardi. Includes Ericsson OTP code; see src/mint_shims.erl and lib/mint/core/transport/ssl.ex.
+lib/mint-1.12.2	deps/mint/LICENSE.txt hex/mint-shims.txt	https://github.com/elixir-mint/mint/tree/390748cc6ba5b0154dcef8e63339fd78f3618f5a	Copyright 2018 Eric Meadows-Jönsson and Andrea Leopardi. Includes Ericsson OTP code; see src/mint_shims.erl and lib/mint/core/transport/ssl.ex.
 lib/mint_web_socket-1.0.6	hex/mint_web_socket-LICENSE	https://github.com/elixir-mint/mint_web_socket/tree/30e92b1b95a74d908e8140938c482ce8f76d3c37	MintWebSocket contributors (upstream LICENSE).
 lib/nimble_options-1.2.0	deps/nimble_options/LICENSE.md	https://github.com/dashbitco/nimble_options/tree/7e3f8737e80cc7c76c36c3e9932c63dbce2e8229	Copyright 2020 Dashbit.
 lib/nimble_pool-1.2.0	Apache-2.0.txt hex/nimble_pool-README-license.txt	https://github.com/dashbitco/nimble_pool/tree/a2525697c01a093341c2a8f7ec2ad8acbb1ef5fd	Copyright 2019 Plataformatec; Copyright 2020 Dashbit. Upstream has no v1.2.0 tag; lib/ in the Hex package matches this commit.
