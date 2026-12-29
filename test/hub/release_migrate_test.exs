@@ -515,6 +515,32 @@ defmodule Hub.ReleaseMigrateTest do
     assert File.read!(db <> ".build") == @next <> "\n"
   end
 
+  test "a manual failure still reports the migration error if the label cannot be removed", %{
+    tmp_dir: dir
+  } do
+    db = Path.join(dir, "hub.db")
+    assert migrate(db) == :ok
+    File.rm!(db <> ".build")
+    File.mkdir!(db <> ".build")
+    first = {29_990_101_000_000, @good}
+
+    assert_raise Exqlite.Error, ~r/no_such_table/, fn ->
+      by_hand(db, [first, {29_990_102_000_000, @bad}])
+    end
+
+    assert File.exists?(db <> ".upgrading")
+
+    e =
+      assert_raise File.Error, fn ->
+        by_hand(db, [first, {29_990_102_000_000, "create(table(:probe_too))"}])
+      end
+
+    assert Exception.message(e) =~ "already migrated"
+    assert Exception.message(e) =~ db <> ".build"
+    assert 29_990_102_000_000 in versions(db)
+    assert File.exists?(db <> ".upgrading")
+  end
+
   test "stopped half way by hand: the next start calls no copy the way back", %{tmp_dir: dir} do
     db = Path.join(dir, "hub.db")
     by_hand(db, [])
@@ -523,6 +549,7 @@ defmodule Hub.ReleaseMigrateTest do
     first = {29_990_101_000_000, @good}
 
     assert_raise Exqlite.Error, fn -> by_hand(db, [first, {29_990_102_000_000, @bad}]) end
+    refute File.exists?(db <> ".build")
     assert ["-", "-" | _] = File.read!(db <> ".upgrading") |> String.split("\n")
 
     fixed = [first, {29_990_102_000_000, "create(table(:probe_too))"}]
@@ -539,6 +566,7 @@ defmodule Hub.ReleaseMigrateTest do
        %{tmp_dir: dir} do
     db = Path.join(dir, "hub.db")
     fixed = half_way(db)
+    say(db, "after the first attempt")
     marker = File.read!(db <> ".upgrading")
     more = {29_990_103_000_000, @bad}
     assert_raise Exqlite.Error, fn -> by_hand(db, fixed ++ [more]) end
@@ -552,7 +580,21 @@ defmodule Hub.ReleaseMigrateTest do
     refute File.exists?(db <> ".upgrading")
     assert [original, retry] = Enum.filter(baks(dir), &String.ends_with?(&1, ".unfinished.bak"))
     assert original =~ @unfinished
-    for kept <- [original, retry], do: assert(said(Path.join(dir, kept)) == ["before"])
+    assert said(Path.join(dir, original)) == ["before"]
+    assert said(Path.join(dir, retry)) == ["before", "after the first attempt"]
+  end
+
+  test "a one-line marker from 0.1.18 preserves the old copy without prescribing it", %{
+    tmp_dir: dir
+  } do
+    db = Path.join(dir, "hub.db")
+    fixed = half_way(db)
+    File.write!(db <> ".upgrading", @copy <> "\n")
+    say(db, "later")
+    assert {{:error, line}, _} = upgrade(db, fixed ++ [{29_990_103_000_000, @bad}])
+    assert line =~ "look for earlier copies"
+    assert said(Path.join(dir, @copy)) == ["before"]
+    assert said(db <> ".schema-29990101000000.bak") == ["before", "later"]
   end
 
   test "the build record is gone after a stop half way: both snapshots stay",

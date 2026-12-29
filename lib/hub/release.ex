@@ -34,8 +34,8 @@ defmodule Hub.Release do
   others: created empty 0600 before the first migration, and chmodded again afterwards.
 
   It makes no copy. While it migrates a database that is not new, `hub.db.upgrading` says that
-  no clean copy is known: stopped half way, the next start calls none the way back. A successful
-  schema change clears `hub.db.build` until a release starts on the new schema.
+  no clean copy is known: stopped half way, the next start calls none the way back. A schema
+  change, even a partial one, clears `hub.db.build` until a release starts on the new schema.
   """
   @spec migrate() :: :ok
   def migrate do
@@ -67,7 +67,22 @@ defmodule Hub.Release do
 
     # Only a normal start checks for unknown migrations. Neither the old build nor this
     # migrator is known to run on the changed database. Forget the label before the marker.
-    applied = Ecto.Migrator.run(repo, paths, :up, [all: true] ++ opts)
+    applied =
+      try do
+        Ecto.Migrator.run(repo, paths, :up, [all: true] ++ opts)
+      rescue
+        e ->
+          # Earlier migrations may have committed. Keep the marker and the original error
+          # even if the database cannot be read back or the label cannot be removed.
+          pending = for {:down, v, _} <- statuses, do: v
+
+          with {:ok, rows} <- rows_in(db),
+               true <- Enum.any?(versions(rows), &(&1 in pending)) do
+            File.rm(db <> ".build")
+          end
+
+          reraise e, __STACKTRACE__
+      end
 
     if applied != [] do
       case File.rm(db <> ".build") do
@@ -77,7 +92,7 @@ defmodule Hub.Release do
         {:error, reason} ->
           raise File.Error,
             reason: reason,
-            action: "remove stale build record",
+            action: "remove stale build record (database already migrated)",
             path: db <> ".build"
       end
     end
@@ -835,7 +850,19 @@ defmodule Hub.Release do
   # Not a copy the hub can go back to, and not the hub's to remove: moved out of the way.
   defp set_aside!(path, reason) do
     aside = free("#{path}.unreadable-#{System.os_time(:second)}", "")
-    File.rename!(path, aside)
+    # Reserve the name before renaming over it. Linking then unlinking the source risks
+    # removing a fresh copy another start put there between the two operations.
+    regular? = File.lstat!(path).type == :regular
+    if regular?, do: File.write!(aside, "", [:exclusive])
+
+    try do
+      File.rename!(path, aside)
+    rescue
+      e in File.RenameError ->
+        if regular?, do: File.rm(aside)
+        reraise e, __STACKTRACE__
+    end
+
     Logger.warning("hubd: #{path} cannot be read as a copy (#{reason}): moved to #{aside}")
   end
 
