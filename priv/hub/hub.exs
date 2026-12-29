@@ -877,10 +877,9 @@ defmodule HubCli do
               a: Map.merge(a, %{takeover: false, quiet: true, bound_only: true}),
               until: System.monotonic_time(:millisecond) + min(opts[:wait], 600) * 1000}
 
-    page? = opts[:json] != true and opts[:timeline] != true and
+    page? = Process.get({__MODULE__, :person}) == true and opts[:json] != true and opts[:timeline] != true and
               (tool in ~w(inbox answer) or (tool == "status" and is_binary(targs["call_id"]))) and Tail.tty?()
-    person = Process.get({__MODULE__, :person})
-    targs = if page? and person == true and tool != "answer", do: Map.put(targs, "mailbox", true), else: targs
+    targs = if page? and tool != "answer", do: Map.put(targs, "mailbox", true), else: targs
 
     {text, error?, status} =
       case send_line(sock, %{"type" => "tool", "ref" => "1", "name" => tool, "args" => Map.reject(targs, fn {_, v} -> is_nil(v) end), "hears" => ["not_running", "held"], "ack" => is_map(again), "front" => front?}) do
@@ -911,7 +910,7 @@ defmodule HubCli do
 
     text =
       cond do
-        page? and not error? and (person == true or (is_nil(person) and older_person?(sock, name))) ->
+        page? and not error? ->
           OwedList.mailbox(text, name, mail_command(name, opts), tool)
         tool == "status" and opts[:timeline] != true and not error? and opts[:json] != true and Tail.tty?() ->
           OwedList.text(text) || text
@@ -933,19 +932,6 @@ defmodule HubCli do
   end
 
   defp mail_command(name, opts), do: if(opts[:socket], do: own_command(name, opts), else: "hub --as #{sh_quote(name)}")
-
-  # During handover an older hub can know people only in its directory. Look up the name
-  # after the result, so a failed lookup can never lose mail or resend an answer.
-  defp older_person?(sock, name) do
-    args = %{"harness" => "person", "full" => true}
-    with :ok <- send_line(sock, %{"type" => "tool", "ref" => "p", "name" => "agents", "args" => args}),
-         {:ok, %{"ref" => "p", "text" => text}} when is_binary(text) <- recv(sock, 2_000),
-         {:ok, %{"endpoints" => rows}} when is_list(rows) <- JSON.decode(text) do
-      Enum.any?(rows, &match?(%{"name" => ^name, "person" => true}, &1))
-    else
-      _ -> false
-    end
-  end
 
   # Older hubs ignore an unknown argument and send the whole call, including its text.
   defp timeline(text, json?) do
@@ -1777,7 +1763,7 @@ defmodule HubCli do
     case recv(sock, Map.get(a, :attach_ms, 60_000)) do
       {:ok, %{"type" => "welcome"} = w} ->
         Process.put({__MODULE__, :hub_build}, w["build"])
-        Process.put({__MODULE__, :person}, if(terminal == true, do: w["person"], else: false))
+        Process.put({__MODULE__, :person}, terminal == true and w["person"] == true)
         # whether the hub routes by session number (`WaitHook` keeps the name lock otherwise)
         Process.put({__MODULE__, :hub_numbers}, w["numbers"] == true)
         # whether `ask` takes `re` and `replaces` (`re_refusal/2`)

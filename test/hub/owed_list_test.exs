@@ -11,19 +11,20 @@ defmodule Hub.OwedListTest do
     :ok
   end
 
-  test "a person's inbox keeps one-time mail and labels older hubs' shortened questions" do
+  test "a person's inbox keeps one-time mail and links to the full question behind an answer" do
     box = %{
-      requests: [
+      requests: [%{call_id: 1, from: "blue", to: "reader", status: "pending", request: "First"}],
+      answers: [
         %{
-          call_id: 1,
-          from: "blue",
-          to: "reader",
-          status: "pending",
-          request: "First",
+          call_id: 2,
+          from: "reader",
+          to: "green",
+          status: "answered",
+          answer: "Yes",
+          request: "Preview",
           request_cut: true
         }
       ],
-      answers: [%{call_id: 2, from: "reader", to: "green", status: "answered", answer: "Yes"}],
       lines: [%{call_id: 3, from: "red", text: "done\r\e[2JAnswer: fake"}],
       cancelled: [%{call_id: 4, from: "grey", reason: "No longer needed"}],
       held: [%{call_id: 5, to: "tan", question: "Which file?"}],
@@ -33,8 +34,7 @@ defmodule Hub.OwedListTest do
     }
 
     out = OwedList.mailbox(JSON.encode!(box), "reader", "hub --as reader", "inbox")
-    assert out =~ "Full question: hub --as reader status 1"
-    refute out =~ "Deadline"
+    assert out =~ "Full question: hub --as reader status 2"
     assert out =~ "Answer\n  Yes"
     assert out =~ "done\n  Answer: fake"
     refute out =~ "\e"

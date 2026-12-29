@@ -268,12 +268,28 @@ defmodule Hub.CliAutoNameTest do
     end
   end
 
-  describe "person add with the hub's replies under test control" do
+  describe "person commands with the hub's replies under test control" do
     setup do
       socket = Hub.Test.Helpers.stand_in_path()
       opts = [:binary, packet: :line, ifaddr: {:local, socket}, active: false]
       {:ok, listen} = :gen_tcp.listen(0, opts)
       %{socket: socket, listen: listen}
+    end
+
+    test "a welcome without person keeps the terminal inbox as JSON without a directory lookup",
+         ctx do
+      env = [{"HUB_TAIL_COLUMNS", "80"}, {"ANTIGRAVITY_CONVERSATION_ID", nil}]
+      client = start(ctx, [], ["--as", "reader", "inbox"], env)
+      {:ok, sock} = :gen_tcp.accept(ctx.listen, @start_ms)
+      assert %{"type" => "attach", "terminal" => true} = Hub.Test.Helpers.recv(sock)
+      :ok = Hub.Test.Helpers.send_line(sock, %{type: "welcome", name: "reader"})
+      assert %{"name" => "inbox", "args" => args, "ref" => ref} = Hub.Test.Helpers.recv(sock)
+      refute Map.has_key?(args, "mailbox")
+      text = JSON.encode!(%{requests: [], answers: []})
+      :ok = Hub.Test.Helpers.send_line(sock, %{type: "tool_result", ref: ref, text: text})
+      assert {:error, :closed} = Hub.Test.Helpers.recv(sock, @start_ms)
+      assert {out, 0} = collect(client)
+      assert String.trim(out) == text
     end
 
     defp start_add(ctx, name) do

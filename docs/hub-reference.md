@@ -2289,8 +2289,7 @@ Use `hub --as mira inbox` to take delivery. It shows each question with its note
 latest progress. Lines sent with `hub say mira` appear here once. At a terminal, both
 `inbox` and `status 1` show local times and an answer command for each open question to
 you. With `answer 1 -`, type the reply, press Return, then Ctrl-D. A pipe or `--json`
-keeps the JSON view. An older hub may supply fewer details or just the beginning of a
-question you already took; use `status 1` to read it whole.
+keeps the JSON view.
 
 Use the current CLI: a 0.1.19 client can list and ask people on a newer hub but cannot act
 as one. The CLI checks for an agent above it. This prevents accidents, not impersonation:
