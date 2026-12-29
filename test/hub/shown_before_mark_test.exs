@@ -155,6 +155,16 @@ defmodule Hub.ShownBeforeMarkTest do
     caught_up(one)
     {text, false} = call_tool(two, "status", args)
     assert %{"other_mail" => true} = JSON.decode!(text)
+
+    # A second reservation hides the same request and note, without taking either.
+    wait(one, "again")
+    assert requests(await_result(one, "again")) == [id]
+    {text, false} = call_tool(two, "status", args)
+    assert %{"timed_out" => true} = JSON.decode!(text)
+    send_line(one, %{"type" => "unwait", "ref" => "again"})
+    caught_up(one)
+    {text, false} = call_tool(two, "status", args)
+    assert %{"timed_out" => true} = JSON.decode!(text)
   end
 
   test "reading beside an unconfirmed push neither takes it nor resets the retry delay" do

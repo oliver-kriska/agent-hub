@@ -1848,7 +1848,7 @@ defmodule Hub.Tools do
 
   # Match live offers by kind, call and (for repeatable notices) which item. An existing
   # request or hold on the watched call is part of its status, not other mail.
-  defp status_mail(inbox, id, seen) do
+  defp status_mail({inbox, reserved}, id, seen) do
     Enum.concat([
       for(
         c <- inbox.requests,
@@ -1875,6 +1875,10 @@ defmodule Hub.Tools do
         do: {"undelivered", to_string(c.id), Hub.Adapter.Session.undelivered_notice(c)["notice"]}
       )
     ])
+    # A reservation hides new mail but must not erase a reminder if the reader lets go.
+    |> Enum.reject(fn {kind, call, _} = item ->
+      kind in ["request", "note"] and call in reserved and item not in seen
+    end)
     |> MapSet.new()
     |> keep_offered_holds(seen)
   end
@@ -2384,33 +2388,29 @@ defmodule Hub.Tools do
   # the lines that wake: a quiet one goes along with what does, never alone
   defp loud_lines(inbox), do: Enum.reject(Map.get(inbox, :lines, []), & &1.quiet)
 
-  defp new?(%{answers: answers, cancelled: cancelled, requests: requests} = inbox, since),
-    do:
-      answers != [] or cancelled != [] or Map.get(inbox, :undelivered, []) != [] or
-        loud_lines(inbox) != [] or Map.get(inbox, :held, []) != [] or
-        Map.get(inbox, :not_running, []) != [] or Map.get(inbox, :previous, []) != [] or
-        Map.get(inbox, :elsewhere, []) != [] or
-        Enum.any?(requests, &new_request?(&1, since)) or
-        Enum.any?(Map.get(inbox, :notes, []), &(not &1.shown))
-
   # Something new for a wait, counted against the session's wake cap when other names started
   # it: `{:inbox, text, batch}`, `{:capped, free_in_ms}` (nothing taken), or `:nothing` new.
-  # Over the cap, an answer or a notice about the session's own calls still goes out, and the
-  # batch carries what the cap held, uncounted: the session caused those itself.
-  defp hand_over(inbox, since, ep, busy?) do
+  # Over the cap, an answer or a notice about the session's own calls still goes out.
+  defp hand_over(inbox, since, ep, busy?, offered \\ nil) do
     key = Hub.WakeCap.key(ep)
     inbox = Map.put(inbox, :wait_since, since)
 
+    # A sibling's offer counts as new only if this batch can go out immediately.
+    # Over the cap, use the original cutoff to decide what stays held.
+    counted? = counted_new?(inbox, since)
+    immediate = if offered, do: {:offered, offered, since}, else: since
+    try_wake? = counted? or (offered != nil and counted_new?(inbox, immediate))
+
     cond do
-      not new?(inbox, since) ->
+      woke = try_wake? && counted_wake(Hub.WakeCap.take(key, ep.name)) ->
+        released(%{inbox | wait_since: immediate}, key, woke)
+
+      not counted? and not own_new?(inbox) ->
         # A handoff that fails need not cause another offer to this wait.
         if busy?, do: :contended, else: :nothing
 
-      not counted_new?(inbox, since) ->
+      not counted? ->
         {:inbox, inbox_text(inbox), inbox}
-
-      woke = counted_wake(Hub.WakeCap.take(key, ep.name)) ->
-        released(inbox, key, woke)
 
       own_new?(inbox) ->
         own_only(inbox, since, key, ep.name)
@@ -2487,8 +2487,11 @@ defmodule Hub.Tools do
   reader may give the request back, or `:nothing` new.
   """
   def wait_freed(wait, ep) do
-    since = if id = wait[:batch_request], do: {:offered, id, wait.since}, else: wait.since
-    Hub.for_inbox(ep, Hub.Numbers.of(ep), &hand_over(&1, since, ep, &2))
+    Hub.for_inbox(
+      ep,
+      Hub.Numbers.of(ep),
+      &hand_over(&1, wait.since, ep, &2, wait[:batch_request])
+    )
   end
 
   # The hub's one reminder per request to a session that sits idle with it (`Hub.still_open/3`),

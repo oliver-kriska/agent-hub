@@ -5864,13 +5864,13 @@ defmodule Hub do
   def status_inbox(name, number) do
     inbox = inbox(name, number)
 
-    skip =
+    reserved =
       for %{status: "pending", id: id} <- inbox.requests,
           is_binary(number) and taking?(id),
           into: MapSet.new(),
-          do: id
+          do: to_string(id)
 
-    without_requests(inbox, skip)
+    {inbox, reserved}
   end
 
   # ---------------------------------------------------------------- inbox (pull delivery)

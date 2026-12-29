@@ -833,6 +833,7 @@ defmodule Hub.Conn do
             {:noreply, retry_inbox(state, ref)}
 
           {:capped, free_in} ->
+            state = put_in(state.waits[ref], Map.delete(wait, :batch_request))
             {:noreply, cap_timer(state, ref, free_in)}
 
           # a busy database: look again shortly

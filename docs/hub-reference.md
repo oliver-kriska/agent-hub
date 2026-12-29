@@ -2134,6 +2134,8 @@ and its notes. The same protection applies while an Antigravity or OpenCode list
 can still give back its claim. `agents` counts the request until the hub records delivery.
 A waiting inbox checks again if the first handoff fails. A client has a minute to
 confirm the reserved requests. A later receipt still confirms the rest of the batch.
+The one-minute limit covers all pending requests bound to Antigravity or OpenCode,
+including follow-ups. A late receipt leaves them pending for that same session.
 A lost confirmation or a hub restart can still cause another delivery.
 
 To reach one of several sessions under a name, give `ask --session S` (MCP: `session`): S is

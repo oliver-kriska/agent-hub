@@ -310,6 +310,77 @@ defmodule Hub.WakeCapTest do
     assert {:error, :timeout} = recv(w, 0)
   end
 
+  test "a sibling wait that missed the last wake does not hold the delivered request again" do
+    cap(1)
+    key = {:session, "claude:one"}
+    opts = [session: "claude:one", session_from: "hook"]
+    slow = attach("w", opts)
+    [{conn, _}] = Registry.lookup(Hub.Presence, "w")
+    fast = attach("w", opts)
+    await_dispatches()
+    ref = waiting(slow)
+    other = waiting(fast)
+    Hub.WakeCap.held(key, "w", [999_999], :sync)
+
+    # Leave the slow wait's immediate batch read queued until its sibling marks the request.
+    :sys.replace_state(conn, &put_in(&1.waits[ref][:cap_timer], :now))
+    job = send_call("boss")
+    event = Hub.Adapter.Session.request_event(job)
+    [{sibling, _}] = Enum.reject(Registry.lookup(Hub.Presence, "w"), &(elem(&1, 0) == conn))
+    refute Hub.Presence.offer_to(conn, event)
+    refute Hub.Presence.offer_to(sibling, event)
+    assert ids(got(fast, other)) == [job.id]
+    caught_up(fast)
+    assert call!(job.id).status == "delivered"
+    assert wakes(key) == 1
+
+    send(conn, {:wake_cap_free, ref})
+    caught_up(slow)
+    assert held_ids(key) == MapSet.new()
+    assert capped_events(job.id) == 0
+    age()
+    send(conn, {:wake_cap_free, ref})
+    assert Map.has_key?(:sys.get_state(conn).waits, ref)
+    assert wakes(key) == 0
+    assert {:error, :timeout} = recv(slow, 0)
+  end
+
+  for mixed? <- [true, false] do
+    test "an expired batch returns its wake #{if mixed?, do: "on close with a line left", else: "immediately when empty"}" do
+      cap(1)
+      key = {:session, "claude:one"}
+      w = attach("w", session: "claude:one", session_from: "hook")
+      [{conn, _}] = Registry.lookup(Hub.Presence, "w")
+      await_dispatches()
+      job = send_call("boss")
+
+      if unquote(mixed?) do
+        boss = attach("boss")
+        {_, false} = call_tool(boss, "say", %{"to" => "w", "text" => "news", "quiet" => true})
+      end
+
+      send_line(w, %{
+        "type" => "tool",
+        "ref" => "batch",
+        "name" => "inbox",
+        "args" => %{"wait_seconds" => 30},
+        "ack" => true
+      })
+
+      box = got(w, "batch")
+      assert ids(box) == [job.id]
+      assert Map.has_key?(box, "lines") == unquote(mixed?)
+      assert wakes(key) == 1
+      {:batch, %{inbox_token: token}, _} = :sys.get_state(conn).acks["batch"]
+      send(conn, {:offer_expired, "batch", token})
+      caught_up(w)
+      assert wakes(key) == unquote(if mixed?, do: 1, else: 0)
+      :gen_tcp.close(w)
+      eventually(fn -> Registry.lookup(Hub.Presence, "w") == [] and wakes(key) == 0 end)
+      assert call!(job.id).status == "pending"
+    end
+  end
+
   test "a wait already open gets the held batch from its own cap timer, with no new offer" do
     cap(1)
     w = attach("w")
