@@ -45,6 +45,9 @@ defmodule Hub.PersonBridge do
           ) ->
         "accepted"
 
+      sensitive?(c.body) ->
+        "mailbox"
+
       grant = lookup(c.to_name) ->
         marked =
           from q in eligible(grant),
@@ -72,9 +75,10 @@ defmodule Hub.PersonBridge do
     with %{} = grant <- lookup(call.to_name),
          true <- call.from_kind == "session" and is_nil(call.to_session),
          true <- is_nil(call.origin_host) and is_nil(call.origin_call_id),
-         true <- byte_size(call.body) <= @max_bytes and permitted?(grant, call),
+         true <- byte_size(call.body) <= @max_bytes,
          true <- registered?(grant),
-         thread when is_integer(thread) <- thread(call, grant) do
+         {thread, started} <- thread(call, grant),
+         true <- if(started, do: not sensitive?(call.body), else: permitted?(grant, call)) do
       ref = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
       Map.put(meta, :bridge, %{generation: grant.generation, ref: ref, thread: thread})
     else
@@ -137,6 +141,113 @@ defmodule Hub.PersonBridge do
 
   defp allowed?(callers, name), do: callers == "all" or name in callers
 
+  def reachable(targets) do
+    for name <- Hub.Presence.online_names(),
+        allowed?(targets, name) and name =~ Hub.name_format() and
+          not sensitive?(name),
+        {:ok, %{kind: "session"} = target} <- [Hub.resolve(name)],
+        !target[:person],
+        [%{number: number}] <- [Hub.Presence.sessions(name).sessions],
+        into: %{},
+        do: {name, number}
+  end
+
+  # The sidecar reserves the Slack timestamp before this transaction. On a crash
+  # it looks up the receipt rather than choosing a potentially different session.
+  def start_request({targets, _} = scope, name, body, ref) do
+    with %{callers: _} = g <- lookup(:grant),
+         true <- byte_size(body) <= @max_bytes and not sensitive?(body),
+         number when is_binary(number) <- reachable(targets)[name] || :unavailable,
+         attrs = %{
+           from: %{name: g.person, kind: "session", via: "person_bridge"},
+           to: name,
+           session: number,
+           body: body,
+           hop: 1
+         },
+         {:ok, %{call: call, receipt: event}} <-
+           Ecto.Multi.new()
+           |> Hub.open_call_multi(:call, attrs)
+           |> Ecto.Multi.run(:receipt, fn repo, %{call: call} ->
+             since = DateTime.add(g.clock.(), -60, :second)
+
+             recent =
+               from e in Event,
+                 where: e.id > ^g.floor and e.kind == "bridge_start" and e.inserted_at > ^since,
+                 where:
+                   fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation
+
+             cond do
+               lookup(:grant) != g or not registered?(g) or reach() != scope ->
+                 {:error, :disabled}
+
+               call.to_session != number or reachable([name])[name] != number ->
+                 {:error, :unavailable}
+
+               repo.aggregate(recent, :count) >= 5 ->
+                 {:error, :limited}
+
+               true ->
+                 marker = %{generation: g.generation, ref: ref, thread: call.id}
+
+                 {:ok,
+                  Hub.log(call.id, "bridge_start", %{kind: "hub", principal: "slack"}, nil, %{
+                    bridge: marker
+                  })}
+             end
+           end)
+           |> Hub.repo().transaction(mode: :immediate) do
+      Hub.dispatch_async(call)
+      {call.id, event.id}
+    else
+      {:error, :receipt, reason, _} -> reason
+      :unavailable -> :unavailable
+      _ -> :refused
+    end
+  end
+
+  def started(ref) do
+    with %{callers: _} = g <- lookup(:grant), true <- registered?(g) do
+      Hub.repo().one(
+        from e in Event,
+          where: e.id > ^g.floor and e.kind == "bridge_start",
+          where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation,
+          where: fragment("json_extract(?, '$.bridge.ref')", e.meta) == ^ref,
+          select: {e.call_id, e.id}
+      )
+    end
+  end
+
+  def outcome(id, revision, ref) do
+    with %{callers: _} = g <- lookup(:grant),
+         true <- registered?(g),
+         %Event{
+           kind: "bridge_start",
+           call_id: ^id,
+           meta: %{"bridge" => %{"generation" => generation, "ref" => ^ref}}
+         }
+         when generation == g.generation <- Hub.repo().get(Event, revision),
+         %Call{from_name: person, from_via: "person_bridge"} = c when person == g.person <-
+           Hub.repo().get(Call, id) do
+      cond do
+        c.status in Call.open_statuses() ->
+          {"sent", nil}
+
+        c.status not in ["answered", "failed"] ->
+          {c.status, nil}
+
+        c.answer_from != c.to_name or not is_binary(c.answer) or byte_size(c.answer) > @max_bytes or
+            sensitive?(c.answer) ->
+          {"withheld", nil}
+
+        true ->
+          {c.status, c.answer}
+      end
+    else
+      _ -> throw({:stop, :grant})
+    end
+  end
+
   defp permitted?(%{callers: callers}, c),
     do: allowed?(callers, c.from_name) and not sensitive?(c.body)
 
@@ -149,7 +260,7 @@ defmodule Hub.PersonBridge do
   # Copy the root from the immediately preceding enrolled event. Delegation
   # (parent_call_id) and historical or unshared chains never grant access.
   defp thread(%Call{re_call_id: nil, status: "said"}, _), do: nil
-  defp thread(%Call{re_call_id: nil, id: id}, _), do: id
+  defp thread(%Call{re_call_id: nil, id: id}, _), do: {id, false}
 
   defp thread(%Call{re_call_id: id, from_name: name, from_session: number}, g) do
     # A different session of an allowed name can start another thread but
@@ -158,11 +269,12 @@ defmodule Hub.PersonBridge do
            from e in Event,
              join: root in Call,
              on: root.id == fragment("json_extract(?, '$.bridge.thread')", e.meta),
-             where: e.call_id == ^id and e.kind in ["request", "line"],
+             where: e.call_id == ^id and e.kind in ["request", "line", "bridge_start"],
              where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation,
-             select: {root.id, root.from_name, root.from_session}
+             select: {root.id, root.from_name, root.from_session, root.to_name, root.to_session}
          ) do
-      {thread, ^name, ^number} -> thread
+      {thread, ^name, ^number, _, _} -> {thread, false}
+      {thread, person, _, ^name, ^number} when person == g.person -> {thread, true}
       _ -> nil
     end
   end
@@ -345,10 +457,16 @@ defmodule Hub.PersonBridge do
           select: e.meta
       )
 
-    case {text, handoff} do
-      {nil, nil} -> :ok
-      {answer, %{"bridge" => ^binding}} when is_binary(answer) -> :ok
-      _ -> repo.rollback(:refused)
+    start? =
+      key["mode"] == "line" and key["post"] == key["ref"] and
+        started(key["ref"]) == {id, key["revision"]}
+
+    unless start? do
+      case {text, handoff} do
+        {nil, nil} -> :ok
+        {answer, %{"bridge" => ^binding}} when is_binary(answer) -> :ok
+        _ -> repo.rollback(:refused)
+      end
     end
 
     request =
@@ -368,19 +486,24 @@ defmodule Hub.PersonBridge do
 
     case key["mode"] do
       "line" ->
-        {_, _, thread} = turn(g, id, key["revision"], key["ref"])
+        thread = if start?, do: id, else: elem(turn(g, id, key["revision"], key["ref"]), 2)
         check_waiting(g, thread, [])
         origin = repo.get!(Call, thread)
+
+        {name, session} =
+          if origin.from_name == g.person,
+            do: {origin.to_name, origin.to_session},
+            else: {origin.from_name, origin.from_session}
 
         attrs = %{
           from: %{name: g.person, kind: "session", via: "person_bridge"},
           body: text,
           re_call_id: id,
-          bridge_session: origin.from_session,
+          bridge_session: session,
           bridge_thread: %{generation: g.generation, thread: thread}
         }
 
-        case Hub.say(attrs, [origin.from_name]) do
+        case Hub.say(attrs, [name]) do
           {:ok, [line]} ->
             Hub.log(id, "bridge_line", by, text, Map.put(meta, :line_id, line.id))
             {receipt, line}

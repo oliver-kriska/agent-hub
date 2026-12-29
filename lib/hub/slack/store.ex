@@ -47,7 +47,17 @@ defmodule Hub.Slack.Store do
             :ok ->
               with [["ok"]] <- query(db, "PRAGMA quick_check", []),
                    [[^binding, epoch]] <- query(db, "SELECT binding,epoch FROM route", []) do
-                ensure_ok(SQL.execute(db, "UPDATE route SET epoch=epoch+1; COMMIT"))
+                # Additive tables also work with an existing 0.1.25 enrollment.
+                ensure_ok(
+                  SQL.execute(db, """
+                  CREATE TABLE IF NOT EXISTS starts(ts TEXT PRIMARY KEY, event TEXT UNIQUE NOT NULL,
+                    ref TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, reason TEXT);
+                  CREATE TABLE IF NOT EXISTS notices(root TEXT NOT NULL, kind TEXT NOT NULL,
+                    post TEXT UNIQUE NOT NULL, ts TEXT, PRIMARY KEY(root,kind));
+                  UPDATE route SET epoch=epoch+1; COMMIT
+                  """)
+                )
+
                 run.(%{db: db, epoch: epoch + 1, owner: self()})
               else
                 _ -> {:error, :store}

@@ -2054,7 +2054,11 @@ defmodule Hub do
          :ok <- not_line(call, "it takes no answer"),
          {:ok, text} <- text(text, "the answer"),
          :ok <- size(text),
-         {:ok, also} <- also_calls(call, answerer, opts[:also]) do
+         {:ok, also} <- also_calls(call, answerer, opts[:also]),
+         true <-
+           Enum.all?([call | also], fn c ->
+             c.from_via != "person_bridge" or c.to_session == opts[:session]
+           end) || {:error, "only the original session can answer this chat request"} do
       unseen = [call.id] |> notes() |> Enum.reject(& &1.shown)
       added = hub_added(also, unseen)
 
@@ -4165,7 +4169,7 @@ defmodule Hub do
     do:
       from(c in query,
         where:
-          is_nil(c.to_session) or c.status != "said" or is_nil(c.from_via) or
+          is_nil(c.to_session) or is_nil(c.from_via) or
             c.from_via != "person_bridge"
       )
 

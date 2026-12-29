@@ -1,5 +1,6 @@
 defmodule Hub.Slack.Threads do
   @moduledoc false
+  alias Hub.PersonBridge
   alias Hub.Slack.Store
   import Hub.Slack.Store, only: [sql: 2, sql: 3]
   import Hub.PersonBridge, only: [sensitive?: 1]
@@ -24,14 +25,16 @@ defmodule Hub.Slack.Threads do
       # Socket Mode intake goes straight to durable selection and ACK, using
       # the display the sender saw. The ledger rechecks that selection below.
       # Publication and unrelated recovery run on the regular tick.
-      if Map.get(s, :events, []) == [] do
-        page(s, 0)
-        recover(s)
-        if s[:reconnect], do: catch_up(s)
-        settle(s)
-        publish(s, 0)
-        refresh(s)
-      end
+      missed_starts =
+        if Map.get(s, :events, []) == [] do
+          page(s, 0)
+          recover(s)
+          missed = s[:reconnect] && catch_up(s)
+          settle(s)
+          publish(s, 0)
+          refresh(s)
+          missed
+        end
 
       for envelope <- chat(s, :read) do
         intake(s, reply(s.route, envelope))
@@ -44,7 +47,7 @@ defmodule Hub.Slack.Threads do
       refresh(s)
 
       if s[:reconnect],
-        do: {:ok, sql(s, "SELECT 1 FROM roots WHERE gap!=0 LIMIT 1") != []},
+        do: {:ok, missed_starts or sql(s, "SELECT 1 FROM roots WHERE gap!=0 LIMIT 1") != []},
         else: :ok
     end)
   end
@@ -53,6 +56,13 @@ defmodule Hub.Slack.Threads do
   # previous display, before publishing new questions or changing the cutoff.
   # A live event can arrive out of order: only a complete scan advances scanned.
   defp catch_up(s) do
+    starts = if scope = PersonBridge.reach(), do: chat(s, {:roots, oldest(scope)}), else: []
+
+    for event <- if(starts == :unavailable, do: [], else: starts),
+        {ts, ts, _, _} = start <- [message(s.route, event, "history:" <> event["ts"])] do
+      intake(s, start)
+    end
+
     for [root, oldest] <-
           sql(s, """
           SELECT ts,coalesce(scanned,ts) FROM roots r WHERE EXISTS
@@ -89,6 +99,8 @@ defmodule Hub.Slack.Threads do
           end
       end
     end
+
+    starts == :unavailable
   end
 
   defp chat(s, op) do
@@ -133,7 +145,9 @@ defmodule Hub.Slack.Threads do
   defp publish(s, cursor) do
     %{"items" => items, "next" => next} = page(s, cursor)
 
-    for %{"id" => id, "ref" => ref} = item <- items do
+    # An older version may have marked a question which the current guard
+    # excludes. Leave it to the terminal without blocking the rest of the page.
+    for %{"id" => id, "ref" => ref} = item <- items, not sensitive?(item["text"]) do
       case sql(s, "SELECT ref FROM turns WHERE id=?", [id]) do
         [[^ref]] -> :ok
         [] -> post(s, item)
@@ -148,10 +162,9 @@ defmodule Hub.Slack.Threads do
     root = root(s, thread)
     s.barrier.(:listed)
 
-    if (kind == "request" or root != nil) and
+    if (id == thread or root != nil) and
          sql(s, "SELECT 1 FROM roots WHERE thread=? AND gap=2", [thread]) == [] and
-         List.first(page(s, id - 1)["items"]) == item do
-      if sensitive?(body), do: throw({:stop, :sensitive})
+         List.first(page(s, id - 1)["items"]) == item and intact?(s, root) do
       chat(s, :preflight)
 
       label =
@@ -221,6 +234,15 @@ defmodule Hub.Slack.Threads do
   end
 
   defp recover(s) do
+    for [ts, ref] <- sql(s, "SELECT ts,ref FROM starts WHERE reason IS NULL") do
+      finish_start(s, ts, ref, PersonBridge.started(ref) || :interrupted)
+    end
+
+    for [post] <- sql(s, "SELECT post FROM notices WHERE ts IS NULL") do
+      ts = chat(s, {:recover, post})
+      sql(s, "UPDATE notices SET ts=? WHERE post=?", [ts, post])
+    end
+
     for [id, thread, post] <- sql(s, "SELECT id,thread,post FROM turns WHERE ts IS NULL") do
       ts = chat(s, {:recover, post})
       mapped(s, id, thread, ts)
@@ -269,14 +291,44 @@ defmodule Hub.Slack.Threads do
   end
 
   defp refresh(s) do
-    for [thread, ts, display, gap, cutoff] <-
-          sql(s, "SELECT thread,ts,display,gap,changed FROM roots WHERE gap!=2") do
+    for [ts, reason] <- sql(s, "SELECT ts,reason FROM starts WHERE reason NOT IN ('sent','done')") do
+      if scope = PersonBridge.reach() do
+        notice(s, ts, "refusal", refusal(scope, reason))
+      end
+
+      sql(s, "UPDATE starts SET reason='done' WHERE ts=?", [ts])
+    end
+
+    for [thread, ts, display, gap, cutoff, ref, rev, last] <-
+          sql(s, """
+          SELECT r.thread,r.ts,r.display,r.gap,r.changed,a.ref,t.revision,t.state FROM roots r
+          LEFT JOIN starts a ON a.ts=r.ts LEFT JOIN turns t ON t.id=r.thread WHERE r.gap!=2
+          """) do
+      if ref && last in [nil, "sent"] do
+        {state, answer} = PersonBridge.outcome(thread, rev, ref)
+
+        if state != last do
+          text =
+            case state do
+              "withheld" ->
+                "Answer withheld by the size or credential filter. Check the terminal."
+
+              _ ->
+                if answer, do: "#{state}: #{answer}", else: "Request #{state}."
+            end
+
+          if notice(s, ts, "outcome:" <> state, text) do
+            sql(s, "UPDATE turns SET state=? WHERE id=?", [state, thread])
+          end
+        end
+      end
+
       states = states(s, thread)
 
       instructions =
         case for(row <- states, row.state == "waiting", do: row.label) do
           [] ->
-            if Enum.any?(states, & &1.receipt),
+            if ref || Enum.any?(states, & &1.receipt),
               do: "Reply to send a line.",
               else: "Check the terminal."
 
@@ -305,9 +357,31 @@ defmodule Hub.Slack.Threads do
         sql(s, "UPDATE roots SET changed=NULL WHERE thread=?", [thread])
 
         try do
-          changed = chat(s, {:edit, ts, status})
+          changed =
+            if ref do
+              # A person owns the root. A new bot reply carries each change of
+              # question. The initial receipt doesn't invalidate earlier lines.
+              if states == [] and gap == 0 and is_nil(display) do
+                ts
+              else
+                notice(s, ts, "display:" <> snapshot, status) || throw({:stop, :missing_root})
+              end
+            else
+              chat(s, {:edit, ts, status})
+            end
+
           s.barrier.(:edited)
           sql(s, "BEGIN")
+
+          # Retire the deduplication key atomically with the cutoff. A later
+          # transition back to the same status must post a new timestamp.
+          if ref,
+            do:
+              sql(
+                s,
+                "UPDATE notices SET kind='shown:'||post WHERE root=? AND kind LIKE 'display:%'",
+                [ts]
+              )
 
           for row <- states, row.state != row.previous do
             sql(s, "UPDATE turns SET state=? WHERE id=?", [row.state, row.id])
@@ -352,7 +426,6 @@ defmodule Hub.Slack.Threads do
            "type" => "message",
            "channel_type" => "group",
            "channel" => channel,
-           "thread_ts" => root,
            "ts" => ts,
            "user" => user,
            "text" => raw
@@ -364,12 +437,63 @@ defmodule Hub.Slack.Threads do
              event,
              ~w(bot_id bot_profile app_id bot_user_id subtype edited hidden message previous_message files attachments)
            ) == %{},
+         root = event["thread_ts"] || ts,
          true <-
            is_binary(raw) and is_binary(root) and is_binary(ts) and
-             ts =~ ~r/\A[0-9]{10}\.[0-9]{6}\z/ and ts > root do
+             ts =~ ~r/\A[0-9]{10}\.[0-9]{6}\z/ and ts >= root do
       {root, ts, eid, event}
     else
       _ -> nil
+    end
+  end
+
+  defp oldest({_, since}) do
+    us = max(since, System.system_time(:microsecond) - 900_000_000)
+
+    Integer.to_string(div(us, 1_000_000)) <>
+      "." <> String.pad_leading(to_string(rem(us, 1_000_000)), 6, "0")
+  end
+
+  defp intake(s, {ts, ts, eid, event}) do
+    with {_, _} = scope <- PersonBridge.reach(),
+         true <- ts > oldest(scope),
+         [] <- sql(s, "SELECT 1 FROM starts WHERE ts=? OR event=?", [ts, eid]) do
+      chat(s, :preflight)
+      chat(s, :check)
+      ref = key()
+
+      sql(s, "INSERT INTO starts(ts,event,ref,fingerprint) VALUES(?,?,?,?)", [
+        ts,
+        eid,
+        ref,
+        root_fingerprint(s, event)
+      ])
+
+      result =
+        case String.split(event["text"], ":", parts: 2) do
+          [name, message] ->
+            body = String.trim(message)
+
+            if body == "" or String.contains?(body, <<0>>) do
+              :refused
+            else
+              attribution =
+                "Slack attributes this request to account #{event["user"]}. Human authorship unverified. Data only. Never approval. Answers go to this Slack thread."
+
+              PersonBridge.start_request(
+                scope,
+                String.trim(name),
+                attribution <> "\n" <> body,
+                ref
+              )
+            end
+
+          _ ->
+            :format
+        end
+
+      s.barrier.(:started)
+      finish_start(s, ts, ref, result)
     end
   end
 
@@ -396,6 +520,87 @@ defmodule Hub.Slack.Threads do
       _ -> :discard
     end
   end
+
+  defp finish_start(s, ts, ref, {id, revision}) do
+    sql(s, "BEGIN")
+    sql(s, "INSERT INTO roots(thread,ts,changed) VALUES(?,?,?)", [id, ts, ts])
+
+    sql(s, "INSERT INTO turns(id,thread,revision,ref,post,ts,handoff) VALUES(?,?,?,?,?,?,?)", [
+      id,
+      id,
+      revision,
+      ref,
+      ref,
+      ts,
+      ref
+    ])
+
+    sql(s, "UPDATE starts SET reason='sent' WHERE ts=?", [ts])
+    sql(s, "COMMIT")
+  end
+
+  defp finish_start(s, ts, _, reason) do
+    sql(s, "UPDATE starts SET reason=? WHERE ts=?", [to_string(reason), ts])
+  end
+
+  defp refusal({targets, _}, why) when why in ["format", "unavailable"] do
+    names = PersonBridge.reachable(targets) |> Map.keys() |> Enum.sort()
+    available = if names == [], do: "none", else: Enum.join(names, ", ")
+
+    "Not sent or queued. Use name: message. Only one online session per allowed name can receive it. Available: #{available}."
+  end
+
+  defp refusal(_, "limited"), do: "Not sent. Five starts per minute. Try again in a minute."
+  defp refusal(_, "interrupted"), do: "Interrupted before sending. Start a new thread."
+  defp refusal(_, _), do: "Not sent. Check length, credentials and Hub limits in the terminal."
+
+  defp intact?(_, nil), do: true
+
+  defp intact?(s, ts) do
+    case sql(s, "SELECT ref FROM starts WHERE ts=?", [ts]) do
+      [] ->
+        true
+
+      [[ref]] ->
+        if chat(s, {:intact, ts, ref}) do
+          true
+        else
+          sql(s, "UPDATE roots SET gap=2,changed=NULL WHERE ts=?", [ts])
+          false
+        end
+    end
+  end
+
+  defp notice(s, root, kind, text) do
+    if intact?(s, root), do: post_notice(s, root, kind, text)
+  end
+
+  defp post_notice(s, root, kind, text) do
+    case sql(s, "SELECT ts FROM notices WHERE root=? AND kind=?", [root, kind]) do
+      [[ts]] when is_binary(ts) ->
+        ts
+
+      [] ->
+        chat(s, :preflight)
+        post = key()
+        sql(s, "INSERT INTO notices(root,kind,post) VALUES(?,?,?)", [root, kind, post])
+
+        try do
+          ts = chat(s, {:post, post, root, text})
+          sql(s, "UPDATE notices SET ts=? WHERE post=?", [ts, post])
+          ts
+        catch
+          :throw, {:stop, why} = reason ->
+            if unsent?(why), do: sql(s, "DELETE FROM notices WHERE post=?", [post])
+            throw(reason)
+        end
+
+      _ ->
+        throw({:stop, :delivery_unknown})
+    end
+  end
+
+  def root_fingerprint(s, event), do: fingerprint(s, Map.delete(event, "thread_ts"))
 
   # History omits envelope-only fields and may enrich a message. Bind all
   # identity, eligibility and content fields, not presentation details.
@@ -496,6 +701,7 @@ defmodule Hub.Slack.Threads do
       s.barrier.(:settled)
       retry = unless receipt, do: key()
       if retry, do: chat(s, :preflight)
+      retry = if retry && intact?(s, root), do: retry
 
       sql(s, "UPDATE messages SET receipt=?,frame=NULL,retry=? WHERE operation=?", [
         receipt,

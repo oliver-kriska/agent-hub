@@ -194,8 +194,11 @@ defmodule PersonThreadsTest do
     refute File.read!(b.path) =~ "discard me"
     refute File.read!(b.path) =~ @lookalike
     assert [_, %{text: "Not applied" <> _}] = posts(b)
-    ask(%{to: "reader", body: @lookalike})
-    assert {:error, :sensitive} = Slack.run(b)
+    blocked = ask(%{to: "reader", body: @lookalike})
+    ask(%{re_call_id: blocked, body: @second})
+    ask(%{to: "reader", body: @first})
+    assert :ok = Slack.run(b)
+    assert [_, _, %{text: "A: Which build?" <> _}] = posts(b)
     refute inspect(posts(b)) =~ @lookalike
   end
 

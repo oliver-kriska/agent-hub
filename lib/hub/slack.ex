@@ -10,7 +10,7 @@ defmodule Hub.Slack do
       ~w(type terminal harness op) ++
         case op do
           "check" -> ["call_id"]
-          "reach" -> ["targets"]
+          "reach" -> ~w(targets binding)
           "test" -> ["ticket"]
           "verify" -> ~w(person channel users callers days bot_token app_token)
           "setup" -> ~w(person channel users callers days bot_token app_token binding secret)
@@ -185,9 +185,24 @@ defmodule Hub.Slack do
     end
   end
 
-  def handle_call(%{"op" => "reach", "targets" => targets}, _, %{config: config} = s)
+  def handle_call(%{"op" => "reach"} = m, _, %{config: config} = s)
       when not is_nil(config) do
-    {:reply, safe(fn -> Hub.PersonBridge.set_reach(targets) end), s}
+    binding = Threads.binding(config.token, config.route)
+
+    result =
+      case m do
+        %{"binding" => ^binding, "targets" => targets} ->
+          safe(fn -> Hub.PersonBridge.set_reach(targets) end)
+
+        %{"targets" => _} ->
+          {:error, :changed}
+
+        _ ->
+          {:ok,
+           Map.put(Map.take(config.route, [:team, :channel, :users, :members]), :binding, binding)}
+      end
+
+    {:reply, result, s}
   end
 
   def handle_call(%{"op" => "check"}, _, %{worker: nil} = s) do

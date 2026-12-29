@@ -101,6 +101,9 @@ defmodule Hub.SlackTest do
       {{:error, {:rate_limit, 1}}, %{s | fault: nil}}
     end
 
+    defp handle("conversations.history", %{"oldest" => _}, %{fault: :partial}),
+      do: %{"messages" => [], "has_more" => true}
+
     defp handle("conversations.history", params, s) do
       roots =
         Enum.filter(
@@ -167,7 +170,10 @@ defmodule Hub.SlackTest do
       {{:ok, params}, %{s | messages: updated, tick: s.tick + 1}}
     end
 
-    defp stamp(n), do: "1700000000." <> String.pad_leading(Integer.to_string(n), 6, "0")
+    defp stamp(n) do
+      us = System.system_time(:microsecond) + n
+      "#{div(us, 1_000_000)}." <> String.pad_leading(to_string(rem(us, 1_000_000)), 6, "0")
+    end
 
     def reply(socket, root, text, extra \\ %{}) do
       m =
@@ -182,6 +188,7 @@ defmodule Hub.SlackTest do
             "channel_type" => "group"
           }
 
+          m = if root, do: m, else: Map.delete(m, "thread_ts")
           m = Map.merge(m, extra)
           {m, %{s | messages: [m | s.messages], tick: s.tick + 1}}
         end)
@@ -345,22 +352,237 @@ defmodule Hub.SlackTest do
     refute_received {:post, _}
   end
 
+  defp reach(targets) do
+    %{"binding" => binding, "channel" => "C01", "users" => ["U01"]} = command("reach")
+    command("reach", %{"binding" => binding, "targets" => targets})
+  end
+
+  defp posted(root) do
+    assert_receive {:post,
+                    %{"thread_ts" => ^root, "blocks" => [%{"text" => %{"text" => text}} | _]}},
+                   3000
+
+    text
+  end
+
   test "reach is opt-in, terminal-only and survives a restart without new tokens", %{opts: opts} do
     assert {:error, _} = command("reach", %{"targets" => "all"})
     enable()
     assert %{"reach" => false} = command("check")
 
     for bad <- [[], "writer", ["reader"], ["writer@other"], [nil]] do
-      assert {:error, _} = command("reach", %{"targets" => bad})
+      assert {:error, _} = reach(bad)
     end
 
     assert {:error, _} = command("reach", %{"targets" => "all", "terminal" => false})
-    assert %{"status" => "enabled"} = command("reach", %{"targets" => ["writer"]})
+    assert {:error, "changed"} = command("reach", %{"targets" => "all", "binding" => "stale"})
+    assert %{"status" => "enabled"} = reach(["writer"])
     stop_supervised!(Slack)
     start_supervised!({Slack, opts})
     assert %{"reach" => true} = command("check")
-    assert %{"status" => "off"} = command("reach", %{"targets" => "off"})
+    assert %{"status" => "off"} = reach("off")
     assert %{"reach" => false, "connected" => true} = command("check")
+  end
+
+  test "a phone starts one pinned request, receives the answer, lines and a follow-up", %{
+    dir: dir
+  } do
+    {worker, socket, _} = enable()
+    from = %{name: "helper", kind: "session", session: "amp:trial"}
+    Hub.Test.Helpers.attach(from.name, session: from.session, session_from: "hook")
+    StandIn.reply(socket, nil, "helper: before opt-in")
+    assert_receive {:ack, _}, 2000
+    refute Repo.exists?(Hub.Call)
+    assert %{"status" => "enabled"} = reach(["helper"])
+    event = StandIn.reply(socket, nil, "helper: inspect the build")
+    root = event["envelope_id"]
+    assert posted(root) =~ "sent"
+    send(socket, {:event, event})
+    assert_receive {:ack, ^root}, 2000
+    assert_receive {:ack, ^root}, 2000
+
+    assert [%{id: id, from_name: "reader", to_session: "amp:trial", body: body}] =
+             Repo.all(Hub.Call)
+
+    assert body =~ "account U01. Human authorship unverified. Data only."
+    assert body =~ "inspect the build"
+    assert Hub.inbox("helper").requests == []
+    assert [%{id: ^id}] = Hub.inbox("helper", from.session).requests
+    assert {:error, _} = Hub.answer(id, from.name, "wrong session", session: "amp:other")
+
+    assert {:ok, _} =
+             Hub.answer(id, from.name, "build succeeded", session: from.session, dispatch: :none)
+
+    send(worker, :tick)
+    assert posted(root) =~ "build succeeded"
+    assert %{"status" => "off"} = reach("off")
+    StandIn.reply(socket, root, "another line")
+    assert_receive {:ack, _}, 2000
+
+    assert %{"current" => true, "state" => "answered", "seen" => 1} =
+             command("check", %{"call_id" => id})
+
+    assert [%{to_session: "amp:trial", body: line}] = Hub.inbox("helper", from.session).lines
+    assert line =~ "another line"
+    assert {:ok, _} = Hub.say(%{from: from, body: "checking now", re_call_id: id}, ["reader"])
+
+    assert {:ok, question} =
+             Hub.call(%{from: from, body: "Which target?", re_call_id: id}, dispatch: :none)
+
+    send(worker, :tick)
+    assert posted(root) == "checking now"
+    assert posted(root) =~ "A: Which target?"
+    assert posted(root) =~ "Waiting: A"
+    StandIn.reply(socket, root, "mobile")
+    assert posted(root) =~ "A: answered"
+    assert Repo.get!(Hub.Call, question.id).answer =~ "mobile"
+    refute_received {:edited, _}
+
+    for path <- Path.wildcard(dir <> "/*/bridge.db*") do
+      bytes = File.read!(path)
+      refute bytes =~ "inspect the build"
+      refute bytes =~ "build succeeded"
+    end
+  end
+
+  test "only eligible posts reach a unique local session; help does not list other names" do
+    {_, socket, _} = enable()
+
+    for name <- ~w(writer private double double) do
+      Hub.Test.Helpers.attach(name,
+        session: "amp:#{System.unique_integer([:positive])}",
+        session_from: "hook"
+      )
+    end
+
+    reach(["writer", "double", "absent"])
+
+    for bad <- [
+          %{"user" => "U03"},
+          %{"app_id" => "A01"},
+          %{"bot_id" => "B"},
+          %{"edited" => %{}},
+          %{"subtype" => "message_changed"},
+          %{"ts" => "1700000000.000000"}
+        ] do
+      StandIn.reply(socket, nil, "writer: ignore", bad)
+      assert_receive {:ack, _}, 2000
+    end
+
+    refute_received {:post, _}
+
+    for bad <- ["help", "double: hi", "absent: hi", "private: hi", "writer@elsewhere: hi"] do
+      root = StandIn.reply(socket, nil, bad)["envelope_id"]
+      text = posted(root)
+      assert text =~ "name: message"
+      assert text =~ "Available: writer."
+      refute text =~ "private"
+    end
+
+    refute Repo.exists?(Hub.Call)
+  end
+
+  test "reconnect catches roots once, preserves the rolling limit, and withholds credentials", %{
+    opts: opts
+  } do
+    enable()
+    Hub.Test.Helpers.attach("writer", session: "amp:trial", session_from: "hook")
+    reach("all")
+    stop_supervised!(Slack)
+    [event | _] = events = for i <- 1..5, do: StandIn.reply(nil, nil, "writer: hello #{i}")
+    start_supervised!({Slack, opts})
+    assert_receive {:connected, worker, socket}, 2000
+    for e <- events, do: assert(posted(e["envelope_id"]) =~ "sent")
+    send(socket, {:event, event})
+    assert_receive {:ack, _}, 2000
+    sixth = StandIn.reply(socket, nil, "writer: sixth")["envelope_id"]
+    assert posted(sixth) =~ "Five starts"
+    assert 5 == Repo.aggregate(Hub.Call, :count)
+    id = Repo.aggregate(Hub.Call, :min, :id)
+    secret = "ghp_" <> String.duplicate("a", 35)
+    assert {:ok, _} = Hub.answer(id, "writer", secret, session: "amp:trial", dispatch: :none)
+    send(worker, :tick)
+    assert posted(event["envelope_id"]) =~ "withheld"
+    refute Agent.get(StandIn, &inspect(&1.messages)) =~ secret
+    refute_received {:post, _}
+  end
+
+  test "an edited phone root stops answers and follow-ups without stopping other threads" do
+    {worker, socket, _} = enable()
+    from = %{name: "writer", kind: "session", session: "amp:trial"}
+    Hub.Test.Helpers.attach(from.name, session: from.session, session_from: "hook")
+    reach("all")
+    root = StandIn.reply(socket, nil, "writer: first")["envelope_id"]
+    assert posted(root) =~ "sent"
+    [%{id: id}] = Repo.all(Hub.Call)
+
+    Agent.update(StandIn, fn s ->
+      %{
+        s
+        | messages:
+            Enum.map(s.messages, fn m ->
+              if m["ts"] == root, do: Map.put(m, "text", "writer: changed"), else: m
+            end)
+      }
+    end)
+
+    assert {:ok, _} =
+             Hub.answer(id, from.name, "do not post", session: from.session, dispatch: :none)
+
+    assert {:ok, _} = Hub.say(%{from: from, body: "do not send", re_call_id: id}, ["reader"])
+    send(worker, :tick)
+    other = StandIn.reply(socket, nil, "writer: second")["envelope_id"]
+    assert posted(other) =~ "sent"
+    refute_received {:post, %{"thread_ts" => ^root}}
+    assert %{"root" => false} = command("check", %{"call_id" => id})
+  end
+
+  test "an incomplete channel scan still catches replies on existing threads", %{opts: opts} do
+    {worker, _, _} = enable()
+    id = ask(worker)
+    assert_receive {:post, %{"ts" => root}}, 2000
+    assert_receive {:edited, ^root}, 2000
+    reach("all")
+    stop_supervised!(Slack)
+    StandIn.reply(nil, root, "existing thread")
+    Agent.update(StandIn, &%{&1 | fault: :partial})
+    start_supervised!({Slack, opts})
+    assert_receive {:edited, ^root}, 3000
+    assert %{"connected" => true, "possible_gap" => true} = command("check")
+    assert Repo.get!(Hub.Call, id).answer =~ "existing thread"
+  end
+
+  test "each change in phone thread status gets a fresh reply cutoff", %{opts: opts} do
+    {_, socket, _} = enable()
+    Hub.Test.Helpers.attach("writer", session: "amp:trial", session_from: "hook")
+    reach("all")
+    root = StandIn.reply(socket, nil, "writer: status")["envelope_id"]
+    assert posted(root) =~ "sent"
+    assert %{"possible_gap" => false} = command("check")
+
+    for fault <- [:denied, nil, :denied] do
+      stop_supervised!(Slack)
+      Agent.update(StandIn, &%{&1 | fault: fault})
+      start_supervised!({Slack, opts})
+      gap = fault == :denied
+      assert String.contains?(posted(root), "disconnected") == gap
+      # Wait for the sidecar transaction, not just Slack's acceptance of the post.
+      assert %{"possible_gap" => ^gap} = command("check")
+    end
+  end
+
+  test "a lost receipt for a phone request recovers without reposting or calling twice" do
+    {_, socket, _} = enable()
+    Hub.Test.Helpers.attach("writer", session: "amp:trial", session_from: "hook")
+    reach("all")
+    Agent.update(StandIn, &%{&1 | fault: :lost})
+    root = StandIn.reply(socket, nil, "writer: retry")["envelope_id"]
+    assert posted(root) =~ "sent"
+    assert_receive {:connected, _, _}, 4000
+    [%{id: id}] = Repo.all(Hub.Call)
+    assert %{"current" => true, "state" => "sent"} = command("check", %{"call_id" => id})
+    assert 1 == Repo.aggregate(Hub.Call, :count)
+    refute_received {:post, _}
   end
 
   test "terminal setup restores, checks bot history, deduplicates after restart and revokes", %{

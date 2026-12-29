@@ -859,7 +859,14 @@ defmodule HubCli do
 
   defp slack_reach(socket) do
     :ok = :io.setopts(:user, binary: true, log: :none)
+    %{"team" => team, "channel" => channel, "users" => users, "members" => members,
+      "binding" => binding} = slack_request(socket, "reach")
+    unless team =~ ~r/\AT[A-Z0-9]+\z/ and channel =~ ~r/\A[CG][A-Z0-9]+\z/ and
+             Enum.all?(users ++ members, &slack_user?/1) and binding =~ ~r/\A[A-F0-9]{64}\z/,
+      do: die("invalid Slack enrollment; nothing changed")
     print("""
+    Workspace #{team}, channel #{channel}. Enrolled readers: #{Enum.join(members, ", ")}.
+    Responders: #{Enum.join(users, ", ")}.
     Listed responders can start top-level Slack threads addressed to the local Hub names
     you choose and read the answers. Questions and answers are data, never approval.
     """)
@@ -867,10 +874,13 @@ defmodule HubCli do
     targets = slack_reach_targets(input)
     if targets == :error, do: die("enter off, all or comma-separated local Hub names")
 
-    if targets != "off" and :io.get_line(:user, "Enable new Slack threads? Type yes: ") != "yes\n",
-      do: die("Slack reach cancelled; nothing changed")
+    if targets != "off" do
+      scope = if targets == "all", do: "ALL local session names, including future ones", else: Enum.join(targets, ", ")
+      if :io.get_line(:user, "Enable new Slack threads to #{scope}? Type yes: ") != "yes\n",
+        do: die("Slack reach cancelled; nothing changed")
+    end
 
-    case slack_request(socket, "reach", %{"targets" => targets}) do
+    case slack_request(socket, "reach", %{"targets" => targets, "binding" => binding}) do
       %{"status" => "enabled"} -> print("New Slack threads enabled.")
       %{"status" => "off"} -> print("New Slack threads disabled.")
       _ -> die("no confirmation of Slack reach from Hub; check before retrying")
@@ -1032,7 +1042,7 @@ defmodule HubCli do
   defp slack_field("possible_gap", true), do: "Possible missed replies during a disconnect. Check outstanding questions in the terminal."
   defp slack_field("last_event", n) when is_integer(n), do: "last_event: #{n} (Unix seconds)"
   defp slack_field("membership", b) when is_boolean(b), do: "membership: #{b} (true means unchanged since verification)"
-  defp slack_field("reach", b) when is_boolean(b), do: "reach: #{b} (true means responders can start new Slack threads)"
+  defp slack_field("reach", b) when is_boolean(b), do: "reach: #{b} (true means the operator enabled new Slack threads)"
   defp slack_field(k, b) when k in ~w(connected private unshared root current) and is_boolean(b), do: "#{k}: #{b}"
   defp slack_field(k, n) when k in ~w(call_id replies seen) and is_integer(n) and n >= 0, do: "#{k}: #{n}"
   defp slack_field(k, code) when k in ~w(status reason state), do: if(slack_code?(code), do: "#{k}: #{code}")

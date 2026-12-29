@@ -159,6 +159,8 @@ defmodule Hub.Slack.Chat do
 
   def request(s, :preflight), do: audience!(s)
 
+  def request(s, {:intact, ts, ref}), do: root(s, ts, ref) != nil
+
   def request(s, {:post, key, root, text}) do
     blocks =
       text
@@ -207,8 +209,9 @@ defmodule Hub.Slack.Chat do
         """
         SELECT r.ts FROM turns t LEFT JOIN roots r ON r.thread=t.thread WHERE t.post=?
         UNION ALL SELECT root FROM messages WHERE retry=?
+        UNION ALL SELECT root FROM notices WHERE post=?
         """,
-        [key, key]
+        [key, key, key]
       )
 
     messages =
@@ -236,6 +239,17 @@ defmodule Hub.Slack.Chat do
         nil -> throw({:stop, :history_gap})
         m -> normalize(s, m)
       end
+  end
+
+  def request(s, {:roots, oldest}) do
+    request(s, :check)
+
+    pages(s, "conversations.history", "messages", %{"oldest" => oldest})
+    |> Enum.filter(&(parent?(&1, nil) and stamp?(&1["ts"]) and &1["ts"] > oldest))
+    |> Enum.sort_by(& &1["ts"])
+    |> Enum.map(&normalize(s, &1))
+  catch
+    :throw, {:stop, why} when why in [:slack_error, :history_gap] -> :unavailable
   end
 
   def request(s, {:since, root, oldest}) do
@@ -301,7 +315,16 @@ defmodule Hub.Slack.Chat do
         "limit" => 1
       })
 
-    Enum.find(res["messages"], &(&1["ts"] == ts and own?(s, &1, key)))
+    case Store.sql(s, "SELECT fingerprint FROM starts WHERE ts=? AND ref=?", [ts, key]) do
+      [] ->
+        Enum.find(res["messages"], &(&1["ts"] == ts and own?(s, &1, key)))
+
+      [[hash]] ->
+        Enum.find(res["messages"], fn m ->
+          m["ts"] == ts and parent?(m, nil) and Map.get(m, "team", s.route.team) == s.route.team and
+            Threads.root_fingerprint(s, normalize(s, m)) == hash
+        end)
+    end
   end
 
   defp replies(s, ts), do: pages(s, "conversations.replies", "messages", %{"ts" => ts})
@@ -329,7 +352,20 @@ defmodule Hub.Slack.Chat do
 
         [[ts, state]] ->
           {thread, post, expected} = mapping(lease, ts)
+          s = Map.merge(s, lease)
           message = root(s, ts, post)
+
+          outcome =
+            case Store.sql(lease, "SELECT revision,state FROM turns WHERE id=? AND post=ref", [
+                   thread
+                 ]) do
+              [[revision, previous]] ->
+                {latest, _} = Hub.PersonBridge.outcome(thread, revision, post)
+                {latest, latest == previous}
+
+              [] ->
+                nil
+            end
 
           seen =
             Store.sql(lease, "SELECT message FROM messages WHERE root=?", [ts]) |> List.flatten()
@@ -339,16 +375,23 @@ defmodule Hub.Slack.Chat do
                   Store.sql(lease, "SELECT ts FROM turns WHERE thread=? AND ts!=?", [thread, ts]),
                 do: reply
 
-          states = Threads.states(Map.merge(s, lease), thread)
+          notices = Store.sql(lease, "SELECT ts,post FROM notices WHERE root=?", [ts])
+          states = Threads.states(s, thread)
           turn = Enum.find(states, &(&1.id == id))
 
           current =
-            message != nil and expected != nil and display(message) == expected and
+            message != nil and expected != nil and
+              if(outcome, do: elem(outcome, 1), else: display(message) == expected) and
               Enum.all?(states, &(&1.previous == &1.state))
 
           result = %{
             call_id: id,
-            state: if(turn, do: turn.state, else: state || "pending"),
+            state:
+              cond do
+                turn -> turn.state
+                outcome && thread == id -> elem(outcome, 0)
+                true -> state || "pending"
+              end,
             root: message != nil,
             current: current,
             seen: length(seen)
@@ -356,16 +399,26 @@ defmodule Hub.Slack.Chat do
 
           if message do
             try do
-              remote = replies(s, ts) |> Enum.reject(&(&1["ts"] == ts)) |> Enum.map(& &1["ts"])
+              messages = replies(s, ts) |> Enum.filter(&parent?(&1, ts))
+              remote = Enum.map(messages, & &1["ts"])
+
+              confirmed =
+                Enum.all?(notices, fn [stamp, key] ->
+                  Enum.any?(messages, &(&1["ts"] == stamp and own?(s, &1, key)))
+                end)
 
               Map.merge(result, %{
                 replies: length(remote),
-                current: current and expected_replies -- remote == [],
+                current: current and confirmed and expected_replies -- remote == [],
                 seen: length(Enum.filter(seen, &(&1 in remote)))
               })
             catch
               :throw, {:stop, why} when why in [:slack_error, :history_gap] ->
-                Map.merge(result, %{reason: "replies_unavailable", possible_gap: true})
+                Map.merge(result, %{
+                  reason: "replies_unavailable",
+                  possible_gap: true,
+                  current: false
+                })
             end
           else
             result
