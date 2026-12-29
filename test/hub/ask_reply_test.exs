@@ -75,7 +75,11 @@ defmodule Hub.AskReplyTest do
 
   defp wait_in(sock, name) do
     ref = tool(sock, "inbox", %{"wait_seconds" => 30})
-    eventually(fn -> Registry.lookup(Hub.Presence, {:waiting, name}) != [] end)
+    # A previous result can reach the socket before its registration disappears.
+    eventually(fn ->
+      Registry.lookup(Hub.Presence, {:waiting, name}) |> List.keymember?(ref, 1)
+    end)
+
     ref
   end
 
@@ -99,6 +103,7 @@ defmodule Hub.AskReplyTest do
     assert r["warning"] == "ar-wait is waiting: this goes to it now."
     assert %{"name" => "ar-wait", "state" => "waiting", "listener_since" => _} = r["callee"]
     assert full(callee, ref)["text"] =~ "please look"
+    eventually(fn -> Hub.repo().get!(Call, r["id"]).status == "delivered" end)
 
     # a request still open while it waits again (`status` asks only for those)
     wait_in(callee, "ar-wait")
@@ -602,12 +607,15 @@ defmodule Hub.AskReplyTest do
   test "a waited ask: callee on `accepted`; the sentence in its warning only when nothing listens" do
     callee = attach("ar-wa")
     me = attach("ar-me15")
-    wait_in(callee, "ar-wa")
+    first = wait_in(callee, "ar-wa")
 
     ref = tool(me, "ask", %{"to" => "ar-wa", "request" => "w", "wait_seconds" => 30})
     accepted = accepted(me, ref)
     assert %{"callee" => %{"state" => "waiting"}} = accepted
     refute Map.has_key?(accepted, "warning")
+    id = accepted["call_id"]
+    assert [%{"call_id" => ^id}] = JSON.decode!(full(callee, first)["text"])["requests"]
+    eventually(fn -> Hub.repo().get!(Call, id).status == "delivered" end)
 
     _deaf = attach("ar-wa-deaf")
     ref = tool(me, "ask", %{"to" => "ar-wa-deaf", "request" => "w", "wait_seconds" => 30})
