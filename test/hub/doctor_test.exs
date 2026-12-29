@@ -1866,6 +1866,35 @@ defmodule Hub.DoctorTest do
       assert data_lines(Hub.Doctor.checks(opts(ctx))) == []
     end
 
+    test "two automatic copies are normal unless an upgrade is unfinished", ctx do
+      row = fn -> by_id(Hub.Doctor.checks(opts(ctx)), "data.copies") end
+      write!(Path.join(ctx.data, "hub.db.schema-1.bak"), "x")
+      assert %{status: :ok, fix: nil} = row.()
+      write!(Path.join(ctx.data, "hub.db.schema-2.bak"), "x")
+      assert %{status: :ok, fix: nil, found: found} = row.()
+      assert found =~ "2 database copies in #{ctx.data} take under 0.1 MB"
+      write!(Path.join(ctx.data, "hub.db.schema-3.bak"), "x")
+      assert %{status: :warn, fix: "check the calls" <> _} = row.()
+      File.rm!(Path.join(ctx.data, "hub.db.schema-3.bak"))
+      write!(Path.join(ctx.data, "hub.db.upgrading"), "marker")
+      assert %{status: :warn, fix: "an upgrade is unfinished: keep them all"} = row.()
+    end
+
+    test "counts unreadable copies and old temporary databases, not active copies or links",
+         ctx do
+      old = Path.join(ctx.data, ".backup-0123456789ABCDEF")
+      write!(Path.join(old, "db"), String.duplicate("x", 100_000))
+      File.touch!(Path.join(old, "db"), System.os_time(:second) - 90_000)
+      File.ln_s!(old, Path.join(ctx.data, ".backup-0123456789ABCXYZ"))
+      write!(Path.join(ctx.data, ".backup-0123456789ABCDXY/db"), "x")
+      name = "hub.db.schema-1.bak.unreadable-123-2"
+      write!(Path.join(ctx.data, name), String.duplicate("x", 200_000))
+      assert %{status: :warn, found: found} = by_id(Hub.Doctor.checks(opts(ctx)), "data.copies")
+
+      assert found ==
+               "2 database copies in #{ctx.data} take 0.3 MB: #{Path.basename(old)}/db, #{name}"
+    end
+
     test "automatic and manual copies: how many, their size, the four oldest names", ctx do
       # dated in order, pre.9 the oldest: shown by date, not by name
       for {v, i} <- Enum.with_index(~w(pre.9 pre.10 pre.11 pre.12 pre.13 pre.14)) do
@@ -1891,14 +1920,16 @@ defmodule Hub.DoctorTest do
                    "hub.db.before-0.1.0-pre.9, hub.db.before-0.1.0-pre.10, " <>
                    "hub.db.before-0.1.0-pre.11, hub.db.before-0.1.0-pre.12 and 6 more",
                fix:
-                 "check the calls before removing any copy by hand; keep all copies while an upgrade is unfinished"
+                 "check the calls before removing any copy by hand; never remove a copy during an upgrade"
              }
     end
 
     test "one copy: said as one", ctx do
       write!(Path.join(ctx.data, "hub.db.before-0.1.0-pre.36"), "x")
 
-      assert by_id(Hub.Doctor.checks(opts(ctx)), "data.copies").found ==
+      assert %{status: :warn, found: found} = by_id(Hub.Doctor.checks(opts(ctx)), "data.copies")
+
+      assert found ==
                "1 database copy in #{ctx.data} takes under 0.1 MB: hub.db.before-0.1.0-pre.36"
     end
 

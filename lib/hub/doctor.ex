@@ -850,7 +850,7 @@ defmodule Hub.Doctor do
   @dump "erl_crash.dump"
   @copy_prefix "hub.db.before-"
 
-  # Lines only for what is there to clear away; the folder's size on its own is no warning.
+  # Keeping a way back through the last two upgrades is normal.
   defp data(%{data_dir: dir} = opts) when is_binary(dir) do
     case File.ls(dir) do
       {:ok, names} -> garbled(dir, opts) ++ crash_dump(dir, opts.home) ++ copies(dir, names)
@@ -894,12 +894,15 @@ defmodule Hub.Doctor do
 
   # the oldest first (by date, then name): the ones most likely no longer needed
   defp copies(dir, names) do
+    yesterday = System.os_time(:second) - 86_400
+
     found =
       for name <- names,
-          String.starts_with?(name, @copy_prefix) or Hub.Release.backup_name?(name),
+          path = copy_path(dir, name),
           {:ok, %File.Stat{type: :regular, size: size, mtime: mtime}} <-
-            [File.lstat(Path.join(dir, name), time: :posix)],
-          do: {mtime, name, size}
+            [File.lstat(Path.join(dir, path), time: :posix)],
+          path == name or mtime < yesterday,
+          do: {mtime, path, size}
 
     case Enum.sort(found) do
       [] ->
@@ -916,15 +919,39 @@ defmodule Hub.Doctor do
             do: "1 database copy in #{dir} takes",
             else: "#{n} database copies in #{dir} take"
 
+        fix =
+          cond do
+            "hub.db.upgrading" in names ->
+              "an upgrade is unfinished: keep them all"
+
+            n > 2 or Enum.any?(shown, &(not Hub.Release.backup_name?(&1))) ->
+              "check the calls before removing any copy by hand; never remove a copy during an upgrade"
+
+            true ->
+              nil
+          end
+
         [
           check(
             "data.copies",
-            :warn,
+            if(fix, do: :warn, else: :ok),
             "#{what} #{mb(total)}: #{Enum.join(shown, ", ")}#{more}",
-            "check the calls before removing any copy by hand; keep all copies while an upgrade is unfinished"
+            fix
           )
         ]
     end
+  end
+
+  # A killed VACUUM can leave a private directory behind. Never follow a link into it.
+  defp copy_path(dir, ".backup-" <> _ = name) do
+    if Regex.match?(~r/\A\.backup-[A-Za-z0-9_-]{16}\z/, name) and
+         match?({:ok, %{type: :directory}}, File.lstat(Path.join(dir, name))),
+       do: Path.join(name, "db")
+  end
+
+  defp copy_path(_, name) do
+    original = String.replace(name, ~r/\.unreadable-\d+(-\d+)?\z/, "")
+    if String.starts_with?(name, @copy_prefix) or Hub.Release.backup_name?(original), do: name
   end
 
   defp mb(bytes) when bytes < 100_000, do: "under 0.1 MB"

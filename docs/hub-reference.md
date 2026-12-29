@@ -3185,13 +3185,15 @@ What it looks at:
   list in time or does not show the parent.
 - **Linux** (on Linux only). `linux.systemd` (whether `agent-hub.service` is installed, enabled
   and active), `linux.perl` (`perl` for `hubd stop`), and `linux.ps` (`ps` from `procps`).
-- **The data folder**, a `warn` line only when there is something in it to clear away
-  (its size on its own is no warning). `data.crash_dump`: an `erl_crash.dump` an earlier hub
+- **The data folder.** Its size alone is no warning. `data.crash_dump`: an `erl_crash.dump` an earlier hub
   left when it crashed, with its size and date; it may hold calls' text, so keep it for a bug
   report if you want one and then remove it (the fix line is the `rm` command).
   `data.copies`: the number and total size of automatic copies (including dated and
   `.unfinished.bak` copies) and `hub.db.before-…` copies from the manual upgrade steps
-  ([Upgrading](#upgrading)), with up to four of the oldest names.
+  ([Upgrading](#upgrading)), with up to four of the oldest names. One or two automatic
+  copies are normal. More copies, a manual copy or an unfinished upgrade get a warning.
+  So do files set aside as unreadable and temporary `.backup-…/db` files unchanged for
+  over a day. These may be incomplete. Keep all copies while an upgrade is unfinished.
   `data.garbled` (Linux): an older hub's calls and names are in a folder
   with a garbled name (see [Upgrading](#upgrading)); the fix line has the command that brings
   them back.
