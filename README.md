@@ -159,6 +159,10 @@ The same request is still waiting across the restart. Answer it as above and `st
 | `hub stats` | See usage, all-time totals and what needs attention on one screen. `--full` shows every number, `--by day`, `--by name`, `--by harness` or `--by problem` one table; `--share` gives numbers without names to show to others |
 | `hubd start` / `hubd stop` | Start or cleanly stop the hub |
 
+**[Ask a person in Slack (beta)](script/person-bridge/README.md).** When an agent gets stuck,
+it can ask you a question in a private Slack channel. Reply in the thread and the hub takes
+your answer back to the agent. This is experimental and stays off until you set it up.
+
 When piped, `hub agents` returns short JSON rows and counts most offline names instead of listing them. For scripts, use `hub agents --json` for full rows or `hub agents --all --json` to include every name.
 
 In Rex, `ACTIVITY` shows what a local pane reports, such as `working` or `blocked:question`.
