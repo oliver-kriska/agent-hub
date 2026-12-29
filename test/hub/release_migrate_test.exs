@@ -1192,22 +1192,53 @@ defmodule Hub.ReleaseMigrateTest do
     db = Path.join(dir, "hub.db")
     assert migrate(db) == :ok
 
-    # enough for a copy to take longer than the limit below
-    with_db(db, fn _ ->
-      Hub.Repo.query!("CREATE TABLE ballast (b)")
+    # far more than the small reads around the copy need, on a slow machine too
+    limit = 2_000
+    config = Application.fetch_env!(:hub, Hub.Repo)
+    on_exit(fn -> Application.put_env(:hub, Hub.Repo, config) end)
+    Application.put_env(:hub, Hub.Repo, Keyword.put(config, :timeout, limit))
 
-      Hub.Repo.query!(
-        "INSERT INTO ballast WITH RECURSIVE c(x) AS " <>
-          "(SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000) SELECT randomblob(1000) FROM c"
+    id = {__MODULE__, make_ref()}
+    on_exit(fn -> :telemetry.detach(id) end)
+    :telemetry.attach(id, [:hub, :repo, :query], &__MODULE__.slow_copy/4, {id, limit})
+
+    assert {:ok, log} = upgrade(db, [{29_990_101_000_000, @good}])
+    assert_received :copy_waited
+    assert log =~ "copied the database to "
+  end
+
+  # The copy takes longer than the limit, however fast the machine: once the start has looked
+  # at the database, something else has its only connection until the copy has waited that long.
+  # The limit counts the wait for a connection too.
+  def slow_copy(_event, _took, %{query: "SELECT version, inserted_at " <> _}, {id, limit}) do
+    :telemetry.detach(id)
+    start = self()
+    repo = Hub.Repo.get_dynamic_repo()
+
+    spawn(fn ->
+      Hub.Repo.put_dynamic_repo(repo)
+
+      Hub.Repo.checkout(
+        fn ->
+          send(start, :connection_taken)
+          await_queued(Ecto.Adapter.lookup_meta(repo).pid)
+          Process.sleep(limit + 1)
+          send(start, :copy_waited)
+        end,
+        timeout: :infinity
       )
     end)
 
-    config = Application.fetch_env!(:hub, Hub.Repo)
-    on_exit(fn -> Application.put_env(:hub, Hub.Repo, config) end)
-    Application.put_env(:hub, Hub.Repo, Keyword.put(config, :timeout, 1))
+    assert_receive :connection_taken, 10_000
+  end
 
-    assert {:ok, log} = upgrade(db, [{29_990_101_000_000, @good}])
-    assert log =~ "copied the database to "
+  def slow_copy(_event, _took, _query, _config), do: :ok
+
+  defp await_queued(pool) do
+    if Enum.all?(DBConnection.get_connection_metrics(pool), &(&1.checkout_queue_length == 0)) do
+      Process.sleep(5)
+      await_queued(pool)
+    end
   end
 
   test "a build record that cannot be written: the hub starts, and no older build names the next copy",
