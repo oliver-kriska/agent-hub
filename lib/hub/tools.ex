@@ -996,12 +996,20 @@ defmodule Hub.Tools do
 
   defp with_mail(reply, _name, _ep), do: reply
 
+  # the answers `inbox` would list: not those a wait on this connection gives (`Hub.inbox/3`)
+  defp not_own(ids, %{own_answers: %{waiting: waiting, given: given}}),
+    do: ids -- (waiting ++ given)
+
+  defp not_own(ids, _ep), do: ids
+
   # the tool's own work is done: a failed read here only leaves the hint out
   defp mail_waiting(ep) do
     lost? = lost_name?(ep)
 
     %{requests: requests, answers: answers, lines: lines} =
       Hub.waiting_mail(ep.name, Hub.Numbers.of(ep), 10, lost?)
+
+    answers = not_own(answers, ep)
 
     [
       if(requests != [],
@@ -1296,7 +1304,7 @@ defmodule Hub.Tools do
     said = if ms > 0 and args["if_idle"] in @idle_said, do: args["if_idle"]
     # before the read: a line said meanwhile is in it, or its sender finds this listener to ask
     Hub.Presence.if_idle(ep.name, number, said)
-    inbox = Hub.inbox(ep.name, number)
+    inbox = Hub.inbox(ep.name, number, ep.own_answers)
 
     wait = %{
       type: :any,
@@ -1647,7 +1655,7 @@ defmodule Hub.Tools do
   defp lately(ep) do
     number = Hub.Numbers.of(ep)
 
-    case Hub.waiting_mail(ep.name, number, 0).answers do
+    case not_own(Hub.waiting_mail(ep.name, number, 0).answers, ep) do
       [] -> %{}
       ids -> %{answers_waiting: ids}
     end
@@ -2282,7 +2290,7 @@ defmodule Hub.Tools do
   def wait_timeout(%{type: :any, new_only: true}, _ep), do: {:reply, "nothing new", false}
 
   def wait_timeout(%{type: :any}, ep) do
-    inbox = Hub.inbox(ep.name, Hub.Numbers.of(ep))
+    inbox = Hub.inbox(ep.name, Hub.Numbers.of(ep), ep.own_answers)
 
     nothing? =
       inbox.requests == [] and inbox.answers == [] and inbox.cancelled == [] and
@@ -2469,8 +2477,10 @@ defmodule Hub.Tools do
   An open wait's cap timer fired (`Hub.Conn`): the batch if a wake is free now and something
   new waits, `{:capped, free_in_ms}` if the cap still holds, or `:nothing` new.
   """
-  def wait_freed(wait, ep),
-    do: hand_over(Hub.inbox(ep.name, Hub.Numbers.of(ep)), wait[:since], ep)
+  def wait_freed(wait, ep) do
+    inbox = Hub.inbox(ep.name, Hub.Numbers.of(ep), ep.own_answers)
+    hand_over(inbox, wait[:since], ep)
+  end
 
   # The hub's one reminder per request to a session that sits idle with it (`Hub.still_open/3`),
   # as a wait's batch: which requests (`reminder_view/1`; not their texts or notes, which the

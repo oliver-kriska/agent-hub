@@ -46,6 +46,9 @@ defmodule Hub.Endpoint do
     field :number, :string, virtual: true
     field :number_from, :string, virtual: true
     field :number_key, :string, virtual: true
+    # the answers this connection's own `ask` or `await` is about to give, or has given and
+    # the hub has not marked yet: `%{waiting: ids, given: ids}` (`Hub.inbox/3`); not stored
+    field :own_answers, :map, virtual: true
     # SHA-256 (hex) of the name's secret; set only by `Hub.Tools.attach`, never cast.
     field :secret_hash, :string, redact: true
     timestamps(type: :utc_datetime_usec)

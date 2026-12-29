@@ -770,8 +770,9 @@ defmodule Hub.Presence do
     # the two rounds gets it in the second, beside the push (twice, as before this change).
     # `still_due?` is asked before that second round of an answer: false (an `await` handed it
     # back meanwhile) returns `:handed_back` and offers it to none. This narrows the window, it
-    # does not close it: an `await` that hands it back while the second round is under way
-    # (each connection up to `offer_timeout_ms`) still gets it beside the push.
+    # does not close it. An `await` that hands it back while the second round is under way
+    # (each connection up to `offer_timeout_ms`) holds it until its client confirms, and a
+    # connection offered it meanwhile says `:held`; one offered it just after gets it as well.
     # The word that a call is not running goes the same way: an `ask` that waits on that call
     # and hears the word takes it alone (`Hub.Conn`'s `heard/2`), so a session with a push
     # listener beside it is told once; with no such ask, every connection gets it as before.

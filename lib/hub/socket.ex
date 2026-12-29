@@ -472,6 +472,11 @@ defmodule Hub.Conn do
          acks: %{},
          # quiet lines written with an item in `acks`, by its ref: shown at its ack
          along: %{},
+         # answers a wait of an `ask` or `await` here was given, by call id with its ref: the
+         # hub marks one only later, and until then this connection's inbox leaves it out
+         # (`with_own_answers/1`); dropped when the wait gives it back. Not those in
+         # `Hub.HeldAnswers`, which every inbox leaves out
+         given: %{},
          tail: nil,
          # what the client said it is at attach (`"harness"`), recorded with what it takes
          harness: nil
@@ -633,9 +638,10 @@ defmodule Hub.Conn do
             )
 
         give_back(woke)
-        {:noreply, along_acked(%{state | acks: acks}, ref, false)}
+        {:noreply, along_acked(not_given(%{state | acks: acks}, ref), ref, false)}
 
-      # an `ask` to several whose result was never confirmed (`hold_answers/4`): let go
+      # an `ask` to several (`hold_answers/4`) or an `await` (`hold_outcome/4`) whose result
+      # was never confirmed: let go
       {{:batch, %{result_token: ^token, offers: offers}, _} = batch, acks} ->
         Timeline.finish(offers, "timeout")
         release_held(%{}, %{ref => batch})
@@ -669,7 +675,8 @@ defmodule Hub.Conn do
         stop_timers(wait)
 
         if wait.type == :any, do: Hub.Presence.done_waiting(state.ep.name, ref)
-        timed_out = db_safely("inbox", fn -> Hub.Tools.wait_timeout(wait, state.ep) end)
+        ep = with_own_answers(state)
+        timed_out = db_safely("inbox", fn -> Hub.Tools.wait_timeout(wait, ep) end)
 
         # a wait that hands something over at its own timer (what the wake cap held) took it,
         # as one that ends at an arrival does; else its time ran out
@@ -778,7 +785,9 @@ defmodule Hub.Conn do
         state = %{state | waits: Map.put(state.waits, ref, Map.delete(wait, :cap_timer))}
         wait = Map.delete(wait, :cap_timer)
 
-        case db_safely("inbox", fn -> Hub.Tools.wait_freed(wait, state.ep) end) do
+        ep = with_own_answers(state)
+
+        case db_safely("inbox", fn -> Hub.Tools.wait_freed(wait, ep) end) do
           {:inbox, text, batch} ->
             stop_timers(wait)
             Hub.Presence.done_waiting(state.ep.name, ref)
@@ -870,8 +879,15 @@ defmodule Hub.Conn do
     # The first round of an answer (Hub.Presence.offer/2) is for an `ask` waiting on that very
     # call. An `inbox --wait` takes anything, so it may be another process of the same name
     # (a shell beside the Amp thread): it gets the answer only in the second round, with push.
+    # An answer that a result not confirmed yet shows (an `await` handed it back between the
+    # rounds, or a retry came due) is for no other wait or push: `:held`, so its offerer tries
+    # again and puts it into no turn (`Hub.Adapter.Session.held/0`).
+    shown? =
+      which != :waiting and meta["kind"] == "answer" and
+        Hub.held_answer?(String.to_integer(meta["call_id"]))
+
     waits =
-      if which == :waiting,
+      if which == :waiting or shown?,
         do: Map.filter(state.waits, fn {_, w} -> w.type in [:answer, :answers] end),
         else: state.waits
 
@@ -955,11 +971,14 @@ defmodule Hub.Conn do
                     wait_ended(state, wait, if(sent?, do: "delivered", else: "closed"))
                   end
 
-                  case how(
-                         {:reply, sent?, %{state | waits: Map.delete(state.waits, ref)}},
-                         state,
-                         "waiting"
-                       ) do
+                  ended = %{state | waits: Map.delete(state.waits, ref)}
+
+                  ended =
+                    if sent? and wait.type == :answer and meta["kind"] == "answer",
+                      do: given(ended, wait.call_id, ref),
+                      else: ended
+
+                  case how({:reply, sent?, ended}, state, "waiting") do
                     # a listener that confirms: taken once it says it showed it
                     {:reply, %{} = took, new} when wait.type in [:any, :answer] and sent? ->
                       if wait[:ack] == true do
@@ -976,6 +995,9 @@ defmodule Hub.Conn do
                 end
             end
         end
+
+      nil when shown? ->
+        {:reply, :held, state}
 
       # the first round goes to waiting asks only
       nil when which == :waiting ->
@@ -1415,6 +1437,8 @@ defmodule Hub.Conn do
 
       wait = %{wait | got: Map.put(wait.got, id, meta["status"])}
       took = if wait[:ack], do: :held, else: true
+      # not held: its offerer marks it after this reply
+      state = if wait[:ack], do: state, else: given(state, id, ref)
 
       if map_size(wait.got) == map_size(wait.calls) do
         stop_timers(wait)
@@ -1438,11 +1462,7 @@ defmodule Hub.Conn do
   defp hold_answers(state, ref, %{ack: true, got: got, offers: offers}, true)
        when map_size(got) > 0 do
     answers = for {id, status} <- got, do: %Hub.Call{id: id, status: status}
-    token = make_ref()
-    batch = %{requests: [], answers: answers, result_token: token, offers: offers}
-    ms = Hub.config()[:result_ack_ms] || @result_ack_ms
-    Process.send_after(self(), {:offer_expired, ref, token}, ms)
-
+    batch = %{requests: [], answers: answers, result_token: result_token(ref), offers: offers}
     put_in(state.acks[ref], {:batch, batch, taken_how(state, "waiting")})
   end
 
@@ -1453,8 +1473,23 @@ defmodule Hub.Conn do
 
   defp hold_answers(state, _ref, _wait, _sent?), do: state
 
-  # An `ask` to several that ended unconfirmed (`unwait`, a close): what it held goes the
-  # normal way now (the hook's waiter, push, `inbox`), not at the next retry a minute later.
+  # The outcome an `await` found is held the same way: no inbox lists it and no wait or push is
+  # given it until the result is confirmed or let go.
+  defp hold_outcome(state, ref, %{answers: [call]} = batch, how) do
+    Registry.register(Hub.HeldAnswers, call.id, nil)
+    hold_batch(state, ref, Map.put(batch, :result_token, result_token(ref)), how, "listener")
+  end
+
+  # what a held result's timer names: never confirmed, it is let go (`{:offer_expired, …}`)
+  defp result_token(ref) do
+    token = make_ref()
+    ms = Hub.config()[:result_ack_ms] || @result_ack_ms
+    Process.send_after(self(), {:offer_expired, ref, token}, ms)
+    token
+  end
+
+  # An `ask` to several or an `await` that ended unconfirmed (`unwait`, a close): what it held
+  # goes the normal way now (the hook's waiter, push, `inbox`), not at the next retry.
   defp release_held(waits, acks) do
     for {_, %{offers: offers}} <- waits, do: Timeline.finish(offers, "closed")
 
@@ -1475,6 +1510,32 @@ defmodule Hub.Conn do
   end
 
   defp late?(deadline), do: System.monotonic_time(:millisecond) > deadline
+
+  # The endpoint a read of this connection's inbox runs with: it says which answers its own
+  # `ask` or `await` waits for (`waiting`), and which one of them was given (`given`) that the
+  # hub has not marked yet. The offer or the mark may still be on its way when the client's
+  # next line is read, and the inbox would list the same answer again (`Hub.inbox/3`).
+  defp with_own_answers(state) do
+    waiting =
+      Enum.flat_map(state.waits, fn
+        {_, %{type: :answer, call_id: id}} -> [id]
+        # those an `ask` to several has are held, or in `given` (`answer_part/4`)
+        {_, %{type: :answers, calls: calls, got: got}} -> Map.keys(calls) -- Map.keys(got)
+        _ -> []
+      end)
+
+    given = for {id, _ref} <- state.given, Hub.dispatching?(id), do: id
+    %{state.ep | own_answers: %{waiting: waiting, given: given}}
+  end
+
+  # Those the hub is done with go here; until then they count for nothing.
+  defp given(state, id, ref) do
+    given = Map.filter(state.given, fn {id, _} -> Hub.dispatching?(id) end)
+    %{state | given: Map.put(given, id, ref)}
+  end
+
+  defp not_given(state, ref),
+    do: %{state | given: Map.reject(state.given, fn {_id, given_to} -> given_to == ref end)}
 
   # Held until its ack or the connection's end, and no longer than its offerer waits
   # (`Hub.Presence.offer_one/3`): a listener that never says leaves nothing behind, its wake given back.
@@ -1575,7 +1636,9 @@ defmodule Hub.Conn do
               true
           end
 
-        along_acked(%{state | acks: acks}, ref, taken?, msg["shown"])
+        state = %{state | acks: acks}
+        state = if taken?, do: state, else: not_given(state, ref)
+        along_acked(state, ref, taken?, msg["shown"])
 
       {{:batch, batch, how}, acks} ->
         at = DateTime.utc_now()
@@ -1605,7 +1668,7 @@ defmodule Hub.Conn do
     {held, acks} = Map.split(state.acks, [ref])
     unconfirmed(%{state | acks: held})
     release_held(if(wait, do: %{ref => wait}, else: %{}), held)
-    along_acked(%{state | waits: waits, acks: acks}, ref, false)
+    along_acked(not_given(%{state | waits: waits, acks: acks}, ref), ref, false)
   end
 
   defp handle_msg(%{"type" => "tool", "ref" => ref}, %{mode: :attached, taken_over: true} = state) do
@@ -1673,7 +1736,7 @@ defmodule Hub.Conn do
 
           true ->
             if front?, do: Hub.Presence.front(state.ep.name, ref)
-            Hub.Tools.run(name, msg["args"] || %{}, state.ep)
+            Hub.Tools.run(name, msg["args"] || %{}, with_own_answers(state))
         end
       rescue
         e ->
@@ -1704,7 +1767,7 @@ defmodule Hub.Conn do
             state
 
           msg["ack"] == true ->
-            hold_batch(state, ref, batch, how, "listener")
+            hold_outcome(state, ref, batch, how)
 
           true ->
             taken_without_ack(batch, how, "listener")

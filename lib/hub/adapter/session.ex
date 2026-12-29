@@ -35,7 +35,7 @@ defmodule Hub.Adapter.Session do
 
   @held "held by its caller's waiting ask until its result is shown"
   @doc """
-  An answer an `ask` to several holds unmarked until its result is shown (`:held`, from
+  An answer an `ask` to several or an `await` holds unmarked until its result is shown (`:held`, from
   `Hub.held_answer?/1` or `Hub.Presence.takers/4`): offered again in a minute with no attempt counted
   (`Hub.run_dispatch/1`'s `{:wait, reason}`); its text is the call's `last_error` meanwhile.
   """

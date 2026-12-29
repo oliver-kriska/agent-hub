@@ -3577,6 +3577,16 @@ defmodule Hub do
     ArgumentError -> :ok
   end
 
+  @doc "Is a process of this hub delivering this call, or handing its answer back, right now?"
+  def dispatching?(call_id) do
+    case :ets.lookup(Hub.Leases, call_id) do
+      [{_, pid, _, _}] -> Process.alive?(pid)
+      [] -> false
+    end
+  rescue
+    ArgumentError -> false
+  end
+
   @doc "Dispatch from a process that might itself be a delivery target (a socket connection)."
   def dispatch_async(%Call{replaces: true} = call) do
     # Without the hub tree (mix tasks), or a task that cannot start, the running hub's sweep
@@ -3970,16 +3980,18 @@ defmodule Hub do
   end
 
   @doc """
-  Offer these answers again now: the `ask` to several that held them unmarked ended before its
-  result was confirmed, so they go the normal way, not at the next retry. Only `Hub.Conn`
-  calls it, with the ids its own wait or result held, when that ask ends unconfirmed: an
-  `unwait`, its connection's end, a failed result write (a takeover's too), the result's
-  unconfirmed minute. It re-arms whatever ids it is given, answers handed back excepted.
+  Offer these answers again now: the `ask` to several (or the `await`) that held them unmarked
+  ended before its result was confirmed, so they go the normal way, not at the next retry. `Hub.Conn` calls it
+  with the ids its own wait or result held, when that ask ends unconfirmed: an `unwait`, its
+  connection's end, a failed result write (a takeover's too), the result's unconfirmed minute;
+  and `inbox/3` with those it leaves to an `ask` that still waits. It re-arms whatever ids it
+  is given, answers handed back excepted.
   """
   def reoffer_answers(ids), do: ids |> Enum.reject(&mark_busy(&1, 3)) |> rearm()
 
   @doc """
-  An answer that a live `ask` to several holds until its result is shown (`Hub.Conn` keeps it
+  An answer that a live `ask` to several, or an `await` that found its call closed, holds until
+  its result is shown (`Hub.Conn` keeps it
   in `Hub.HeldAnswers` until the ack or the release): no `inbox` lists it and no listener is
   offered it. So too a line that a listener is being given because it was said `if_idle`
   (`Hub.Tools`, `inbox`). In a VM without the hub's tree (a mix task) nothing is held.
@@ -6347,10 +6359,16 @@ defmodule Hub do
   not yet handed back, capped at about 1 MB (answers first), and the notices listed once
   (withdrawn requests, its own calls undelivered, lines to it). Nothing is marked: call
   `taken/1` once the reply reached the client. What it lists as new, `mail/3` counts: keep the
-  two in step, but for `elsewhere`: what waits under another name is not this name's mail, only
-  said here once (`elsewhere/3`).
+  two in step, but for `elsewhere` (what waits under another name is not this name's mail, only
+  said here once, `elsewhere/3`) and for `own`: `mail/3` knows no connection, so it counts
+  an answer that the reading connection's own wait is about to give.
+
+  `own` (`own_answers` of the reading connection's endpoint): answers that connection's own
+  `ask` or `await` gives, so its inbox does not list them too. Left out for as long as that
+  wait has them only; one it still waits for is offered to it now, not at the next try, should
+  its offer have been missed.
   """
-  def inbox(name, number \\ nil) do
+  def inbox(name, number \\ nil, own \\ nil) do
     requests =
       repo().all(
         from c in by_number(Call, :to_session, number, name),
@@ -6367,6 +6385,7 @@ defmodule Hub do
           order_by: c.id
       )
       |> Enum.reject(&held_answer?(&1.id))
+      |> leave_to_wait(own)
 
     # One reply stays well under a client's line buffer (bodies are escaped in JSON): take
     # what fits, a request with its notes; the rest stays undelivered for the next `inbox`.
@@ -6397,6 +6416,27 @@ defmodule Hub do
       more: more?,
       more_lines: more_lines?
     }
+  end
+
+  defp leave_to_wait(answers, nil), do: answers
+
+  defp leave_to_wait(answers, %{waiting: waiting, given: given}) do
+    {coming, answers} =
+      answers |> Enum.reject(&(&1.id in given)) |> Enum.split_with(&(&1.id in waiting))
+
+    if coming != [], do: coming |> Enum.map(& &1.id) |> reoffer_async()
+    answers
+  end
+
+  # in a task: the caller is the connection the offer goes to
+  defp reoffer_async(ids) do
+    if Process.whereis(Hub.TaskSup),
+      do: Task.Supervisor.start_child(Hub.TaskSup, fn -> reoffer_answers(ids) end)
+
+    :ok
+  catch
+    # a supervisor shutting down must not end the connection
+    :exit, _ -> :ok
   end
 
   @doc """
