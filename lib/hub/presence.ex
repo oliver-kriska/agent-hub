@@ -805,13 +805,13 @@ defmodule Hub.Presence do
   defp offer_each(name, event, which, to) do
     # One connection at a time, each with its own deadline: a connection stalled on the
     # database does not make the next one (often idle) drop the offer as late.
-    # Those with a `front` wait (`front/2`) come first; when one took the item, the other
-    # connections of its session are not offered it (`beside_front?/3`).
+    # Those with a `front` wait (`front/2`) come first; the other connections of each session
+    # whose `front` wait took the item are not offered it (`beside_front?/3`).
     fronts = if which == :waiting, do: MapSet.new(), else: front_pids(name)
     conns = Enum.sort_by(lookup(name), fn {pid, _v} -> not MapSet.member?(fronts, pid) end)
 
     {took, _bound, told, _front} =
-      Enum.reduce(conns, {[], nil, [], nil}, fn {pid, v}, {took, bound, told, front} ->
+      Enum.reduce(conns, {[], nil, [], []}, fn {pid, v}, {took, bound, told, front} ->
         number = Hub.Numbers.of(v)
 
         # a holder (an Antigravity MCP server's own connection) takes nothing
@@ -832,7 +832,9 @@ defmodule Hub.Presence do
                 if number, do: Map.put(how, "session", number), else: Map.delete(how, "session")
 
               front =
-                front || (MapSet.member?(fronts, pid) && {number, v[:number_key]}) || nil
+                if MapSet.member?(fronts, pid),
+                  do: [{number, v[:number_key]} | front],
+                  else: front
 
               {[how | took], bound || number, told, front}
 
@@ -859,15 +861,15 @@ defmodule Hub.Presence do
       else: MapSet.new()
   end
 
-  # Whether a connection belongs to the session whose `front` wait took the item: the same
+  # Whether a connection belongs to a session whose `front` wait took the item: the same
   # session number, or, where one of the two has none (an MCP server on its start-up number),
-  # the same agent process.
-  defp beside_front?(nil, _number, _key), do: false
+  # the same agent process. A line goes to every session of the name, so there can be several.
+  defp beside_front?(took, number, key), do: Enum.any?(took, &same_session?(&1, number, key))
 
-  defp beside_front?({front, _}, number, _) when front != nil and number != nil,
+  defp same_session?({front, _}, number, _) when front != nil and number != nil,
     do: front == number
 
-  defp beside_front?({_, front_key}, _number, key), do: is_binary(key) and key == front_key
+  defp same_session?({_, front_key}, _number, key), do: is_binary(key) and key == front_key
 
   # Whether a connection counting as `number` is offered an event for `to`; `bound`: the
   # number of the first connection that took a `:bind` offer.
