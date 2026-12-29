@@ -207,6 +207,7 @@ agent-hub grew out of a private project that handled more than 2,000 requests an
 - [Claude Code and Codex pilot](docs/pilot-claude-codex.md) — full two-agent walkthrough
 - [How it works](docs/hub-how-it-works.html) — local architecture field guide
 - [Homebrew guide](docs/hub-brew-install.md) — upgrades, login service, rollback
+- [How much one hub takes](docs/capacity.md) — a load trial's numbers, up to 200 sessions
 - [Developing agent-hub](docs/developing.md) — building from source, tests, and releases
 
 [MIT license](LICENSE)

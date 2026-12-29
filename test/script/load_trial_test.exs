@@ -349,6 +349,7 @@ defmodule Script.LoadTrialTest do
           ["--rate", "0"],
           ["--rate", "fast"],
           ["--time"],
+          ["--files", "many"],
           ["--what"],
           ["a", "b"]
         ] do

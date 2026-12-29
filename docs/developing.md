@@ -381,9 +381,11 @@ script/load-trial.sh --sessions 8 --rate 4 --time 14 --no-expire   # a tiny one,
   the hub marks an item only after the confirmation, and a line once every session it was offered
   to has answered. No shipped client does that: `hub next` and the wait hook end with what they
   print, and an agent's next call comes later.
-- It prints delivery times and rates before, during and after the restart, and the hub's memory.
-  The numbers are of one machine and of stand-ins that never think for long: compare them with
-  another run on the same machine only.
+- It prints delivery times and rates before, during and after the restart, the hub's memory,
+  processor time and open files, and the stand-ins' own processor time. The numbers are of one
+  machine and of stand-ins that never think for long: compare them with another run on the same
+  machine only. `--files N` gives the hub the open-file limit a login service would have. Measured
+  sizes are in [How much one hub takes](capacity.md).
 - It does not run the shipped clients, a harness or its hooks, several machines, threads the hub
   runs, or the wake cap (off unless `--wake-cap` sets it).
 - A broken invariant is a finding about the hub or the trial. Read its case before changing a check.

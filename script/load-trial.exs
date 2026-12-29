@@ -1314,16 +1314,18 @@ defmodule LoadTrial do
     # the hooks' first attaches
     Process.sleep(1_000)
     zero = Log.now()
+    {cpu, _} = :erlang.statistics(:runtime)
     note(o, "load", zero)
     load(started, o, zero)
     stop = Log.now()
+    {cpu_stop, _} = :erlang.statistics(:runtime)
     note(o, "drain", stop)
     settled = drain(o, stop)
 
     f = facts(sessions, o, zero, stop)
     checks = Check.run(f) ++ [settled]
     save(f, o)
-    report(checks, f, o)
+    report(checks, Map.put(f, :cpu, cpu_stop - cpu), o)
     System.halt(if Enum.all?(checks, & &1.ok), do: 0, else: 1)
   end
 
@@ -1632,6 +1634,10 @@ defmodule LoadTrial do
       back,
       for({w, n} <- why, do: "\nrefused #{n} times: #{w}"),
       if(f.errors != [], do: "\nerrors to a waiting ask: #{length(f.errors)}", else: ""),
+      # near all the cores, the stand-ins are what is slow, not the hub
+      "\nstand-ins' processor time: #{Float.round(f.cpu / 1000, 1)} s in the " <>
+        "#{round((f.stop - f.zero) / 1000)} s of the load " <>
+        "(#{round(100 * f.cpu / max(f.stop - f.zero, 1))}% of one core)",
       "\n"
     ]
   end
