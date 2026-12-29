@@ -32,6 +32,7 @@ defmodule Hub.SlackTest do
             },
             users: ["U01"],
             app: "A01",
+            reactions: false,
             messages: [],
             tick: 0,
             fault: nil
@@ -84,7 +85,18 @@ defmodule Hub.SlackTest do
     defp handle("auth.test", _, _),
       do: %{"team_id" => "T01", "user_id" => "U02", "bot_id" => "B02", "app_id" => "A01"}
 
-    defp handle("conversations.info", _, s), do: %{"channel" => s.flags}
+    defp handle("conversations.info", _, s),
+      do: %{"channel" => s.flags, :reactions => s.reactions}
+
+    defp handle("reactions.add", %{"name" => "eyes", "channel" => "C01", "timestamp" => ts}, s) do
+      send(s.test, {:eyes, ts})
+
+      case s.fault do
+        {:reaction, reason} -> {{:error, reason}, %{s | fault: nil}}
+        _ -> %{"ok" => true}
+      end
+    end
+
     defp handle("conversations.members", %{"cursor" => "next"}, s), do: %{"members" => s.users}
 
     defp handle("conversations.members", _, _),
@@ -410,8 +422,19 @@ defmodule Hub.SlackTest do
     assert [%{id: ^id}] = Hub.inbox("helper", from.session).requests
     assert {:error, _} = Hub.answer(id, from.name, "wrong session", session: "amp:other")
 
-    assert {:ok, _} =
-             Hub.answer(id, from.name, "build succeeded", session: from.session, dispatch: :none)
+    assert {:ok, closed} = Hub.answer(id, from.name, "build succeeded", session: from.session)
+    assert closed.next_attempt_at == nil
+    refute Hub.gave_up?(closed)
+    Hub.wake("reader", nil, :in_order)
+
+    assert %{answer_attempts: 0, next_attempt_at: nil, answer_delivered_at: nil} =
+             Repo.get!(Hub.Call, id)
+
+    # An upgrade can find a retry already scheduled by the previous build.
+    Repo.update!(Ecto.Changeset.change(closed, next_attempt_at: closed.answered_at))
+    assert :noop = Hub.dispatch(id)
+    assert %{answer_attempts: 0, next_attempt_at: nil} = Repo.get!(Hub.Call, id)
+    assert [%{id: ^id}] = Hub.inbox("reader").answers
 
     send(worker, :tick)
     assert posted(root) =~ "build succeeded"
@@ -443,6 +466,71 @@ defmodule Hub.SlackTest do
       refute bytes =~ "inspect the build"
       refute bytes =~ "build succeeded"
     end
+  end
+
+  test "a new scope takes effect without setup; only accepted messages get eyes" do
+    {worker, socket, _} = enable()
+    assert %{"reactions" => false} = command("check")
+    Hub.Test.Helpers.attach("writer", session: "amp:trial", session_from: "hook")
+    reach("all")
+    Agent.update(StandIn, &%{&1 | reactions: true})
+    assert %{"reactions" => true} = command("check")
+    Hub.Test.Helpers.eventually(fn -> Slack.snapshot().reactions end)
+    event = StandIn.reply(socket, nil, "writer: check build")
+    root = event["envelope_id"]
+    assert_receive {:eyes, ^root}, 2000
+    send(socket, {:event, event})
+    assert_receive {:ack, ^root}, 2000
+    assert_receive {:ack, ^root}, 2000
+    [%{id: id}] = Repo.all(Hub.Call)
+    assert {:ok, _} = Hub.answer(id, "writer", "passed", session: "amp:trial")
+    send(worker, :tick)
+    assert posted(root) =~ "passed"
+    line = StandIn.reply(socket, root, "thanks")["envelope_id"]
+    assert_receive {:eyes, ^line}, 2000
+    assert %{"current" => true} = command("check", %{"call_id" => id})
+    help = StandIn.reply(socket, nil, "help")["envelope_id"]
+    assert posted(help) =~ "Available: writer"
+    ask(worker, id)
+    assert posted(root) =~ "Which"
+    assert posted(root) =~ "Waiting: A"
+    bad = StandIn.reply(socket, root, "answer B: no")["envelope_id"]
+    assert posted(root) =~ "Not applied"
+    answer = StandIn.reply(socket, root, "mobile")["envelope_id"]
+    assert_receive {:eyes, ^answer}, 2000
+    assert posted(root) =~ "A: answered"
+    refute_received {:eyes, ^bad}
+    refute_received {:eyes, _}
+    refute_received {:post, _}
+  end
+
+  test "reaction failures never retry an accepted start or prevent its answer" do
+    {worker, socket, _} = enable()
+    Hub.Test.Helpers.attach("writer", session: "amp:trial", session_from: "hook")
+    reach("all")
+
+    for reason <- [:missing_scope, :already_reacted, :slack_error, {:rate_limit, 30}] do
+      Agent.update(StandIn, &%{&1 | reactions: true, fault: {:reaction, reason}})
+      root = StandIn.reply(socket, nil, "writer: check build")["envelope_id"]
+      assert_receive {:eyes, ^root}, 2000
+      if reason == :missing_scope, do: assert(posted(root) =~ "sent")
+      id = Repo.aggregate(Hub.Call, :max, :id)
+      assert {:ok, _} = Hub.answer(id, "writer", "passed", session: "amp:trial")
+      send(worker, :tick)
+      assert posted(root) =~ "passed"
+
+      if match?({:rate_limit, _}, reason) do
+        line = StandIn.reply(socket, root, "still delivered")["envelope_id"]
+        assert_receive {:ack, ^line}, 2000
+        assert %{"seen" => 1} = command("check", %{"call_id" => id})
+        assert [%{body: body}] = Hub.inbox("writer", "amp:trial").lines
+        assert body =~ "still delivered"
+      end
+    end
+
+    assert Enum.frequencies_by(Repo.all(Hub.Call), & &1.status) == %{"answered" => 4, "said" => 1}
+    refute_received {:eyes, _}
+    refute_received {:post, _}
   end
 
   test "only eligible posts reach a unique local session; help does not list other names" do

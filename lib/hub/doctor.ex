@@ -471,7 +471,7 @@ defmodule Hub.Doctor do
     found =
       "#{status}; connected: #{flag.("connected")}; last event (Unix seconds): #{s["last_event"] || "none"}; " <>
         "private: #{flag.("private")}; unshared: #{flag.("unshared")}; membership unchanged: #{flag.("membership")}; " <>
-        "possible missed replies: #{flag.("possible_gap")}"
+        "reactions: #{flag.("reactions")}; possible missed replies: #{flag.("possible_gap")}"
 
     [
       check(

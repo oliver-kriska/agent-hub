@@ -245,7 +245,7 @@ defmodule Hub.Slack do
         reason: code(why)
       })
 
-    s = health(s, Map.drop(status, [:membership, :private, :unshared]))
+    s = health(s, Map.drop(status, [:membership, :private, :unshared, :reactions]))
 
     if why in [:expired, :grant, :store, :history_changed, :delivery_unknown] do
       {:noreply, stop_worker(s)}

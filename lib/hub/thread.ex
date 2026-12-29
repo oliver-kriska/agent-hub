@@ -150,6 +150,9 @@ defmodule Hub.Thread do
         c.answer_delivered_at ->
           "handed back #{clock(c.answer_delivered_at)}"
 
+        c.from_via == "person_bridge" ->
+          "in the person's inbox; check Slack delivery separately"
+
         Hub.gave_up?(c) ->
           "gave up handing back (#{quote_line(c.last_error, false)}); in the caller's inbox"
 

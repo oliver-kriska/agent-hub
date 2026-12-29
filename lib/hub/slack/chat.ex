@@ -108,7 +108,8 @@ defmodule Hub.Slack.Chat do
 
   def audience(s) do
     r = s.route
-    c = api(s, "conversations.info", %{"channel" => r.channel})["channel"]
+    info = api(s, "conversations.info", %{"channel" => r.channel})
+    c = info["channel"]
 
     require!(
       c["id"] == r.channel and Map.get(c, "context_team_id", r.team) == r.team and
@@ -117,6 +118,7 @@ defmodule Hub.Slack.Chat do
     )
 
     %{
+      reactions: info[:reactions] == true,
       private: c["is_private"] == true,
       unshared:
         c["is_shared"] == false and c["is_ext_shared"] == false and
@@ -158,6 +160,35 @@ defmodule Hub.Slack.Chat do
   end
 
   def request(s, :preflight), do: audience!(s)
+
+  # Best effort only. Keep Retry-After local to this worker and this method:
+  # neither sleep nor reconnect the whole bridge for a missed acknowledgment.
+  def request(s, {:eyes, ts}) do
+    request(s, :check)
+    now = System.monotonic_time(:millisecond)
+
+    if Process.get({__MODULE__, :eyes_after}, now) <= now do
+      params = %{"channel" => s.route.channel, "timestamp" => ts, "name" => "eyes"}
+
+      case s.transport.api(s.bot_token, "reactions.add", params) do
+        {:error, :missing_scope} ->
+          :text
+
+        {:error, {:rate_limit, seconds}} ->
+          Process.put(
+            {__MODULE__, :eyes_after},
+            System.monotonic_time(:millisecond) + seconds * 1000
+          )
+
+          :ok
+
+        _ ->
+          :ok
+      end
+    else
+      :ok
+    end
+  end
 
   def request(s, {:intact, ts, ref}), do: root(s, ts, ref) != nil
 

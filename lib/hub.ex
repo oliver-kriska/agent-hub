@@ -3293,15 +3293,30 @@ defmodule Hub do
     now = DateTime.utc_now()
     status = answer[:status] || "answered"
 
+    # The bridge reads outcomes from the ledger. Keep the person's inbox copy
+    # without scheduling a second delivery to a session that doesn't exist.
+    query =
+      from c in Call,
+        where: c.id == ^id and c.status in ^Call.open_statuses(),
+        update: [
+          set: [
+            next_attempt_at:
+              fragment(
+                "CASE WHEN ? = 'person_bridge' THEN NULL ELSE ? END",
+                c.from_via,
+                type(^now, :utc_datetime_usec)
+              )
+          ]
+        ]
+
     case repo.update_all(
-           from(c in Call, where: c.id == ^id and c.status in ^Call.open_statuses()),
+           query,
            set: [
              status: status,
              answer: answer.text,
              answer_from: answer.from,
              answer_via: answer[:via],
              answered_at: now,
-             next_attempt_at: now,
              updated_at: now
            ]
          ) do
@@ -3617,7 +3632,7 @@ defmodule Hub do
     :exit, _ -> :ok
   end
 
-  def dispatch_async(%Call{status: "pending", next_attempt_at: nil}), do: :ok
+  def dispatch_async(%Call{next_attempt_at: nil}), do: :ok
   def dispatch_async(%Call{id: id}), do: dispatch_async(id)
 
   def dispatch_async(call_id) do
@@ -3659,6 +3674,13 @@ defmodule Hub do
 
         dispatch(call.id)
     end
+  end
+
+  # Clear a retry already scheduled by an older hub. Pending requests above
+  # still need to reach the agent, regardless of where they came from.
+  defp run_dispatch(%Call{from_via: "person_bridge"} = call) do
+    repo().update_all(awaiting_delivery(call, call.status), set: [next_attempt_at: nil])
+    :noop
   end
 
   defp run_dispatch(%Call{} = call) do
@@ -3817,7 +3839,8 @@ defmodule Hub do
   @doc "Has the hub stopped trying to hand this answer back (it is still in the caller's inbox)?"
   def gave_up?(%Call{} = c),
     do:
-      c.status in Call.closed_statuses() and is_nil(c.answer_delivered_at) and
+      c.from_via != "person_bridge" and c.status in Call.closed_statuses() and
+        is_nil(c.answer_delivered_at) and
         is_nil(c.next_attempt_at)
 
   defp with_meta(:ok), do: {:ok, %{}}
@@ -4042,7 +4065,9 @@ defmodule Hub do
       from(c in Call,
         where:
           c.id in ^ids and (is_nil(c.next_attempt_at) or c.next_attempt_at > ^now) and
-            (c.status == "pending" or (c.status in ^closed and is_nil(c.answer_delivered_at)))
+            (c.status == "pending" or
+               (c.status in ^closed and is_nil(c.answer_delivered_at) and
+                  (is_nil(c.from_via) or c.from_via != "person_bridge")))
       ),
       set: [next_attempt_at: now]
     )

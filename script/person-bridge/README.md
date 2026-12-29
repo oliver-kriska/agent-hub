@@ -10,6 +10,16 @@ One local Hub person can receive questions in one private Slack channel. **Every
 4. Run `hub person slack setup` outside agent sessions. Choose a new local person name or an existing one whose secret you have. Enter the IDs, then the allowed Hub caller names or `all`, and a lifetime in days or `none` for no expiry. Enter credentials only at the hidden prompts. Hub contacts Slack to check the bot, Socket Mode app and audience. Compare the app ID with the bot's app yourself: Slack may omit it from the bot identity. Review **all members** before typing `yes`. Hub checks again before saving. Accept the optional synthetic question and reply in its thread. No agent receives that test.
 5. Run `hub person slack check`. Look for an online connection, private and unshared channel and unchanged membership. `hub doctor` shows a cached snapshot. For a real call, append its numeric ID to `check` to compare the root and displayed status with the Hub ledger. Reply counts can include bot posts. `seen` counts recognized replies, not successful answers.
 
+## Use 👀 instead of a receipt
+
+With the optional `reactions:write` bot scope, Hub adds 👀 to a request, answer or line it accepted. It replaces “Request sent.” and leaves questions, answers, refusals and changes to the waiting list in text. **👀 does not mean anyone read or approved the message.** If Slack limits reactions or the message disappears, Hub skips the reaction and keeps working.
+
+The manifest includes this scope. For an existing app, open [Slack app settings](https://api.slack.com/apps) → your app → **OAuth & Permissions → Bot Token Scopes**, add `reactions:write`, then **Reinstall to Workspace** and allow the change. No new events or read permissions are needed.
+
+On the Mac, run `hub person slack check` in a plain terminal. Look for `reactions: true`. Hub checks the token's granted scopes automatically, including on the next message. If the existing token still works, leave setup and reach alone. Without the scope, Hub keeps the old text receipt.
+
+Only if Slack replaced the token and the old one no longer works, finish any open conversations in the terminal first. Run `hub person slack off`, then `hub person slack setup` with the current tokens at the hidden prompts. This starts a **new enrollment**: old threads do not carry over. Run `hub person slack reach` again if you want phone starts, then `hub person slack check`.
+
 ## Start a conversation from your phone
 
 This is a separate opt-in. In a plain terminal run `hub person slack reach`. Check the workspace, channel, readers and responders. Enter a comma-separated list of local Hub names, such as `build,reviewer`, or `all` for every eligible local session name, including future ones. Confirm with `yes`. This uses the existing enrollment, tokens and scopes. Run `hub person slack check` to see `reach: true` and check the connection and audience separately.

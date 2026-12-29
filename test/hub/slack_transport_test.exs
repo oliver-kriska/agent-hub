@@ -85,7 +85,7 @@ defmodule Hub.SlackTransportTest do
       assert URI.decode_query(query) == params
     end
 
-    for method <- ~w(chat.postMessage chat.update) do
+    for method <- ~w(chat.postMessage chat.update reactions.add) do
       params = %{"text" => "hello & bye", "unfurl_links" => false}
       {line, headers, body} = request(method, params)
       assert line == "POST /api/#{method} HTTP/1.1"
@@ -114,6 +114,27 @@ defmodule Hub.SlackTransportTest do
     refute line =~ @token
     refute body =~ @token
     {line, headers, body}
+  end
+
+  test "reaction permission comes from the granted scope header, never the response body" do
+    stand_in()
+
+    for {scopes, enabled} <- [
+          {"chat:write, reactions:write,groups:read", true},
+          {"reactions:read,reactions:write.other", false}
+        ] do
+      send(
+        self(),
+        {:chunk, http(200, ~s({"ok":true,"reactions":true}), "X-OAuth-Scopes: #{scopes}\r\n")}
+      )
+
+      assert {:ok, %{reactions: ^enabled}} = Transport.api(@token, "conversations.info", %{})
+    end
+
+    for error <- [:already_reacted, :missing_scope] do
+      send(self(), {:chunk, http(200, Jason.encode!(%{ok: false, error: error}))})
+      assert {:error, ^error} = Transport.api(@token, "reactions.add", %{})
+    end
   end
 
   test "non-successes are fixed errors; redirects never get a second request" do

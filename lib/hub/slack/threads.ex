@@ -317,7 +317,7 @@ defmodule Hub.Slack.Threads do
                 if answer, do: "#{state}: #{answer}", else: "Request #{state}."
             end
 
-          if notice(s, ts, "outcome:" <> state, text) do
+          if notice(s, ts, "outcome:" <> state, text, is_nil(last)) do
             sql(s, "UPDATE turns SET state=? WHERE id=?", [state, thread])
           end
         end
@@ -571,32 +571,39 @@ defmodule Hub.Slack.Threads do
     end
   end
 
-  defp notice(s, root, kind, text) do
-    if intact?(s, root), do: post_notice(s, root, kind, text)
+  defp acknowledge(s, ts, %{reactions: true}), do: chat(s, {:eyes, ts})
+  defp acknowledge(_, _, _), do: :text
+
+  defp notice(s, root, kind, text, first_outcome \\ false) do
+    with true <- intact?(s, root),
+         [] <- sql(s, "SELECT ts FROM notices WHERE root=? AND kind=?", [root, kind]) do
+      flags = chat(s, :preflight)
+      # An immediate answer can be the first outcome. Acknowledge its request
+      # too, but only replace a standalone receipt. Never journal a reaction as a post.
+      if first_outcome and acknowledge(s, root, flags) == :ok and kind == "outcome:sent" do
+        :ok
+      else
+        post_notice(s, root, kind, text)
+      end
+    else
+      false -> nil
+      [[ts]] when is_binary(ts) -> ts
+      _ -> throw({:stop, :delivery_unknown})
+    end
   end
 
   defp post_notice(s, root, kind, text) do
-    case sql(s, "SELECT ts FROM notices WHERE root=? AND kind=?", [root, kind]) do
-      [[ts]] when is_binary(ts) ->
-        ts
+    post = key()
+    sql(s, "INSERT INTO notices(root,kind,post) VALUES(?,?,?)", [root, kind, post])
 
-      [] ->
-        chat(s, :preflight)
-        post = key()
-        sql(s, "INSERT INTO notices(root,kind,post) VALUES(?,?,?)", [root, kind, post])
-
-        try do
-          ts = chat(s, {:post, post, root, text})
-          sql(s, "UPDATE notices SET ts=? WHERE post=?", [ts, post])
-          ts
-        catch
-          :throw, {:stop, why} = reason ->
-            if unsent?(why), do: sql(s, "DELETE FROM notices WHERE post=?", [post])
-            throw(reason)
-        end
-
-      _ ->
-        throw({:stop, :delivery_unknown})
+    try do
+      ts = chat(s, {:post, post, root, text})
+      sql(s, "UPDATE notices SET ts=? WHERE post=?", [ts, post])
+      ts
+    catch
+      :throw, {:stop, why} = reason ->
+        if unsent?(why), do: sql(s, "DELETE FROM notices WHERE post=?", [post])
+        throw(reason)
     end
   end
 
@@ -685,7 +692,7 @@ defmodule Hub.Slack.Threads do
         ready?(s, gap, ts, eid, frame) do
       s.barrier.(:settling)
 
-      receipt =
+      {receipt, flags} =
         if frame != :notice do
           event = chat(s, {:history, ts, eid})
           # Never reselect a target after an ack or a crash. The body lives only
@@ -694,8 +701,10 @@ defmodule Hub.Slack.Threads do
           text = String.trim(event["text"])
           body = if frame["op"] == "settle", do: List.last(Regex.run(@explicit, text)), else: text
           answer = attribution(event["user"], s.route.confirmation) <> "\n" <> body
-          chat(s, :preflight)
-          write(s, frame |> Map.delete("fingerprint") |> Map.put("answer", answer))
+          flags = chat(s, :preflight)
+          {write(s, frame |> Map.delete("fingerprint") |> Map.put("answer", answer)), flags}
+        else
+          {nil, nil}
         end
 
       s.barrier.(:settled)
@@ -708,6 +717,8 @@ defmodule Hub.Slack.Threads do
         retry,
         op
       ])
+
+      if receipt, do: acknowledge(s, ts, flags)
 
       if retry do
         try do

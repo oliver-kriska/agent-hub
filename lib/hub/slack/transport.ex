@@ -10,7 +10,7 @@ defmodule Hub.Slack.Transport do
   require Mint.HTTP
 
   @get ~w(conversations.info conversations.members conversations.history conversations.replies)
-  @json ~w(chat.postMessage chat.update)
+  @json ~w(chat.postMessage chat.update reactions.add)
   @form ~w(apps.connections.open auth.test)
   @hosts ~w(wss.slack.com wss-primary.slack.com wss-backup.slack.com wss-mobile.slack.com)
   @request_ms 10_000
@@ -129,7 +129,7 @@ defmodule Hub.Slack.Transport do
       connection(connect, "slack.com", monitor, fn conn, deadline ->
         with {:ok, conn, ref} <- HTTP.request(conn, verb, target, headers, body),
              {:ok, _, response} <- response(conn, ref, deadline, monitor) do
-          decode(response)
+          decode(response, method)
         else
           {:error, _, _} -> {:error, :request}
           result -> result
@@ -220,10 +220,22 @@ defmodule Hub.Slack.Transport do
   defp part({:done, ref}, {:more, acc}, ref), do: {:halt, {:done, acc}}
   defp part(_, _, _), do: {:halt, {:error, :invalid_response}}
 
-  defp decode(%{status: status, headers: headers, body: body}) when status in 200..299 do
+  defp decode(%{status: status, headers: headers, body: body}, method) when status in 200..299 do
     case Jason.decode(body) do
+      {:ok, %{"ok" => true} = result} when method == "conversations.info" ->
+        # Use the token's granted scopes, not the scopes the method accepts.
+        scopes = :proplists.get_value("x-oauth-scopes", headers, "")
+        reactions = Enum.any?(String.split(scopes, ","), &(String.trim(&1) == "reactions:write"))
+        {:ok, Map.put(result, :reactions, reactions)}
+
       {:ok, %{"ok" => true} = result} ->
         {:ok, result}
+
+      {:ok, %{"ok" => false, "error" => "already_reacted"}} when method == "reactions.add" ->
+        {:error, :already_reacted}
+
+      {:ok, %{"ok" => false, "error" => "missing_scope"}} when method == "reactions.add" ->
+        {:error, :missing_scope}
 
       {:ok, %{"ok" => false, "error" => e}} when e in ["ratelimited", "rate_limited"] ->
         rate_limit(headers)
@@ -236,7 +248,7 @@ defmodule Hub.Slack.Transport do
     end
   end
 
-  defp decode(_), do: {:error, :http_error}
+  defp decode(_, _), do: {:error, :http_error}
 
   defp rate_limit(headers) do
     seconds =
