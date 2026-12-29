@@ -345,6 +345,24 @@ defmodule Hub.SlackTest do
     refute_received {:post, _}
   end
 
+  test "reach is opt-in, terminal-only and survives a restart without new tokens", %{opts: opts} do
+    assert {:error, _} = command("reach", %{"targets" => "all"})
+    enable()
+    assert %{"reach" => false} = command("check")
+
+    for bad <- [[], "writer", ["reader"], ["writer@other"], [nil]] do
+      assert {:error, _} = command("reach", %{"targets" => bad})
+    end
+
+    assert {:error, _} = command("reach", %{"targets" => "all", "terminal" => false})
+    assert %{"status" => "enabled"} = command("reach", %{"targets" => ["writer"]})
+    stop_supervised!(Slack)
+    start_supervised!({Slack, opts})
+    assert %{"reach" => true} = command("check")
+    assert %{"status" => "off"} = command("reach", %{"targets" => "off"})
+    assert %{"reach" => false, "connected" => true} = command("check")
+  end
+
   test "terminal setup restores, checks bot history, deduplicates after restart and revokes", %{
     dir: dir,
     opts: opts

@@ -84,8 +84,56 @@ defmodule Hub.PersonBridge do
 
   def mark(meta, _, _), do: meta
 
-  def sensitive?(text),
-    do: Regex.match?(~r/(?:xox[a-z]-|xapp-|xwfp-|Bearer\s+|-----BEGIN .*PRIVATE KEY)/i, text)
+  def sensitive?(text) do
+    Regex.match?(
+      ~r/(?:xox[a-z]-|xapp-|xwfp-|Bearer\s+|-----BEGIN [^\r\n]*(?:PRIVATE KEY|-----))/i,
+      text
+    ) or
+      Regex.match?(~r/(?:gh[pousr]_|github_pat_|(?<![a-zA-Z0-9])sk-)[a-zA-Z0-9_-]{16,}/, text) or
+      Regex.match?(~r/(?:AKIA|ASIA)[A-Z0-9]{16}/, text)
+  end
+
+  # A fresh enrollment never inherits permission to start conversations. Serialize
+  # the change with starts on the same ledger, including during a disconnect.
+  def reach do
+    with %{callers: _} = g <- lookup(:grant),
+         %Event{meta: %{"targets" => targets}} = event when targets != "off" <- reach_event(g) do
+      {targets, DateTime.to_unix(event.inserted_at, :microsecond)}
+    else
+      _ -> nil
+    end
+  end
+
+  defp reach_event(g) do
+    Hub.repo().one(
+      from e in Event,
+        where: e.id > ^g.floor and e.kind == "bridge_reach",
+        where: fragment("json_extract(?, '$.generation')", e.meta) == ^g.generation,
+        order_by: [desc: e.id],
+        limit: 1
+    )
+  end
+
+  def set_reach(targets) do
+    with %{callers: _} = g <- lookup(:grant),
+         true <- registered?(g),
+         true <-
+           targets in ["off", "all"] or
+             (is_list(targets) and targets != [] and
+                Enum.all?(targets, fn name ->
+                  is_binary(name) and name =~ Hub.name_format() and not sensitive?(name) and
+                    name != g.person
+                end)) do
+      Hub.log(nil, "bridge_reach", %{kind: "hub", principal: "slack"}, nil, %{
+        generation: g.generation,
+        targets: targets
+      })
+
+      {:ok, %{status: if(targets == "off", do: "off", else: "enabled")}}
+    else
+      _ -> {:error, :invalid_reach}
+    end
+  end
 
   defp allowed?(callers, name), do: callers == "all" or name in callers
 

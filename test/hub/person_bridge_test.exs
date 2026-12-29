@@ -12,6 +12,22 @@ defmodule Hub.PersonBridgeTest do
   @max String.duplicate("é", 2_048)
   @refused %{"type" => "rejected", "reason" => "bridge read refused"}
 
+  test "credential shapes stay out of chat without blocking ordinary project names" do
+    for prefix <- ~w(ghp_ gho_ ghu_ ghs_ ghr_ github_pat_ sk- sk-proj- sk-ant- AKIA ASIA) do
+      assert Hub.PersonBridge.sensitive?("value: " <> prefix <> String.duplicate("A9", 18))
+    end
+
+    for label <- ["CERTIFICATE", "RSA PRIVATE KEY", "PUBLIC KEY", "OPENSSH PRIVATE KEY"] do
+      assert Hub.PersonBridge.sensitive?("example\n-----BEGIN #{label}-----\ndata")
+    end
+
+    for text <-
+          ~w(ghp_notes github_pat_docs sk-test task-1234567890123456 AKIA123456789012345 ASIA123456789012345z) ++
+            ["-----BEGIN REPORT", "BEGIN CERTIFICATE"] do
+      refute Hub.PersonBridge.sensitive?(text)
+    end
+  end
+
   setup do
     for name <- ["reader", "another"] do
       :ok =

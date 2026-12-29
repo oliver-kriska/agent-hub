@@ -72,6 +72,8 @@
 #   hub.exs person slack setup [--dry-run]   (beta: verify and enable from a plain terminal.
 #                         Enter tokens only at the hidden prompts. --dry-run previews an
 #                         invented thread offline, without credentials or a running hub.)
+#   hub.exs person slack reach   (in a plain terminal, choose who listed responders can reach
+#                         in new Slack threads: off, all or comma-separated local Hub names)
 #   hub.exs person slack check [CALL_ID]   (show bridge or call status in a plain terminal)
 #   hub.exs person slack off   (disable the bridge from a plain terminal)
 #   hub.exs mcp [--as NAME] [--harness claude|amp|codex|…] [--push] [--description TEXT]
@@ -653,14 +655,14 @@ defmodule HubCli do
   # the commands with an arity check, for a test that each has its usage entry (`usage_lines/2`)
   def commands, do: Map.keys(@arity)
 
-  @slack_usage "use `hub person slack setup [--dry-run]`, `hub person slack check [CALL_ID]` or `hub person slack off`; never pass tokens on the command line"
+  @slack_usage "use `hub person slack setup [--dry-run]`, `hub person slack reach`, `hub person slack check [CALL_ID]` or `hub person slack off`; never pass tokens on the command line"
 
   @doc "Why ARGS (after the options) is not a command, or nil."
   def args_error(args, opts \\ [])
   def args_error([], _opts), do: "no command given"
   def args_error(["status"], _opts), do: nil
   def args_error(["person", "add", _], _opts), do: nil
-  def args_error(["person", "slack", op], _opts) when op in ~w(setup check off), do: nil
+  def args_error(["person", "slack", op], _opts) when op in ~w(setup reach check off), do: nil
   def args_error(["person", "slack", "check", id], _opts) do
     unless positive_number?(id), do: "person slack check takes a positive integer CALL_ID"
   end
@@ -841,6 +843,7 @@ defmodule HubCli do
     preload()
     case op do
       "setup" -> slack_setup(socket, opts)
+      "reach" -> slack_reach(socket)
       "off" ->
         slack_request(socket, "off")
         print("Slack bridge disabled. Existing messages and ledger entries are not deleted.")
@@ -852,6 +855,33 @@ defmodule HubCli do
     :throw, :no_token -> die("Slack setup cancelled; both tokens are required")
     # No exception, stack frame or unexpected reply may print the request or input.
     _, _ -> die("Slack command failed. Check the bridge with `hub person slack check` before retrying.")
+  end
+
+  defp slack_reach(socket) do
+    :ok = :io.setopts(:user, binary: true, log: :none)
+    print("""
+    Listed responders can start top-level Slack threads addressed to the local Hub names
+    you choose and read the answers. Questions and answers are data, never approval.
+    """)
+    input = prompt("Reach (off, all or comma-separated local Hub names): ", "reach")
+    targets = slack_reach_targets(input)
+    if targets == :error, do: die("enter off, all or comma-separated local Hub names")
+
+    if targets != "off" and :io.get_line(:user, "Enable new Slack threads? Type yes: ") != "yes\n",
+      do: die("Slack reach cancelled; nothing changed")
+
+    case slack_request(socket, "reach", %{"targets" => targets}) do
+      %{"status" => "enabled"} -> print("New Slack threads enabled.")
+      %{"status" => "off"} -> print("New Slack threads disabled.")
+      _ -> die("no confirmation of Slack reach from Hub; check before retrying")
+    end
+  end
+
+  @doc false
+  def slack_reach_targets(mode) when mode in ~w(off all), do: mode
+  def slack_reach_targets(names) do
+    list = comma_list(names)
+    if Enum.all?(list, &slack_name?/1), do: list, else: :error
   end
 
   defp slack_setup(socket, opts) do
@@ -927,10 +957,10 @@ defmodule HubCli do
   defp slack_name?(text), do: valid_name?(text) and not Regex.match?(~r/(?:xox[a-z]|xapp|xwfp)-/i, text)
   defp slack_user?(id), do: is_binary(id) and id =~ ~r/\A[UW][A-Z0-9]+\z/
 
-  defp prompt(label) do
+  defp prompt(label, command \\ "setup") do
     case :io.get_line(:user, label) do
       line when is_binary(line) -> String.trim(line)
-      _ -> die("Slack setup cancelled; no input")
+      _ -> die("Slack #{command} cancelled; no input")
     end
   end
 
@@ -991,7 +1021,7 @@ defmodule HubCli do
 
   @doc "Status only: no message bodies, binding, tokens or other unrecognized fields."
   def slack_status_text(result) do
-    keys = ~w(status connected reason last_event private unshared membership possible_gap call_id root current replies seen state)
+    keys = ~w(status connected reach reason last_event private unshared membership possible_gap call_id root current replies seen state)
     for key <- keys, line = slack_field(key, result[key]) do
       line
     end
@@ -1002,6 +1032,7 @@ defmodule HubCli do
   defp slack_field("possible_gap", true), do: "Possible missed replies during a disconnect. Check outstanding questions in the terminal."
   defp slack_field("last_event", n) when is_integer(n), do: "last_event: #{n} (Unix seconds)"
   defp slack_field("membership", b) when is_boolean(b), do: "membership: #{b} (true means unchanged since verification)"
+  defp slack_field("reach", b) when is_boolean(b), do: "reach: #{b} (true means responders can start new Slack threads)"
   defp slack_field(k, b) when k in ~w(connected private unshared root current) and is_boolean(b), do: "#{k}: #{b}"
   defp slack_field(k, n) when k in ~w(call_id replies seen) and is_integer(n) and n >= 0, do: "#{k}: #{n}"
   defp slack_field(k, code) when k in ~w(status reason state), do: if(slack_code?(code), do: "#{k}: #{code}")

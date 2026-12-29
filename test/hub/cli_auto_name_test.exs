@@ -156,6 +156,23 @@ defmodule Hub.CliAutoNameTest do
     assert before == Path.wildcard(ctx.tmp_dir <> "/**/*", match_dot: true)
   end
 
+  test "Slack reach offers off, all or a list of local Hub names", ctx do
+    ctx = Map.put(ctx, :socket, Path.join(ctx.tmp_dir, "missing.sock"))
+    assert {help, 0} = run(ctx, [], ~w(person slack reach --help))
+    assert help =~ "person slack reach"
+    assert help =~ "off, all or comma-separated local Hub names"
+
+    Hub.Test.Helpers.compile_client!(Path.expand("../../priv/hub/hub.exs", __DIR__))
+    assert HubCli.slack_reach_targets("off") == "off"
+    assert HubCli.slack_reach_targets("all") == "all"
+    assert HubCli.slack_reach_targets("alice") == ["alice"]
+    assert HubCli.slack_reach_targets("alice, build-2") == ["alice", "build-2"]
+
+    for bad <- ["", "alice,", "alice,,bob", "alice,bob@remote", "xap" <> "p-invented"] do
+      assert HubCli.slack_reach_targets(bad) == :error
+    end
+  end
+
   test "Slack rejects extra options and arguments without quoting them or attaching", ctx do
     ctx = Map.put(ctx, :socket, Path.join(ctx.tmp_dir, "missing.sock"))
 
@@ -167,6 +184,9 @@ defmodule Hub.CliAutoNameTest do
           ~w(person slack setup --bot-token=invented),
           ~w(person slack setup --socket) ++ ["xap" <> "p-invented"],
           ~w(person slack setup invented),
+          ~w(person slack reach invented),
+          ~w(person slack reach --dry-run),
+          ~w(person slack reach --version),
           ~w(person slack check invented),
           ~w(person slack check 0),
           ~w(person slack check 23 24),
@@ -194,17 +214,22 @@ defmodule Hub.CliAutoNameTest do
     before = Path.wildcard(ctx.tmp_dir <> "/**/*", match_dot: true)
     pipe = {:sh, ~S(printf 'invented\nyes\n' | "$0" "$@")}
 
-    for args <- [~w(setup), ~w(check), ~w(check 23), ~w(off)] do
+    for args <- [~w(setup), ~w(reach), ~w(check), ~w(check 23), ~w(off)] do
       assert {out, 1} = run(ctx, [pipe], ~w(person slack) ++ args, env)
       assert out =~ "no pipes"
       refute out =~ "invented"
       refute out =~ "Local person name"
+      refute out =~ "Reach ("
       refute out =~ "missing.sock"
     end
 
-    assert {out, 1} = run(ctx, ["claude"], ~w(person slack setup), env)
-    assert out =~ "outside an agent session"
-    refute out =~ "Local person name"
+    for op <- ~w(setup reach) do
+      assert {out, 1} = run(ctx, ["claude"], ["person", "slack", op], env)
+      assert out =~ "outside an agent session"
+      refute out =~ "Local person name"
+      refute out =~ "Reach ("
+    end
+
     assert before == Path.wildcard(ctx.tmp_dir <> "/**/*", match_dot: true)
   end
 
@@ -215,6 +240,7 @@ defmodule Hub.CliAutoNameTest do
       HubCli.slack_status_text(%{
         "status" => "offline",
         "connected" => false,
+        "reach" => false,
         "last_event" => 123,
         "private" => true,
         "unshared" => false,
@@ -230,7 +256,11 @@ defmodule Hub.CliAutoNameTest do
         "bot_token" => "invented"
       })
 
-    for key <- ~w(connected unshared membership root current), do: assert(text =~ "#{key}: false")
+    for key <- ~w(connected reach unshared membership root current),
+        do: assert(text =~ "#{key}: false")
+
+    assert HubCli.slack_status_text(%{"reach" => true}) =~ "reach: true"
+    assert HubCli.slack_status_text(%{"reach" => "invented"}) == ""
     assert text =~ "last_event: 123 (Unix seconds)"
     assert text =~ "replies: 0"
     assert text =~ "call_id: 42"

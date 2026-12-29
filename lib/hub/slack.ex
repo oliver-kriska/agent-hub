@@ -10,6 +10,7 @@ defmodule Hub.Slack do
       ~w(type terminal harness op) ++
         case op do
           "check" -> ["call_id"]
+          "reach" -> ["targets"]
           "test" -> ["ticket"]
           "verify" -> ~w(person channel users callers days bot_token app_token)
           "setup" -> ~w(person channel users callers days bot_token app_token binding secret)
@@ -184,8 +185,15 @@ defmodule Hub.Slack do
     end
   end
 
-  def handle_call(%{"op" => "check"}, _, %{worker: nil} = s),
-    do: {:reply, {:ok, s.health || %{status: "off", connected: false}}, s}
+  def handle_call(%{"op" => "reach", "targets" => targets}, _, %{config: config} = s)
+      when not is_nil(config) do
+    {:reply, safe(fn -> Hub.PersonBridge.set_reach(targets) end), s}
+  end
+
+  def handle_call(%{"op" => "check"}, _, %{worker: nil} = s) do
+    status = s.health || %{status: "off", connected: false}
+    {:reply, {:ok, Map.put(status, :reach, Hub.PersonBridge.reach() != nil)}, s}
+  end
 
   def handle_call(%{"op" => "test", "ticket" => ticket}, _, %{worker: worker, ticket: ticket} = s)
       when is_pid(worker) and is_binary(ticket) do
@@ -326,6 +334,7 @@ defmodule Hub.Slack do
                 {:ok,
                  snapshot
                  |> Map.delete(:reason)
+                 |> Map.put(:reach, Hub.PersonBridge.reach() != nil)
                  |> Map.put(:possible_gap, s.possible_gap)
                  |> Map.merge(flags)
                  |> Map.merge(details)
