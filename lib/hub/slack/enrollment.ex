@@ -75,6 +75,7 @@ defmodule Hub.Slack.Enrollment do
 
       {:ok, Map.put(grant, :clock, &DateTime.utc_now/0), config}
     else
+      {:error, :busy} -> {:error, :store_busy}
       _ -> {:error, :invalid_enrollment}
     end
   end

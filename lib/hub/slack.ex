@@ -3,6 +3,8 @@ defmodule Hub.Slack do
   use GenServer
   alias Hub.Slack.{Chat, Enrollment, Threads, Transport}
 
+  @restore_delays [25, 50, 100, 200, 400, 800]
+
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
   def command(%{"terminal" => true, "harness" => "cli", "op" => op} = m) do
@@ -69,20 +71,32 @@ defmodule Hub.Slack do
       ticket: nil
     }
 
-    {:ok, restore(s)}
+    s = if Enrollment.present?(dir), do: restore(s, @restore_delays), else: s
+    {:ok, s}
   end
 
   @impl true
   def format_status(status), do: Map.new(status, fn {key, _} -> {key, :redacted} end)
 
-  defp restore(s) do
-    if Enrollment.present?(s.dir) do
-      case safe(fn -> Enrollment.restore(s.dir, s.transport) end) do
-        {:ok, grant, config} -> enable(s, grant, config, true)
-        {:error, why} -> health(s, %{status: "paused", connected: false, reason: code(why)})
-      end
-    else
-      s
+  defp restore(s, delays) do
+    case safe(fn -> Enrollment.restore(s.dir, s.transport) end) do
+      {:ok, grant, config} ->
+        enable(s, grant, config, true)
+
+      # A supervisor restart can beat the old worker's SQLite lock release.
+      # Recheck the whole enrollment each time. Off cancels the timer.
+      {:error, :store_busy} when delays != [] ->
+        [delay | rest] = delays
+        timer = :erlang.start_timer(delay, self(), {:restore, rest})
+
+        health(%{s | timer: timer}, %{
+          status: "connecting",
+          connected: false,
+          reason: "store_busy"
+        })
+
+      {:error, why} ->
+        health(s, %{status: "paused", connected: false, reason: code(why)})
     end
   end
 
@@ -263,6 +277,11 @@ defmodule Hub.Slack do
 
   def handle_info({:timeout, timer, :reconnect}, %{timer: timer} = s) do
     if expired?(s.config), do: {:noreply, stop_worker(s)}, else: {:noreply, start_worker(s)}
+  end
+
+  def handle_info({:timeout, timer, {:restore, delays}}, %{timer: timer} = s)
+      when is_reference(timer) do
+    {:noreply, restore(%{s | timer: nil}, delays)}
   end
 
   def handle_info(_, s), do: {:noreply, s}

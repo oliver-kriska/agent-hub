@@ -920,12 +920,56 @@ defmodule Hub.SlackTest do
     refute_received {:post, _}
   end
 
+  describe "a supervised restart while the old store is still locked" do
+    setup %{dir: dir} do
+      enable()
+      [path] = Path.wildcard(Path.join(dir, "*/bridge.db"))
+      {:ok, db} = Exqlite.Sqlite3.open(path, mode: :readwrite)
+      on_exit(fn -> Exqlite.Sqlite3.close(db) end)
+      :ok = Exqlite.Sqlite3.execute(db, "BEGIN EXCLUSIVE")
+
+      pid = Process.whereis(Slack)
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+      Hub.Test.Helpers.eventually(fn -> Slack.snapshot() end)
+
+      assert %{"status" => "connecting", "reason" => "store_busy", "connected" => false} =
+               command("check")
+
+      %{db: db}
+    end
+
+    test "reconnects when the lock clears", %{db: db} do
+      :ok = Exqlite.Sqlite3.execute(db, "ROLLBACK")
+      assert_receive {:connected, _, _}, 3000
+      assert %{"connected" => true} = command("check")
+    end
+
+    test "rechecks the credentials before retrying", %{db: db, dir: dir} do
+      File.write!(Path.join(dir, "tokens"), "invalid")
+      :ok = Exqlite.Sqlite3.execute(db, "ROLLBACK")
+      Hub.Test.Helpers.eventually(fn -> match?(%{status: "paused"}, Slack.snapshot()) end)
+      assert %{"reason" => "invalid_enrollment", "connected" => false} = command("check")
+      refute_received {:connected, _, _}
+    end
+
+    test "reports a busy store and stops retrying if the lock persists" do
+      Hub.Test.Helpers.eventually(fn -> match?(%{status: "paused"}, Slack.snapshot()) end, 200)
+      assert %{"reason" => "store_busy", "connected" => false} = command("check")
+      refute_received {:connected, _, _}
+    end
+  end
+
   test "a substituted credential file cannot start a connection", %{dir: dir, opts: opts} do
     enable()
     stop_supervised!(Slack)
     File.write!(Path.join(dir, "tokens"), "invalid")
     start_supervised!({Slack, opts})
-    assert %{"status" => "paused", "connected" => false} = command("check")
+
+    assert %{"status" => "paused", "connected" => false, "reason" => "invalid_enrollment"} =
+             command("check")
+
     refute_received {:connected, _, _}
     assert %{"status" => "off"} = command("off")
   end
