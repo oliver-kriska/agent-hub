@@ -3288,6 +3288,23 @@ defmodule Hub do
   @doc "Close an open call inside the caller's transaction. `{:ok, call}` or `{:error, reason}`."
   def close_call(repo, id, answer), do: close(repo, id, answer)
 
+  # A custom harness can also be called person_bridge. Only the bridge records
+  # this event in the same transaction that opens the request.
+  defmacrop bridge_start(id) do
+    quote do
+      fragment(
+        "EXISTS (SELECT 1 FROM hub_events e WHERE e.call_id = ? AND e.kind = 'bridge_start')",
+        unquote(id)
+      )
+    end
+  end
+
+  @doc "Did the person start this request through the chat bridge?"
+  def bridge_start?(%Call{from_via: "person_bridge", id: id}),
+    do: repo().exists?(from e in Event, where: e.call_id == ^id and e.kind == "bridge_start")
+
+  def bridge_start?(%Call{}), do: false
+
   defp close(repo, id, answer) do
     answer = cut_answer(answer)
     now = DateTime.utc_now()
@@ -3302,8 +3319,9 @@ defmodule Hub do
           set: [
             next_attempt_at:
               fragment(
-                "CASE WHEN ? = 'person_bridge' THEN NULL ELSE ? END",
+                "CASE WHEN ? = 'person_bridge' AND ? THEN NULL ELSE ? END",
                 c.from_via,
+                bridge_start(c.id),
                 type(^now, :utc_datetime_usec)
               )
           ]
@@ -3678,12 +3696,16 @@ defmodule Hub do
 
   # Clear a retry already scheduled by an older hub. Pending requests above
   # still need to reach the agent, regardless of where they came from.
-  defp run_dispatch(%Call{from_via: "person_bridge"} = call) do
-    repo().update_all(awaiting_delivery(call, call.status), set: [next_attempt_at: nil])
-    :noop
+  defp run_dispatch(%Call{} = call) do
+    if bridge_start?(call) do
+      repo().update_all(awaiting_delivery(call, call.status), set: [next_attempt_at: nil])
+      :noop
+    else
+      deliver_answer(call)
+    end
   end
 
-  defp run_dispatch(%Call{} = call) do
+  defp deliver_answer(call) do
     case safely(fn -> adapter(call.from_kind).deliver_answer(call) end) |> with_meta() do
       {:ok, how} ->
         mark_answer_delivered(call, how)
@@ -3839,9 +3861,8 @@ defmodule Hub do
   @doc "Has the hub stopped trying to hand this answer back (it is still in the caller's inbox)?"
   def gave_up?(%Call{} = c),
     do:
-      c.from_via != "person_bridge" and c.status in Call.closed_statuses() and
-        is_nil(c.answer_delivered_at) and
-        is_nil(c.next_attempt_at)
+      c.status in Call.closed_statuses() and is_nil(c.answer_delivered_at) and
+        is_nil(c.next_attempt_at) and not bridge_start?(c)
 
   defp with_meta(:ok), do: {:ok, %{}}
   defp with_meta(result), do: result
@@ -4067,7 +4088,7 @@ defmodule Hub do
           c.id in ^ids and (is_nil(c.next_attempt_at) or c.next_attempt_at > ^now) and
             (c.status == "pending" or
                (c.status in ^closed and is_nil(c.answer_delivered_at) and
-                  (is_nil(c.from_via) or c.from_via != "person_bridge")))
+                  (is_nil(c.from_via) or c.from_via != "person_bridge" or not bridge_start(c.id))))
       ),
       set: [next_attempt_at: now]
     )

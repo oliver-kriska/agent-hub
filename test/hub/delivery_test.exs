@@ -135,6 +135,17 @@ defmodule Hub.DeliveryTest do
       assert how(call.id, "answer_delivered") == [%{"how" => "inbox", "harness" => "claude"}]
     end
 
+    test "a custom harness named person_bridge still gets its answer by push" do
+      caller = attach("asker", push: true, harness: "person_bridge")
+      agent = attach("answerer", push: true, session: "amp:worker", session_from: "hook")
+      assert {_, false} = call_tool(caller, "ask", %{"to" => "answerer", "request" => "q?"})
+      assert %{"meta" => %{"kind" => "request", "call_id" => cid}} = await_event(agent)
+      id = String.to_integer(cid)
+      eventually(fn -> how(id, "delivered") != [] end)
+      assert {_, false} = call_tool(agent, "answer", %{"call_id" => id, "text" => "42"})
+      assert %{"meta" => %{"kind" => "answer", "call_id" => ^cid}} = await_event(caller)
+    end
+
     test "an answer taken by the waiting ask" do
       a = attach("asker", harness: "claude")
       b = attach("answerer", push: true, harness: "amp")
