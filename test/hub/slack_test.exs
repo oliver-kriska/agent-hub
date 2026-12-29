@@ -543,6 +543,8 @@ defmodule Hub.SlackTest do
     assert_receive {:post, %{"ts" => root}}, 2000
     assert_receive {:edited, ^root}, 2000
     reach("all")
+    # Slack accepts the edit before the worker commits the reply cutoff.
+    assert %{"current" => true} = command("check", %{"call_id" => id})
     stop_supervised!(Slack)
     StandIn.reply(nil, root, "existing thread")
     Agent.update(StandIn, &%{&1 | fault: :partial})
