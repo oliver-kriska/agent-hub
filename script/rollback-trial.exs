@@ -152,7 +152,9 @@ defmodule Hub.RollbackTrial do
     restore(c.db, db)
     assert probes(db) == [1]
     # Control: exactly the same partial state with the marker is handled safely.
-    refute fail_upgrade(c, 3) =~ "first put back the copy from before"
+    assert fail_upgrade(c, 3) =~
+             "Restore only a copy that has your calls and opens with the older version"
+
     line = fail_upgrade(%{c | db: db}, 3)
     assert probes(db) == [1, 2]
     [partial] = Path.wildcard(db <> ".*.bak")
@@ -163,9 +165,9 @@ defmodule Hub.RollbackTrial do
       archive_eval(c, "{:error, reason} = Hub.Release.migrate_at_start(); IO.puts(reason)")
 
     assert refusal =~ "migration(s) #{@base + 1}"
-    assert line =~ "snapshot before this start: #{partial}"
-    assert line =~ "Restore only a copy that has your calls and opens with the older version"
-    refute line =~ "first put back the copy from before"
+    assert line =~ "copy #{partial} to #{db}"
+    assert line =~ "If that version refuses it, an earlier upgrade had already changed it"
+    assert line =~ "#{db}.*.bak or #{db}.before-*"
   end
 
   @tag old: "0.1.21"
@@ -182,7 +184,7 @@ defmodule Hub.RollbackTrial do
     line = refuse_older_schema(c)
     assert line =~ "migration(s) #{@base + 1}"
     assert line =~ "Rollback candidates: #{other}, made "
-    refute line =~ "put back the copy from before the upgrade, #{other},"
+    assert line =~ "It may be from another ledger"
   end
 
   @tag old: "0.1.21"
@@ -208,7 +210,8 @@ defmodule Hub.RollbackTrial do
                migrations: [c.shipped]
              )
 
-    assert line =~ "Restore only a copy that has your calls and opens with the older version"
+    assert line =~ "first check that the copy holds the calls you expect"
+    assert line =~ "omits calls made after its copy time"
     line
   end
 

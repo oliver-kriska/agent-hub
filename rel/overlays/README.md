@@ -77,6 +77,22 @@ DATA="${HUB_HOME:-$HOME/Library/Application Support/agent-hub}"
 BACKUP="$DATA/hub.db.$OLD-<its short commit>.bak"
 ```
 
+Check the last ten calls. Then try the old build on a private duplicate without starting a listener. Continue only if the calls match and the check succeeds:
+
+```sh
+sqlite3 -readonly "$BACKUP" 'SELECT id, from_name, to_name, status FROM hub_calls ORDER BY id DESC LIMIT 10;'
+```
+
+```sh
+(
+  set -e
+  trial=$(mktemp -d)
+  trap 'rm -rf "$trial"' EXIT
+  cp "$BACKUP" "$trial/hub.db"
+  HUB_HOME="$trial" "agent-hub-$OLD/bin/hubd" eval 'Application.load(:hub); {:ok, _} = Application.ensure_all_started(:ecto_sqlite3); :ok = Hub.Release.migrate_at_start()'
+)
+```
+
 With the hub stopped, preserve the upgraded ledger and its sidecars. Move the backup out of its automatic name: releases through 0.1.22 can remove older copies when they migrate. Newer releases keep every distinct copy. Check their calls before removing any by hand.
 
 ```sh

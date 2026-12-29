@@ -154,10 +154,8 @@ defmodule Hub.Release do
     db |> Path.dirname() |> mkdir_private!()
     private_db!(db)
 
-    with :ok <- openable(db, build),
-         :ok <- migrate_as(repo, db, build, paths) do
-      private_db!(db)
-      record_build(db, build, opts[:write_record] || (&write_record!/2))
+    with :ok <- openable(db, build) do
+      migrate_as(repo, db, build, paths, opts[:write_record] || (&write_record!/2))
     end
   end
 
@@ -185,7 +183,7 @@ defmodule Hub.Release do
     end
   end
 
-  defp migrate_as(repo, db, build, paths) do
+  defp migrate_as(repo, db, build, paths, write) do
     # Its own instance, not the app's Hub.Repo (not started yet; in tests, sandboxed).
     {:ok, pid} =
       repo.start_link(
@@ -204,6 +202,12 @@ defmodule Hub.Release do
       unknown = for {:up, version, @missing} <- statuses, do: version
       pending = for {:down, version, _} <- statuses, do: version
 
+      # A stop after removing the marker must never leave the old build naming the new schema.
+      finish = fn rows ->
+        private_db!(db)
+        with :ok <- record_build(db, build, write), do: finished(db, build, rows)
+      end
+
       cond do
         unknown != [] ->
           {:error,
@@ -215,19 +219,19 @@ defmodule Hub.Release do
              "`hub import-ledger --from DIR` with DIR that folder, before this hub starts."}
 
         pending == [] ->
-          finished(db, build, fn -> rows_of(repo) end)
+          finish.(fn -> rows_of(repo) end)
 
         # a new database: nothing in it to keep, and one line instead of every migration's
         not Enum.any?(statuses, &match?({:up, _, _}, &1)) ->
           with :ok <- run_or_say(repo, pid, paths, db, build, pending, nil),
                # one left by the database that was here before: this one has none of its rows
-               :ok <- finished(db, build, fn -> [] end),
+               :ok <- finish.(fn -> [] end),
                do: Logger.info("hubd: created the database at #{db}")
 
         true ->
           with {:ok, way, earlier} <- backup(repo, db, build, statuses),
                :ok <- run_or_say(repo, pid, paths, db, build, earlier ++ pending, way),
-               do: finished(db, build, fn -> rows_of(repo) end)
+               do: finish.(fn -> rows_of(repo) end)
       end
     after
       repo.put_dynamic_repo(previous)
@@ -382,8 +386,14 @@ defmodule Hub.Release do
           "no migration had run on it before: remove #{db} (with its -wal and -shm) to start over"
 
         # not "the version before can": an upgrade by hand may have stopped half way before this
-        {{_, copy}, []} ->
+        {{:clean, copy}, []} ->
           "a version that could start on it before still can; a copy from before is #{copy}"
+
+        {{:clean, copy}, _} ->
+          "to run the previous version again, move #{db} and its -wal and -shm to another " <>
+            "folder, copy #{copy} to #{db}, then start that version. The copy is the database " <>
+            "as it was just before this start, with all its calls. If that version refuses it, " <>
+            "an earlier upgrade had already changed it: look at #{db}.*.bak or #{db}.before-*"
 
         _ ->
           snapshot(way, db)
@@ -397,16 +407,13 @@ defmodule Hub.Release do
       case how do
         {:retry, path} -> "; earlier candidate: #{path}"
         {:late, path} -> "; the earlier copy at #{path} is gone or was replaced"
-        :unsure -> "; look for earlier copies at #{db}.*.bak"
+        :unsure -> "; look for earlier copies at #{db}.*.bak or #{db}.before-*"
         :clean -> ""
       end
 
-    "snapshot before this start: #{copy}#{earlier}. #{restore_advice(db)}"
-  end
-
-  defp restore_advice(db) do
-    "Restore only a copy that has your calls and opens with the older version. " <>
-      "Stop the hub and move #{db} and its -wal and -shm aside before restoring"
+    "snapshot before this start: #{copy}#{earlier}. " <>
+      "Restore only a copy that has your calls and opens with the older version. " <>
+      "Move #{db} and its -wal and -shm to another folder before restoring"
   end
 
   # The build that last ran the database, as a file-name part; else its newest migration.
@@ -442,11 +449,14 @@ defmodule Hub.Release do
 
     candidates =
       case mine do
-        [] -> "Look for copies from before the upgrade at #{db}.*.bak"
+        [] -> "Look for copies from before the upgrade at #{db}.*.bak or #{db}.before-*"
         _ -> "Rollback candidates: " <> Enum.map_join(mine, "; ", &"#{&1}, made #{made(&1)}")
       end
 
-    "#{candidates}. #{restore_advice(db)}"
+    "#{candidates}. To go back to before the upgrade on this version, first check that the " <>
+      "copy holds the calls you expect. It may be from another ledger and omits calls made " <>
+      "after its copy time. Move #{db} and its -wal and -shm to another folder, copy the " <>
+      "chosen file to #{db}, then start this version again"
   end
 
   # The copies named for a build, the newest first.
@@ -575,6 +585,19 @@ defmodule Hub.Release do
 
   # A copy of a database that may hold a part of an upgrade: kept, and not called clean.
   defp as_it_is(repo, db, build, marked, dest, rows, apart, way) do
+    # An out-of-order migration doesn't advance the highest version. Leave the clean
+    # name alone and compare subsequent retries against the same dated snapshot.
+    dest =
+      if dest == marked.copy do
+        prefix = String.replace_suffix(dest, ".bak", ".")
+
+        if marked.late != dest and String.starts_with?(marked.late || "", prefix),
+          do: marked.late,
+          else: free(prefix <> made(db, "%Y%m%d-%H%M%S"), ".bak")
+      else
+        dest
+      end
+
     aside(dest)
     announce(db, dest)
     said = vacuum_into!(repo, db, dest, rows, dest in apart)
@@ -659,7 +682,7 @@ defmodule Hub.Release do
     end
   end
 
-  # `hub.db.upgrading`: which copy is the one to go back to, and what the database was then.
+  # `hub.db.upgrading`: the earlier candidate and what the database was then.
   # Written before the first migration of an upgrade, gone once they have all worked. Without it
   # nothing is migrated. A line each: the clean copy's name ("-": not known); a copy made since
   # ("-": none); the time (UTC, as Ecto's rows have it); the build recorded then; and each
@@ -774,8 +797,10 @@ defmodule Hub.Release do
 
   defp unfinished(path), do: dated(path, ".unfinished.bak")
 
-  defp dated(path, suffix),
-    do: free(String.replace_suffix(path, ".bak", made(path, ".%Y%m%d-%H%M%S")), suffix)
+  defp dated(path, suffix) do
+    base = String.replace(path, ~r/(\.\d{8}-\d{6}(-\d+)?)?\.bak\z/, "")
+    free(base <> made(path, ".%Y%m%d-%H%M%S"), suffix)
+  end
 
   defp mtime(path) do
     case File.stat(path, time: :posix) do

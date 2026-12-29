@@ -3008,7 +3008,7 @@ Upgrades and uninstalls leave the folder in place.
 | In the data folder | What it is |
 | --- | --- |
 | `hub.db` (with `-wal` and `-shm`) | the SQLite ledger, including every call and answer (0600) |
-| `hub.db.build` | the last build that started on this schema, used to name upgrade backups. A successful manual schema change clears it until the next successful start. |
+| `hub.db.build` | the last build that ran the database, used to name upgrade backups. A successful manual schema change clears it until the next successful start. |
 | `hub.sock` | the Unix socket clients connect to (0600) |
 | `hub/names/` | the name secrets |
 | `hub/held/` | items Claude Code hooks kept |
@@ -3084,8 +3084,9 @@ grep "the last day" "$HOME/Library/Application Support/agent-hub/logs/hub.log"
 
   When the hub detects that you replaced a database after an unfinished upgrade, it sets the
   earlier copies aside as `hub.db.<build>.<date>-<time>.unfinished.bak` and logs their names
-  (0.1.18 and older do not). This can also happen when you restore the original copy or go
-  back after the first migration failed. Check the calls even then. If a copy cannot be
+  (0.1.18 and older do not). This can also happen when you restore the original copy or
+  go back after a kill, lock or timeout before the first migration completed. Check the
+  calls even then. If a copy cannot be
   renamed, the hub does not start and says which file to move.
 
   The hub logs a line with the size before it copies: a large ledger can take a while, and the
@@ -3433,13 +3434,20 @@ migration, the version before it, here 0.2.0, started on the same data folder af
 upgrade exits 1 with this (your home folder written out in full):
 
 ```text
-hubd: not starting: the database ~/Library/Application Support/agent-hub/hub.db has migration(s) 20261211090000 that this build (agent-hub 0.2.0 (commit 3504bf1…)) does not have. If a newer version used it, start that version again. Rollback candidates: ~/Library/Application Support/agent-hub/hub.db.0.2.0-3504bf1.bak, made 2026-12-11 09:30. Restore only a copy that has your calls and opens with the older version. Stop the hub and move ~/Library/Application Support/agent-hub/hub.db and its -wal and -shm aside before restoring. If it is a database of chief from before the hub was a project of its own, bring its ledger into a new one instead: move its data folder (~/Library/Application Support/agent-hub) aside, then run `hub import-ledger --from DIR` with DIR that folder, before this hub starts.
+hubd: not starting: the database ~/Library/Application Support/agent-hub/hub.db has migration(s) 20261211090000 that this build (agent-hub 0.2.0 (commit 3504bf1…)) does not have. If a newer version used it, start that version again. Rollback candidates: ~/Library/Application Support/agent-hub/hub.db.0.2.0-3504bf1.bak, made 2026-12-11 09:30. To go back to before the upgrade on this version, first check that the copy holds the calls you expect. It may be from another ledger and omits calls made after its copy time. Move ~/Library/Application Support/agent-hub/hub.db and its -wal and -shm to another folder, copy the chosen file to ~/Library/Application Support/agent-hub/hub.db, then start this version again. If it is a database of chief from before the hub was a project of its own, bring its ledger into a new one instead: move its data folder (~/Library/Application Support/agent-hub) aside, then run `hub import-ledger --from DIR` with DIR that folder, before this hub starts.
 ```
 
 The line lists copies named for this build whose migrations it knows, newest first. If none
-match, it says where to look (`hub.db.*.bak`). Even a single match can belong to a different
-ledger. Check the calls and try a duplicate in a separate data folder with the older version
-before restoring. Do this even if an older release tells you to put back a particular file.
+match, look at both `hub.db.*.bak` and `hub.db.before-*`. Even a single match can belong to
+a different ledger. Set `BACKUP` to the path of the copy and check the last ten calls:
+
+```sh
+sqlite3 -readonly "$BACKUP" 'SELECT id, from_name, to_name, status FROM hub_calls ORDER BY id DESC LIMIT 10;'
+```
+
+Try a duplicate in a separate data folder with the older version as shown in the
+[release guide](../rel/overlays/README.md#upgrade-or-go-back). Do this even if an older
+release tells you to put back a particular file.
 
 A name in a ledger belongs to whoever has its secret, and the clients keep those in `hub/names/`
 beside it. If you put a ledger into another data folder, take its `hub/names/` along: without it
