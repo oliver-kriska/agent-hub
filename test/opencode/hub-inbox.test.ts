@@ -164,6 +164,61 @@ test("only participating roots listen; idle mail starts a visible turn in the ad
   }
 })
 
+test("a committed wake survives a helper restart only if listening is still on", async () => {
+  const old = process.env.HUB_LISTEN
+  for (const mode of ["on", "off"]) {
+    const dir = mkdtempSync(join(tmpdir(), "hub-opencode-"))
+    const timer = spyOn(globalThis, "setTimeout")
+    let hooks
+    try {
+      delete process.env.HUB_LISTEN
+      const { default: { server: load } } = await plugin(dir, `
+        read cmd id || exit 1
+        if [ ! -e first ]; then
+          touch first
+          echo "wake $id"
+          exit 1
+        fi
+        touch restarted
+        while read cmd id; do [ "$cmd" = pause ] && break; done
+        echo ${mode}
+        touch checked
+        while read cmd id; do :; done
+      `)
+      const prompts: unknown[] = []
+      const session = {
+        get: async () => ({ data: { id: "ses_A", agent: "plan", model: { id: "chosen", providerID: "local" } } }),
+        status: async () => ({ data: {} }),
+        promptAsync: async input => { prompts.push(input); return {} },
+      }
+      const _client = { get: async () => ({ data: [] }) }
+      hooks = await load({ directory: dir, client: { session, _client } })
+      const stamp = () => hooks["tool.execute.before"]({ tool: "hub_ask", sessionID: "ses_A" }, { args: {} })
+      const activity = type => hooks.event({ event: { type: "session.status", properties: { sessionID: "ses_A", status: { type } } } })
+      await stamp()
+      await until(() => timer.mock.calls.some(([, ms]) => ms === 5000))
+      await stamp()
+      await until(() => existsSync(join(dir, "restarted")))
+      await activity("idle")
+      await Bun.sleep(100)
+      expect(prompts).toHaveLength(0)
+      // The next pause releases the helper's delayed folder check.
+      await activity("busy")
+      await until(() => existsSync(join(dir, "checked")))
+      await activity("idle")
+      if (mode === "on") await until(() => prompts.length > 0)
+      else await Bun.sleep(100)
+      expect(prompts).toHaveLength(mode === "on" ? 1 : 0)
+    } finally {
+      timer.mockRestore()
+      await hooks?.dispose()
+      if (old === undefined) delete process.env.HUB_LISTEN
+      else process.env.HUB_LISTEN = old
+      rmSync(dir, { recursive: true })
+    }
+  }
+})
+
 test("2.x loads the Promise plugin, stamps decoded calls and wakes only an idle root", async () => {
   const dir = mkdtempSync(join(tmpdir(), "hub-opencode-"))
   const old = process.env.HUB_LISTEN
@@ -235,10 +290,12 @@ test("2.x loads the Promise plugin, stamps decoded calls and wakes only an idle 
     permissions.pop()
     emit("form.created", { form: { id: "form1", sessionID: "ses_B" } })
     await until(() => (log().match(/pause ses_A/g) ?? []).length >= 4)
+    emit("session.execution.succeeded", { sessionID: "ses_B" })
+    await Bun.sleep(100)
     expect(log()).not.toContain("watch")
     emit("form.cancelled", { id: "form1", sessionID: "ses_B" })
     await until(() => prompts.length === 1)
-    expect(prompts).toEqual([{ sessionID: "ses_A", text: expect.stringMatching(/hub_inbox.*another agent.*never.*approval/) }])
+    expect(prompts).toEqual([{ sessionID: "ses_A", delivery: "queue", text: expect.stringMatching(/hub_inbox.*another agent.*never.*approval/) }])
     for (const [i, type] of ["session.archived", "session.revert.staged", "session.deleted"].entries()) {
       await call("ses_B")
       emit(type, { sessionID: "ses_B" })

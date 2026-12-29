@@ -766,6 +766,7 @@ defmodule Hub.AntigravityClientTest do
     {_, off} = detached(ctx, argv, [{"HUB_LISTEN", "off"}])
     assert collect(off) == {"", 0}
     {_, port} = detached(ctx, argv, [{"HUB_LISTEN", nil}])
+    assert_receive {^port, {:data, {:eol, "on"}}}, child_wait_ms()
     Port.command(port, "pause ses_A\nwatch ses_B\n")
     assert await_attach(fn -> Hub.Presence.listening_in(name, b) == "waiting" end)
     assert Hub.Presence.listening_in(name, a) == "none"

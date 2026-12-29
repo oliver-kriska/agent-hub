@@ -1313,13 +1313,19 @@ those sessions. Subagents never wake or take requests to the name.
 
 A wake starts a model turn with a visible notice to call `hub_inbox`. The notice contains
 no mail and grants no approval. The plugin uses the chat's agent and model and leaves
-permissions alone. It waits while the chat works or OpenCode has a question open in the
-project. The hub's wake limit applies, and quiet lines don't start turns. Run `hub listen off`
+permissions alone. It checks that the chat is idle first. OpenCode 1.17 checks open
+questions across the project. On 2.x the plugin checks this chat and waits for questions
+it saw open in other chats. It can miss one already open when the plugin started.
+
+On 2.x the notice queues behind work that starts during the check. A revert staged
+between that check and the prompt can still take effect when OpenCode accepts the prompt.
+The hub's wake limit applies, and quiet lines don't start turns. Run `hub listen off`
 in the project or start OpenCode with `HUB_LISTEN=off` to disable wakes. If a turn fails,
 check `hub_inbox`: the plugin doesn't resubmit a prompt that may have reached OpenCode.
 
 If the listener stops, OpenCode retries after 5 seconds. Repeated failed starts stretch
-the delay to at most a minute. Calling a hub tool retries immediately.
+the delay to at most a minute. Calling a hub tool retries immediately. A notice waiting
+for an idle chat survives a listener restart if listening is still on.
 
 The server's entry has `"timeout": 630000`, in milliseconds. Both versions then allow 630 seconds
 for a hub wait of up to 600 seconds. Without it, OpenCode 1.17 ends a tool call after 60 seconds

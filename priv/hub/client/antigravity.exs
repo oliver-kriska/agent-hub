@@ -419,7 +419,7 @@ defmodule HubMcpRouted do
          nil <- HubCli.socket_path_error(socket),
          false <- System.get_env("HUB_LISTEN") == "off" do
       plan = explicit |> HubName.plan(:mcp, chain: chain, harness: "opencode") |> HubName.settle(socket)
-      send(self(), :check)
+      send(self(), :starting)
       oc_loop(%{socket: socket, folder: File.cwd!(), agent: agent, plan: plan, chats: %{}})
     else
       _ -> :ok
@@ -450,10 +450,12 @@ defmodule HubMcpRouted do
   defp oc_loop(state) do
     receive do
       :eof -> :ok
-      :check ->
+      check when check in [:starting, :check] ->
         if ListenOff.why_off(state.socket, state.folder) do
           oc_off(state)
         else
+          # The plugin may have a wake from a previous helper that it has not submitted.
+          if check == :starting, do: IO.puts("on")
           Process.send_after(self(), :check, 2_000)
           oc_loop(state)
         end

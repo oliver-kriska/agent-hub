@@ -26,7 +26,7 @@ type Chat = {
   id: string
   busy: boolean
   check: number
-  pending: boolean
+  pending: boolean | "restoring"
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -59,7 +59,9 @@ function inbox(directory: string, host: {
     child.once("close", () => {
       if (listener !== child) return
       listener = undefined
-      for (const chat of sessions.values()) chat.pending = false
+      // Hub has counted a wake already. Wait for the next helper's folder check
+      // before submitting it. A prompt we tried to send is no longer pending.
+      for (const chat of sessions.values()) if (chat.pending) chat.pending = "restoring"
       // A healthy wait can be silent for hours. Back off only on short-lived starts.
       if (performance.now() - started >= 5000) retryMs = 5000
       retry = setTimeout(start, retryMs)
@@ -67,6 +69,14 @@ function inbox(directory: string, host: {
     })
     createInterface({ input: child.stdout }).on("line", line => {
       if (listener !== child) return
+      if (line === "on") {
+        for (const chat of sessions.values()) {
+          if (chat.pending !== "restoring") continue
+          chat.pending = true
+          schedule(chat)
+        }
+        return
+      }
       if (line === "off") {
         retryMs = 5000
         for (const chat of sessions.values()) {
@@ -107,6 +117,7 @@ function inbox(directory: string, host: {
       send("pause", chat.id)
       return
     }
+    if (chat.pending === "restoring") return
     // OpenCode publishes idle just before clearing its status map.
     chat.timer = setTimeout(() => void checkIdle(chat, check, confirm), delay)
   }
@@ -235,7 +246,7 @@ async function setup(ctx: PluginV2.Context) {
       ])
       return Array.isArray(permissions) && !permissions.length && Array.isArray(forms) && !forms.length
     },
-    prompt: ({ id }) => ctx.session.prompt({ sessionID: id, text }),
+    prompt: ({ id }) => ctx.session.prompt({ sessionID: id, text, delivery: "queue" }),
   })
   // In 2.x execute.before runs before schema decoding, which can strip private keys.
   // Wrap the decoded MCP call instead, keeping its permission check and context.
@@ -263,7 +274,8 @@ async function setup(ctx: PluginV2.Context) {
       switch (type) {
         case "session.deleted": case "session.archived": case "session.revert.staged": state.drop(data.sessionID); break
         case "permission.asked": case "permission.replied": state.question(data); break
-        case "form.created": state.question(data.form); break
+        // A standalone form outlives its turn. Only reply or cancellation settles it.
+        case "form.created": state.question({ id: data.form.id }); break
         case "form.replied": case "form.cancelled": state.question({ requestID: data.id }); break
         default: state.activity(data.sessionID, type === "session.execution.started")
       }
