@@ -121,7 +121,7 @@ keep every other byte. Setup rewrites Antigravity's JSON in a plain layout.
 
 A name is created the first time a session uses it with a named command other than `agents`,
 `whoami`, `status`, `asked` and `channel`, or starts the MCP server
-with it. Commands that take no name (`tail`, `held`, `stats`, `channels`, `export`, `listen`,
+with it. Commands that take no name (`tail`, `watch`, `held`, `stats`, `channels`, `export`, `listen`,
 `doctor`, `setup`, `stop`, `import-ledger`) never create one either. From then on it belongs to
 that session, and a
 secret for it is kept in `hub/names/` in the data directory. From a plain shell, `whoami`,
@@ -2519,6 +2519,35 @@ part). A wait that ends with no answer says when its call is held. An `ask` to s
 not end at a hold. A session only holds a call it has as a session; a hub-run Amp or Codex
 turn cannot hold. A caller on another machine is not told: `hub held` on the holding
 session's machine shows it.
+
+## Who waits for whom: `hub watch`
+
+```sh
+hub watch
+hub watch --interval 5
+hub watch --once
+```
+
+The top table lists every open call on this hub, oldest first. `Age` starts when the caller
+asked. `News` is the age of the latest progress line. With no progress, it shows `-` and
+the last column shows the request's first nonblank line instead. Both previews have the
+same 96-character limit as `hub status`. `!` marks 30 minutes or more since progress, or
+since the request if there is none. For a `held` call, see `hub held` for the question.
+
+Below are the connected local sessions. `Listening` says whether requests arrive by `push`,
+through a `waiting` listener or neither (`none`). Sessions sharing a name have a short
+suffix. `Last seen` belongs to the name, so they share that time. A name with only
+unnumbered connections has one row.
+
+The screen refreshes every two seconds. `--interval` takes whole seconds starting at 1.
+Resize to see more rows or longer lines. `+N more` counts the rows that did not fit.
+Press `q` or Ctrl-C to quit. `--once` or a pipe prints one plain frame and exits with
+status 0. With output redirected, the frame includes every row. If the hub stops answering,
+the screen says so and tries again on the next refresh. It never starts a hub.
+
+Like `hub tail`, the view is available to anyone who can connect to the local hub socket.
+It takes no name, registers no session, wakes nobody and marks no mail as seen. There are
+no controls for changing a call.
 
 ## Is the hub working: `hub stats`
 

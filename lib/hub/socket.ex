@@ -2091,6 +2091,7 @@ defmodule Hub.Conn do
   end
 
   defp handle_msg(%{"type" => "tail"} = msg, %{mode: nil} = state), do: start_tail(msg, state)
+  defp handle_msg(%{"type" => "watch"}, %{mode: nil} = state), do: watch(state)
   defp handle_msg(%{"type" => "held"}, %{mode: nil} = state), do: held_list(state)
   defp handle_msg(%{"type" => "online"}, %{mode: nil} = state), do: online_list(state)
   defp handle_msg(%{"type" => "stats"} = msg, %{mode: nil} = state), do: stats(msg, state)
@@ -2109,6 +2110,16 @@ defmodule Hub.Conn do
   # does not know this message" (an older one), so they stay, `hello` included.
   defp handle_msg(_msg, %{mode: nil} = state), do: reject(state, "hello or attach first")
   defp handle_msg(_msg, state), do: state
+
+  # Like tail, available to any reader of the local socket. Never attach or take mail.
+  defp watch(state) do
+    write(state.sock, Hub.Tools.watch())
+    :gen_tcp.close(state.sock)
+    nil
+  rescue
+    _ in [DBConnection.ConnectionError, Exqlite.Error] ->
+      reject(state, "hub error reading its ledger" <> @retry)
+  end
 
   # ---------------------------------------------------------------- held
 

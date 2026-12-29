@@ -75,6 +75,10 @@
 #                         (for people: reads along what agents say through the hub, one line per
 #                          event, then live; '#CHANNEL' or --channel: that channel's posts only;
 #                          read-only, takes no name; Ctrl-C ends it)
+#   hub.exs watch [--interval SECONDS] [--once]
+#                         (for people: all open calls, latest progress and connected sessions;
+#                          read-only, takes no name. Refresh every 2 seconds by default; q or
+#                          Ctrl-C quits. --once or a pipe prints one plain screen and exits.)
 #   hub.exs held [--json]   (for people: every call held now for a person's decision, oldest
 #                         first, with the session that holds it; read-only, takes no name)
 #   hub.exs stats [--days N | --since TIME] [--older MIN] [--attempts N] [--overdue MIN]
@@ -228,6 +232,7 @@ defmodule HubCli do
     help: :boolean, version: :boolean, dry_run: :boolean,
     # tail
     lines: :integer, after: :integer, follow: :boolean, name: :string, call: :integer,
+    interval: :integer, once: :boolean,
     channel: :string, full: :boolean, json: :boolean, all: :boolean, timeline: :boolean,
     # `agents --block ID`: the names with a session from that Rex pane (`HubBlock`)
     block: :string,
@@ -301,6 +306,10 @@ defmodule HubCli do
         bad_usage("unknown or malformed option(s): " <> Enum.map_join(invalid, ", ", &invalid_text/1) <>
                     Enum.map_join(invalid, &option_hint/1) <> "; text that starts with - goes after --")
       why = args_error(args, opts) -> bad_usage(why)
+      (opts[:interval] != nil or opts[:once] != nil) and args != ["watch"] ->
+        bad_usage("--interval and --once are options of watch only")
+      opts[:interval] != nil and opts[:interval] not in 1..4_294_967 ->
+        bad_usage("watch --interval takes a whole number of seconds from 1 to 4294967")
       match?(["person", "add", _], args) ->
         if Keyword.drop(opts, [:socket, :dry_run]) != [] or opts[:dry_run] == false,
           do: bad_usage("person add takes only NAME and an optional --dry-run")
@@ -353,6 +362,7 @@ defmodule HubCli do
           else: HubMcp.main(socket, HubName.plan(explicit, :mcp, opts), opts)
       # takes no name: neither --as nor the pane's is looked up
       args == ["tail"] -> preload(); Tail.run(socket, opts)
+      args == ["watch"] -> HubWatch.run(socket, opts)
       args == ["held"] -> HeldList.run(socket, opts)
       args == ["stats"] -> HubStats.run(socket, opts)
       match?(["listen" | _], args) -> ListenOff.run(socket, tl(args))
@@ -629,7 +639,7 @@ defmodule HubCli do
 
   @arity %{"agents" => 0, "whoami" => 0, "inbox" => 0, "next" => 0, "mcp" => 0, "ask" => 2,
            "answer" => 2, "progress" => 2, "hold" => 2, "note" => 2, "say" => 2, "cancel" => 1, "status" => 1, "tail" => 0,
-           "held" => 0, "asked" => 0, "stats" => 0, "post" => 2, "channel" => 1, "channels" => 0, "export" => 1,
+           "held" => 0, "asked" => 0, "stats" => 0, "watch" => 0, "post" => 2, "channel" => 1, "channels" => 0, "export" => 1,
            "wait-hook" => 0, "doctor" => 0, "person" => 2}
 
   @doc false
@@ -1263,6 +1273,17 @@ defmodule HubCli do
       case connect(socket) do
         {:ok, sock} -> sock
         {:error, _} -> connect_again(socket, until)
+      end
+    end
+  end
+
+  # Watch retries on its next tick. Do not exit or wait a minute on a stalled hub.
+  def read_query(socket, %{"type" => "watch"} = line) do
+    with {:ok, sock} <- connect(socket) do
+      try do
+        with nil <- trust_error(socket), :ok <- send_line(sock, line), do: recv(sock, 2_000)
+      after
+        :gen_tcp.close(sock)
       end
     end
   end

@@ -153,6 +153,7 @@ The same request is still waiting across the restart. Answer it as above and `st
 | `hub --as NAME asked` | List open questions without taking delivery |
 | `hub say TO "note"` | Send a message that needs no answer (agents use the `tell` MCP tool) |
 | `hub tail` | Stream live switchboard traffic across sessions |
+| `hub watch` | See who waits for whom, latest progress and connected sessions. Read only. `--once` prints one screen. |
 | `hub held` | List calls paused for a human decision |
 | `hub doctor` | Check the socket, versions and hooks, and warn if the hub runs inside an agent session (read-only) |
 | `hub stats` | See usage, all-time totals and what needs attention on one screen. `--full` shows every number, `--by day`, `--by name`, `--by harness` or `--by problem` one table; `--share` gives numbers without names to show to others |

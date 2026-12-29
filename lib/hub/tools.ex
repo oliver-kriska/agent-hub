@@ -1704,6 +1704,72 @@ defmodule Hub.Tools do
     |> String.slice(0, 96)
   end
 
+  @doc "A local watch frame. Like status without an id, but for every name, oldest first."
+  def watch do
+    now = DateTime.utc_now()
+    age = fn at -> if at, do: max(0, DateTime.diff(now, at)) end
+
+    open =
+      Hub.repo().all(
+        from c in Call,
+          where: c.status in ^Call.open_statuses(),
+          order_by: c.id,
+          select: map(c, [:id, :from_name, :to_name, :status, :held_at, :inserted_at, :body])
+      )
+
+    progress =
+      latest_updates(open, dynamic([e], e.kind == "progress"))
+      |> Map.new(fn {id, _, at, text} -> {id, %{age_s: age.(at), text: text}} end)
+
+    calls =
+      for c <- open do
+        %{
+          call_id: c.id,
+          from: c.from_name,
+          to: c.to_name,
+          state: if(c.held_at, do: "held", else: c.status),
+          age_s: age.(c.inserted_at),
+          request: first_line(c.body),
+          progress: progress[c.id]
+        }
+      end
+
+    # last_seen_at belongs to the name. As in agents, group connections by session
+    # number, or show the name once if none of its connections has a number.
+    names = Hub.Presence.online_names()
+
+    sessions =
+      from(e in Endpoint,
+        where: e.name in ^names,
+        order_by: e.name,
+        select: {e.name, e.harness, e.last_seen_at}
+      )
+      |> Hub.repo().all()
+      |> Enum.flat_map(fn {name, harness, seen} ->
+        row = %{name: name, harness: harness, last_seen_s: age.(seen)}
+
+        case Hub.Presence.sessions(name) do
+          %{sessions: [], unnumbered: 0} ->
+            []
+
+          %{sessions: []} ->
+            [Map.put(row, :listening, Hub.Presence.listening(name))]
+
+          %{sessions: sessions} ->
+            shorts =
+              if length(sessions) > 1, do: Hub.shorts(Enum.map(sessions, & &1.number)), else: %{}
+
+            for s <- sessions do
+              %{row | harness: hd(String.split(s.number, ":", parts: 2))}
+              |> Map.put(:listening, s.listening)
+              |> maybe_put(:short, shorts[s.number])
+            end
+        end
+      end)
+
+    %{type: "watch", build: Hub.Build.current(), calls: calls, sessions: sessions}
+  end
+
   defp open_calls(name) do
     open = from(c in Call, where: c.from_name == ^name and c.status in ^Call.open_statuses())
 

@@ -920,6 +920,168 @@ defmodule AgentList do
   defp left_out(n), do: "\n#{n} more, offline and not seen for a day, left out (--all lists them)"
 end
 
+defmodule HubWatch do
+  @moduledoc false
+
+  def run(socket, opts) do
+    if why = HubCli.socket_path_error(socket), do: HubCli.die(why)
+    interval = opts[:interval] || 2
+    tty = :io.getopts()
+
+    if opts[:once] || tty[:terminal] != true || tty[:stdin] != true do
+      {width, height} = if tty[:stdout] == true, do: size(), else: {120, :all}
+      IO.puts(frame(snapshot(socket), width, height, "Read only   ·   ! quiet for 30m"))
+    else
+      HubCli.preload()
+      :ok = :shell.start_interactive({:noshell, :raw})
+
+      try do
+        # OTP's raw mode still lets the kernel deliver Ctrl-C as SIGINT. Read it
+        # as a key instead, so it takes the same way out as q, through after.
+        port = Port.open({:spawn_executable, "/bin/stty"}, [:nouse_stdio, :exit_status, args: ["-isig"]])
+        receive do
+          {^port, {:exit_status, 0}} -> :ok
+          {^port, {:exit_status, _}} -> raise "cannot set terminal input mode"
+        end
+
+        screen = self()
+        spawn_link(fn -> keys(screen) end)
+        spawn_link(HubCli.child(fn -> poll(screen, socket, interval * 1000) end))
+        IO.write("\e[?1049h\e[?25l")
+        display(nil, nil, "q or Ctrl-C to quit  ·  every #{interval}s  ·  read only  ·  ! quiet for 30m")
+      after
+        :shell.start_interactive({:noshell, :cooked})
+        IO.write("\e[?25h\e[?1049l")
+      end
+    end
+  end
+
+  defp keys(screen) do
+    case IO.getn("", 1) do
+      key when is_binary(key) and key not in ["q", "\x03"] -> keys(screen)
+      _ -> send(screen, :quit)
+    end
+  end
+
+  defp poll(screen, socket, interval) do
+    send(screen, {:snapshot, snapshot(socket)})
+    Process.sleep(interval)
+    poll(screen, socket, interval)
+  end
+
+  defp snapshot(socket) do
+    case HubCli.read_query(socket, %{"type" => "watch"}) do
+      {:ok, %{"type" => "watch"} = data} -> data
+      {:ok, %{"reason" => "hello or attach first"}} -> "This hub predates watch. Restart it on the new version."
+      why when is_binary(why) -> "Cannot trust the hub socket: " <> why
+      _ -> "Hub unavailable."
+    end
+  end
+
+  defp size do
+    width = case :io.columns() do {:ok, w} when w > 0 -> w; _ -> 120 end
+    height = case :io.rows() do {:ok, h} when h > 0 -> h; _ -> :all end
+    {width, height}
+  end
+
+  # Resizing redraws the last snapshot without asking the hub again.
+  defp display(data, previous, foot) do
+    {width, height} = current = size()
+    if data && current != previous do
+      page = frame(data, width, height, foot) |> String.replace("\n", "\r\n")
+      IO.write(["\e[H\e[2J", page])
+    end
+
+    receive do
+      :quit -> :ok
+      {:snapshot, next} -> display(next, nil, foot)
+    after
+      250 -> display(data, current, foot)
+    end
+  end
+
+  @doc false
+  def frame(data, width, height, foot) do
+    lines = if is_binary(data), do: [clean(data)], else: tables(data, width, height)
+    visible = if height == 1, do: lines, else: lines ++ [foot]
+    Enum.map_join(visible, "\n", &fit(&1, width))
+  end
+
+  defp tables(%{"build" => build, "calls" => calls, "sessions" => sessions}, width, height) do
+    version = clean(build) |> String.split(" (commit", parts: 2) |> hd()
+    time = :calendar.local_time() |> elem(1) |> Time.from_erl!()
+    head = "#{version}   #{time}   Open calls: #{length(calls)}   Sessions: #{length(sessions)}"
+    gap = if height == :all or height >= 12, do: [""], else: []
+    room = if height == :all, do: length(calls) + length(sessions) + 2, else: height - 4 - 3 * length(gap)
+
+    if room < 2 do
+      ["#{length(calls)} open, #{length(sessions)} sessions. Enlarge the terminal."]
+    else
+      # Leave up to a third for sessions when the calls would fill the screen.
+      reserved = min(max(1, length(sessions)), max(1, div(room, 3)))
+      n = min(max(1, length(calls)), room - reserved)
+      id = max(4, String.length(to_string(get_in(List.last(calls), ["call_id"]))))
+      longest = Enum.reduce(calls, 8, fn c, len -> max(len, max(columns(c["from"]), columns(c["to"]))) end)
+      name = min(longest, max(4, div(width - id - 25, 4)))
+      widths = [id, name, 1, name, 9, 5, 5]
+      titles = row(["ID", "From", "→", "To", "State", "Age", "News", "Progress or request"], widths)
+      call_rows = rows(calls, n, "No open calls", fn c ->
+        p = c["progress"]
+        quiet = if p, do: p["age_s"], else: c["age_s"]
+        news = cond do
+          quiet >= 1800 -> "!" <> age(quiet)
+          p -> age(quiet)
+          true -> "-"
+        end
+        text = if p, do: p["text"], else: c["request"]
+        row([c["call_id"], c["from"], "→", c["to"], c["state"], age(c["age_s"]), news, text], widths)
+      end)
+
+      cols = [max(7, min(28, width - 32)), 11, 9]
+      labels = row(["Session", "Harness", "Listening", "Last seen"], cols)
+      session_rows = rows(sessions, room - n, "No connected sessions", fn s ->
+        who = if s["short"], do: s["name"] <> "/" <> s["short"], else: s["name"]
+        row([who, s["harness"], s["listening"], age(s["last_seen_s"])], cols)
+      end)
+
+      [head] ++ gap ++ [titles] ++ call_rows ++ gap ++ [labels] ++ session_rows ++ gap
+    end
+  end
+
+  defp rows([], _, empty, _), do: [empty]
+  defp rows(items, room, _, render) when length(items) <= room, do: Enum.map(items, render)
+  defp rows(items, room, _, render) do
+    Enum.map(Enum.take(items, room - 1), render) ++ ["+#{length(items) - room + 1} more"]
+  end
+
+  defp age(nil), do: "-"
+  defp age(s) when s < 60, do: "#{s}s"
+  defp age(s) when s < 3600, do: "#{div(s, 60)}m"
+  defp age(s) when s < 86400, do: "#{div(s, 3600)}h"
+  defp age(s), do: "#{div(s, 86400)}d"
+
+  defp row([text], []), do: clean(text)
+  defp row([value | rest], [width | widths]) do
+    text = fit(clean(value), width)
+    text <> String.duplicate(" ", width - columns(text) + 1) <> row(rest, widths)
+  end
+
+  defp clean(nil), do: "-"
+  defp clean(v), do: v |> to_string() |> Tail.clean() |> String.replace(~r/\s+/u, " ")
+  defp columns(s), do: :shell.prompt_width(s, :unicode)
+  defp fit(text, width) do
+    if columns(text) <= width do
+      text
+    else
+      {prefix, _} = Enum.reduce_while(String.graphemes(text), {"", width - 1}, fn g, {acc, left} = state ->
+        n = columns(g)
+        if n > left, do: {:halt, state}, else: {:cont, {acc <> g, left - n}}
+      end)
+      prefix <> "…"
+    end
+  end
+end
+
 defmodule HubStats do
   @moduledoc false
   # `stats`: a read-only summary of this hub's ledger for a person, "is the hub working":

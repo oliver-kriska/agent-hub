@@ -45,7 +45,7 @@ if [ -n "$why" ]; then
       --as | --wait | --parent | --harness | --re | --replaces | --also | --session | --overdue | \
         --days | --older | --attempts | --by | --retry-for | --deadline | --description | \
         --socket | --lines | -n | --after | --name | --call | --channel | --block | --since | \
-        --until) value=1 ;;
+        --until | --interval) value=1 ;;
       -*) ;;
       antigravity-hook) echo '{}'; exit 0 ;;
       *-hook | opencode-listen) exit 0 ;;
