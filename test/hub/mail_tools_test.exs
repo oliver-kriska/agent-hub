@@ -190,6 +190,51 @@ defmodule Hub.MailToolsTest do
     assert {:error, :timeout} = recv(other, 0)
   end
 
+  test "an inbox snapshot cannot take a request another reader marked before the write" do
+    asker = attach("asker")
+    mine = attach("box", seen("claude:front-1"))
+    [{conn, _}] = Registry.lookup(Hub.Presence, "box")
+    other = attach("box", seen("claude:front-2"))
+    id = ask!(asker, "box")
+    await_dispatches()
+
+    during_read(conn, mine, %{"args" => %{}}, fn ->
+      assert [%{"call_id" => ^id}] = inbox(other)["requests"]
+      assert call(id).to_session == "claude:front-2"
+    end)
+
+    assert {text, false} = await_result(mine, "mine")
+    assert JSON.decode!(text)["requests"] == []
+  end
+
+  test "the hook cannot take an unbound request listed by the front before its ack" do
+    attach("asker")
+    mine = attach("box", seen("claude:front-1"))
+    [{conn, _}] = Registry.lookup(Hub.Presence, "box")
+    hook = attach("box", seen("claude:front-1"))
+    wait(hook, "hook", %{})
+    waits("box", 1)
+
+    {:ok, call} =
+      Hub.call(%{from: %{name: "asker", kind: "session"}, to: "box", body: "race"},
+        dispatch: :none
+      )
+
+    during_read(conn, mine, %{"front" => true, "ack" => true}, fn ->
+      Hub.dispatch_async(call.id)
+      queued_deadline(conn)
+    end)
+
+    assert {text, false} = await_result(mine, "mine")
+    assert [%{"call_id" => id}] = JSON.decode!(text)["requests"]
+    assert id == call.id
+    await_dispatches()
+    assert {:error, :timeout} = recv(hook, 0)
+    send_line(mine, %{"type" => "ack", "ref" => "mine"})
+    caught_up(mine)
+    assert call(id).to_session == "claude:front-1"
+  end
+
   test "a front read that outlasts the offer leaves the line to the hook" do
     put_hub_env(offer_timeout_ms: 100)
     attach("asker")

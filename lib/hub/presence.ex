@@ -231,9 +231,9 @@ defmodule Hub.Presence do
 
   @doc """
   Offer each item to the agent's foreground `inbox` first. If it takes the offer, skip
-  the other connections of that session, including its hook. If an item committed
-  before the first read appears in its reply, the queued offer can still reach the
-  hook too: listing an item does not count as accepting the offer.
+  the other connections of that session, including its hook. A numbered reader reserves
+  unbound requests in its initial batch. For lines and already bound requests, the
+  queued offer can still reach the hook too: listing one is not accepting the offer.
 
   Mark before the read because `offer_each/4` takes its snapshot before it queues the
   offer. A blocked read can delay the hook and other sessions of the name by up to
@@ -822,7 +822,12 @@ defmodule Hub.Presence do
         else
           # A report can move this connection while the offer waits in its mailbox.
           # Only a waiting ask goes by call id alone.
-          target = if which == :waiting, do: :waiting, else: {:session, number}
+          target =
+            cond do
+              which == :waiting -> :waiting
+              to == :bind and is_binary(number) -> {:bind, number}
+              true -> {:session, number}
+            end
 
           case offer_one(pid, event, target) do
             [how] ->

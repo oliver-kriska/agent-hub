@@ -457,8 +457,8 @@ for an hour.
 - `hub next` in a session the hook already serves prints one line saying so and exits 4
   (a loop that restarts `next` stops on 4). An `inbox --wait` of that session (MCP:
   `wait_seconds`) gets the first offer. If it takes the item, the hook skips it. But if
-  the first inbox read already lists a line or request before the offer reaches it, the
-  hook can show that same item to the session a second time.
+  the first inbox read already lists a line or a request bound to this session before
+  the offer reaches it, the hook can show that same item to the session a second time.
   On a hub older than this client it lists the inbox without waiting, as before. A `next`
   started first keeps the name: the hook finds it held and exits 0, and listens from the
   first start, compaction or turn end after that `next` has ended.
@@ -2128,6 +2128,12 @@ that asked, notes and a cancel to the session that took it, never to a later ses
 either name that has a number. A connection without a number is reached by its name, as
 before numbers existed: it can take any of the name's events, and a request it takes is
 bound to no session.
+
+While one numbered session is taking an unbound request, another's `inbox` skips it
+and its notes. `agents` still counts it until the hub records delivery. A waiting inbox
+checks again if the first handoff fails. A client that gets a batch has a minute to
+confirm it before the hub releases the reservation. A lost confirmation or a hub restart
+can still cause another delivery.
 
 To reach one of several sessions under a name, give `ask --session S` (MCP: `session`): S is
 its short from `agents` (at least 4 characters) or its number. The call goes to that session

@@ -1304,7 +1304,6 @@ defmodule Hub.Tools do
     said = if ms > 0 and args["if_idle"] in @idle_said, do: args["if_idle"]
     # before the read: a line said meanwhile is in it, or its sender finds this listener to ask
     Hub.Presence.if_idle(ep.name, number, said)
-    inbox = Hub.inbox(ep.name, number, ep.own_answers)
 
     wait = %{
       type: :any,
@@ -1313,23 +1312,29 @@ defmodule Hub.Tools do
       if_idle: said not in [nil, "withheld"]
     }
 
-    if ms > 0 do
-      case hand_over(inbox, since, ep) do
-        :nothing ->
-          reminder(inbox, since, int(args["idle_s"]), ep) || idle_line(said, inbox, since, ep) ||
-            {:wait, wait, ms, []}
+    Hub.for_inbox(ep, number, fn inbox, busy? ->
+      if ms > 0 do
+        case hand_over(inbox, since, ep, busy?) do
+          :nothing ->
+            # Two waits of one session can take the same wake-cap batch. If its
+            # other connection marks a request first, it is still new to this wait.
+            wait = %{wait | since: since || DateTime.utc_now()}
 
-        {:capped, free_in} ->
-          {:wait, Map.put(wait, :capped, free_in), ms, []}
+            reminder(inbox, since, int(args["idle_s"]), ep) || idle_line(said, inbox, since, ep) ||
+              {:wait, wait, ms, []}
 
-        handed ->
-          handed
+          {:capped, free_in} ->
+            {:wait, Map.put(wait, :capped, free_in), ms, []}
+
+          handed ->
+            handed
+        end
+      else
+        # Only enrich this projection. The very same batch goes to the delivery receipt.
+        mailbox? = ep.harness == "person" and args["mailbox"] == true
+        {:inbox, inbox_text(inbox, mailbox?), inbox}
       end
-    else
-      # Only enrich this projection. The very same batch goes to the delivery receipt.
-      mailbox? = ep.harness == "person" and args["mailbox"] == true
-      {:inbox, inbox_text(inbox, mailbox?), inbox}
-    end
+    end)
   end
 
   # `also`: further calls of the same caller this answer answers. The notes on the call that
@@ -2290,8 +2295,10 @@ defmodule Hub.Tools do
   def wait_timeout(%{type: :any, new_only: true}, _ep), do: {:reply, "nothing new", false}
 
   def wait_timeout(%{type: :any}, ep) do
-    inbox = Hub.inbox(ep.name, Hub.Numbers.of(ep), ep.own_answers)
+    Hub.for_inbox(ep, Hub.Numbers.of(ep), fn inbox, _busy? -> timed_out_inbox(inbox, ep) end)
+  end
 
+  defp timed_out_inbox(inbox, ep) do
     nothing? =
       inbox.requests == [] and inbox.answers == [] and inbox.cancelled == [] and
         Map.get(inbox, :undelivered, []) == [] and loud_lines(inbox) == [] and
@@ -2390,13 +2397,15 @@ defmodule Hub.Tools do
   # it: `{:inbox, text, batch}`, `{:capped, free_in_ms}` (nothing taken), or `:nothing` new.
   # Over the cap, an answer or a notice about the session's own calls still goes out, and the
   # batch carries what the cap held, uncounted: the session caused those itself.
-  defp hand_over(inbox, since, ep) do
+  defp hand_over(inbox, since, ep, busy?) do
     key = Hub.WakeCap.key(ep)
     inbox = Map.put(inbox, :wait_since, since)
 
     cond do
       not new?(inbox, since) ->
-        :nothing
+        # A handoff that fails need not cause another offer to this wait. Reuse the
+        # batch timer only while contended, without rearming the dispatcher's backoff.
+        if busy?, do: {:capped, 500}, else: :nothing
 
       not counted_new?(inbox, since) ->
         {:inbox, inbox_text(inbox), inbox}
@@ -2477,10 +2486,8 @@ defmodule Hub.Tools do
   An open wait's cap timer fired (`Hub.Conn`): the batch if a wake is free now and something
   new waits, `{:capped, free_in_ms}` if the cap still holds, or `:nothing` new.
   """
-  def wait_freed(wait, ep) do
-    inbox = Hub.inbox(ep.name, Hub.Numbers.of(ep), ep.own_answers)
-    hand_over(inbox, wait[:since], ep)
-  end
+  def wait_freed(wait, ep),
+    do: Hub.for_inbox(ep, Hub.Numbers.of(ep), &hand_over(&1, wait[:since], ep, &2))
 
   # The hub's one reminder per request to a session that sits idle with it (`Hub.still_open/3`),
   # as a wait's batch: which requests (`reminder_view/1`; not their texts or notes, which the

@@ -3504,7 +3504,7 @@ defmodule Hub do
         try do
           lease_and_run(call_id, now)
         after
-          if slot == :held, do: release(call_id)
+          if slot == :held, do: release(call_id, :dispatch)
         end
     end
   end
@@ -3566,8 +3566,11 @@ defmodule Hub do
     ArgumentError -> false
   end
 
-  defp release(call_id) do
-    case :ets.take(Hub.Leases, call_id) do
+  defp release(call_id, source \\ :other) do
+    slot = :ets.take(Hub.Leases, call_id)
+    if source == :dispatch, do: release_request(call_id)
+
+    case slot do
       [{_, _, true, _}] -> rearm([call_id])
       [{_, _, _, true}] -> dispatch_async(call_id)
       _ -> :ok
@@ -4635,11 +4638,9 @@ defmodule Hub do
     e -> Logger.error("hub: telling call #{call.id} not running failed: #{Exception.message(e)}")
   end
 
-  # The call's not-running slot, also from a holder that died without freeing it (a task
+  # Take a slot, also from a holder that died without freeing it (a task
   # killed by its supervisor's shutdown runs no `after`).
-  defp take_slot(slot) do
-    me = self()
-
+  defp take_slot(slot, me \\ self()) do
     :ets.insert_new(Hub.Leases, {slot, me, false, false}) or
       case :ets.lookup(Hub.Leases, slot) do
         [{_, holder, _, _}] when is_pid(holder) ->
@@ -5748,6 +5749,105 @@ defmodule Hub do
     ArgumentError -> false
   end
 
+  # A dispatch slot alone is not a handoff: even an attach with no listener starts a
+  # dispatcher that can be waiting on the very socket reading its inbox. Only a socket
+  # about to write reserves the request, on behalf of the dispatcher until its mark.
+  # The same round can go on to another connection if the first one declines.
+  @doc false
+  def reserve_offer(id, dispatcher) do
+    slot = {:taking, id}
+
+    held? =
+      match?([{_, ^dispatcher, _, _}], :ets.lookup(Hub.Leases, slot)) or
+        take_slot(slot, dispatcher)
+
+    # An offer queued past the end of its round must not leave a reservation on a
+    # long-lived sweep process. The dispatcher drops its own slot first in release/2.
+    cond do
+      not held? ->
+        false
+
+      match?([{_, ^dispatcher, _, _}], :ets.lookup(Hub.Leases, id)) ->
+        repo().exists?(unbound_requests([id]))
+
+      true ->
+        :ets.delete_object(Hub.Leases, {slot, dispatcher, false, false})
+        false
+    end
+  end
+
+  defp unbound_requests(ids),
+    do:
+      from(c in Call,
+        where: c.id in ^ids and c.status == "pending" and is_nil(c.to_session),
+        select: c.id
+      )
+
+  defp release_request(id),
+    do: :ets.delete_object(Hub.Leases, {{:taking, id}, self(), false, false})
+
+  defp taking?(id) do
+    case :ets.lookup(Hub.Leases, {:taking, id}) do
+      [{_, pid, _, _}] -> Process.alive?(pid)
+      [] -> false
+    end
+  rescue
+    ArgumentError -> false
+  end
+
+  @doc """
+  Decide what to hand over while holding unbound requests for this numbered reader.
+  Recheck the rows under the reservations: a winner may have marked and left since
+  the snapshot. Only a batch going to the socket keeps its reservations, until the
+  write or its confirmation (`release_inbox/1`). Never hold a database lock over I/O.
+  """
+  def for_inbox(ep, number, decide) do
+    inbox = inbox(ep.name, number, ep.own_answers)
+
+    ids =
+      for %{status: "pending", to_session: nil, id: id} <- inbox.requests,
+          is_binary(number),
+          do: id
+
+    if ids == [], do: decide.(inbox, false), else: reserve_inbox(inbox, ids, decide)
+  end
+
+  defp reserve_inbox(inbox, ids, decide) do
+    held = Enum.filter(ids, &take_slot({:taking, &1}))
+
+    try do
+      available = if held == [], do: [], else: repo().all(unbound_requests(held))
+      skip = MapSet.difference(MapSet.new(ids), MapSet.new(available))
+
+      inbox = %{
+        inbox
+        | requests: Enum.reject(inbox.requests, &(&1.id in skip)),
+          notes: Enum.reject(inbox.notes, &(&1.call_id in skip))
+      }
+
+      # Even a free slot can belong to a stale snapshot: another reader just marked
+      # the request. Let a waiting batch see which session got it on the next read.
+      case decide.(inbox, MapSet.size(skip) > 0) do
+        {:inbox, text, batch} when held != [] ->
+          listed = MapSet.new(batch.requests, & &1.id)
+          {keep, drop} = Enum.split_with(held, &(&1 in listed))
+          Enum.each(drop, &release_request/1)
+          {:inbox, text, Map.put(batch, :reserved, keep)}
+
+        other ->
+          Enum.each(held, &release_request/1)
+          other
+      end
+    catch
+      kind, reason ->
+        Enum.each(held, &release_request/1)
+        :erlang.raise(kind, reason, __STACKTRACE__)
+    end
+  end
+
+  @doc false
+  def release_inbox(batch), do: Enum.each(Map.get(batch, :reserved, []), &release_request/1)
+
   # ---------------------------------------------------------------- inbox (pull delivery)
 
   @doc """
@@ -6124,7 +6224,15 @@ defmodule Hub do
 
   # a claim that raises gives back the ones made before it in this round
   defp claim_or_undo(id, number, won) do
-    claim(id, number)
+    if take_slot({:taking, id}) do
+      try do
+        claim(id, number)
+      after
+        release_request(id)
+      end
+    else
+      :lost
+    end
   rescue
     e ->
       unclaim_quietly(number, won)
@@ -6272,8 +6380,11 @@ defmodule Hub do
           where: c.to_name == ^name and c.status in ^Call.open_statuses(),
           order_by: c.id,
           limit: @mail_rows,
-          select: {c.id, c.status}
+          select: {c.id, c.status, c.to_session}
       )
+      |> Enum.reject(fn {id, status, to} ->
+        status == "pending" and is_nil(to) and taking?(id)
+      end)
 
     answers =
       repo().all(
@@ -6306,7 +6417,7 @@ defmodule Hub do
     # a new kind of id also goes into `Hub.Numbers`' wake-mark tags (`stored_ids/1`): one it
     # cannot read back makes the whole stored mark none
     Enum.concat([
-      for({id, "pending"} <- requests, do: {:request, id}),
+      for({id, "pending", _} <- requests, do: {:request, id}),
       Enum.map(answers, &{:answer, &1}),
       notes,
       Enum.map(to_it.(unseen_cancels(name, number), :to_session), &{:cancelled, &1.id}),
@@ -6460,6 +6571,7 @@ defmodule Hub do
           limit: @mail_rows,
           select: {c.id, c.from_name}
       )
+      |> Enum.reject(fn {id, _} -> is_binary(number) and taking?(id) end)
 
     answers =
       repo().all(

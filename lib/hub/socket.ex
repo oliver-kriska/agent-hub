@@ -423,9 +423,10 @@ defmodule Hub.Conn do
   # A write to a client that does not read blocks this long, then fails and closes the
   # connection (`send_timeout_close`).
   @send_timeout_ms 5_000
-  # the result of an `ask` to several (`hold_answers/4`) or of an `await` (`hold_outcome/5`)
-  # unconfirmed this long lets its answers go
+  # After this long without confirmation, the result of an `ask` to several or an `await`
+  # releases its held answers, and an inbox batch releases its reserved requests.
   @result_ack_ms 60_000
+  @no_holds %{waits: %{}, acks: %{}}
 
   @doc "How long one socket write may block before the connection is closed."
   def send_timeout_ms, do: @send_timeout_ms
@@ -504,7 +505,7 @@ defmodule Hub.Conn do
     for {_ref, %{type: :any} = wait} <- Map.get(state, :waits, %{}),
         do: wait_ended(state, wait, "closed")
 
-    release_held(Map.get(state, :waits, %{}), Map.get(state, :acks, %{}))
+    release_held(Map.get(state, :waits, %{}), Map.get(state, :acks, %{}), @no_holds)
   end
 
   # When a session's wait for new items began and ended (`Hub.Presence.listened/2`): what `ask`
@@ -529,6 +530,7 @@ defmodule Hub.Conn do
       {_ref, {:batch, batch, _how}} ->
         Timeline.finish(batch.offers, "closed")
         give_back(batch[:wake_counted])
+        Hub.release_inbox(batch)
         Hub.Tools.let_go(batch)
     end)
   end
@@ -648,6 +650,12 @@ defmodule Hub.Conn do
         state = %{state | acks: acks}
         release_held(%{}, %{ref => batch}, state)
         {:noreply, state}
+
+      {{:batch, %{inbox_token: ^token} = batch, _}, acks} ->
+        Timeline.finish(batch.offers, "timeout")
+        Hub.release_inbox(batch)
+        give_back(batch[:wake_counted])
+        {:noreply, %{state | acks: acks}}
 
       _ ->
         {:noreply, state}
@@ -870,8 +878,21 @@ defmodule Hub.Conn do
   def handle_call({:offer, _event, _deadline, _which}, _from, state), do: {:reply, false, state}
 
   # Check again after any slow reads: a hook may have reported a new session meanwhile.
-  defp moved?(state, {:session, number}), do: Hub.Numbers.of(state.ep) != number
+  defp moved?(state, {kind, number}) when kind in [:session, :bind],
+    do: Hub.Numbers.of(state.ep) != number
+
   defp moved?(_state, _which), do: false
+
+  # Check the deadline after the reservation's database read, just before writing.
+  defp reserved?({:bind, _}, {dispatcher, _}, meta) do
+    Hub.reserve_offer(String.to_integer(meta["call_id"]), dispatcher)
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.error("hub could not check request before delivery: #{Exception.message(e)}")
+      false
+  end
+
+  defp reserved?(_which, _from, _meta), do: true
 
   defp offer(state, from, event, deadline, which) do
     meta = event["meta"] || %{}
@@ -945,7 +966,7 @@ defmodule Hub.Conn do
                 wait = if shared?, do: Map.put(wait, :held_beside, held_beside(state)), else: wait
                 {text, along} = Hub.Tools.wait_result(wait, event, along)
 
-                if late?(deadline) or moved?(state, which) do
+                if not reserved?(which, from, meta) or late?(deadline) or moved?(state, which) do
                   give_back(woke)
                   {:reply, false, state}
                 else
@@ -1032,7 +1053,8 @@ defmodule Hub.Conn do
                 lines = Enum.map(along, &Hub.Adapter.Session.line_event/1)
 
                 sent? =
-                  not late?(deadline) and not moved?(state, which) and
+                  reserved?(which, from, meta) and not late?(deadline) and
+                    not moved?(state, which) and
                     write_all(state.sock, [event | lines]) == :ok
 
                 unless sent?, do: give_back(woke)
@@ -1414,7 +1436,7 @@ defmodule Hub.Conn do
   # One answer of an `ask` to several callees: its own line now (delivered once written), and
   # the tool's result when it was the last one. A wait with `ack` and `hold` holds it unmarked
   # (`:held`, in `Hub.HeldAnswers`) until the result is shown: the set is taken at the result's
-  # `ack` (`hold_answers/4`), let go at a release (`release_held/2`).
+  # `ack` (`hold_answers/4`), let go at a release (`release_held/3`).
   defp answer_part(state, ref, event, meta) do
     wait = state.waits[ref]
     id = String.to_integer(meta["call_id"])
@@ -1458,7 +1480,7 @@ defmodule Hub.Conn do
   end
 
   # The answers an `ask` to several with `ack` showed in its result: one batch under the wait's
-  # ref, taken at its `ack`, let go (and offered again) by `release_held/2` at an unwait, a
+  # ref, taken at its `ack`, let go (and offered again) by `release_held/3` at an unwait, a
   # close, the next tool call after a takeover, or the 60 s timer.
   # `got` has each call's status, all `Hub.taken/2` needs to mark it.
   defp hold_answers(state, ref, %{ack: true, got: got, offers: offers}, true)
@@ -1504,7 +1526,7 @@ defmodule Hub.Conn do
   # An `ask` to several or an `await` that ended unconfirmed (`unwait`, a close): what it held
   # goes the normal way now (the hook's waiter, push, `inbox`), not at the next retry. Not what
   # another result or `ask` on this connection, in the state that `stays`, still holds.
-  defp release_held(waits, acks, stays \\ %{waits: %{}, acks: %{}}) do
+  defp release_held(waits, acks, stays) do
     for {_, %{offers: offers}} <- waits, do: Timeline.finish(offers, "closed")
 
     case held_ids(waits, acks) -- held_ids(stays.waits, stays.acks) do
@@ -1564,6 +1586,13 @@ defmodule Hub.Conn do
   defp listener(state), do: if(state.hook, do: "hook", else: "listener")
 
   defp hold_batch(state, ref, batch, how, via) do
+    batch =
+      if batch[:reserved] not in [nil, []] do
+        Map.put(batch, :inbox_token, result_token(ref))
+      else
+        batch
+      end
+
     batch = Map.put(batch, :offers, Timeline.batch(batch, via, true))
     put_in(state.acks[ref], {:batch, batch, how})
   end
@@ -1657,6 +1686,7 @@ defmodule Hub.Conn do
       {{:batch, batch, how}, acks} ->
         at = DateTime.utc_now()
         taken(shown_only(batch, msg["shown"]), how)
+        Hub.release_inbox(batch)
         Timeline.finish(batch.offers, :ack, msg["shown"], at)
         Enum.each(batch.answers, &Registry.unregister(Hub.HeldAnswers, &1.id))
         # lines said `if_idle`, and none shown: the session changed as its listener was to print
@@ -1691,7 +1721,7 @@ defmodule Hub.Conn do
     :gen_tcp.close(state.sock)
     # it ends with no state: what it held unconfirmed is let go here, not in terminate
     unconfirmed(state)
-    release_held(%{}, state.acks)
+    release_held(%{}, state.acks, @no_holds)
     nil
   end
 
@@ -2754,9 +2784,8 @@ defmodule Hub.Conn do
   # An inbox reply holds the dispatch slots of the requests it lists not yet delivered, from
   # before the write until they are marked delivered: the sweep's `undelivered` notice never
   # goes out for a request this reply has just written (`Hub.holding/2`).
-  # A listener that confirms (`ack`) has the batch marked only when it says it showed it, and
-  # the slots are held to the write only: between the write and the ack, the sweep or another
-  # connection of the name may see those requests as not delivered (shown twice at most).
+  # Dispatch slots last to the write. A numbered reader's separate reservation of each
+  # unbound request lasts until the mark, including the wait for confirmation, if any.
   defp send_inbox(state, ref, text, batch, ack) do
     pending = for c <- batch.requests, c.status == "pending", do: c.id
     via = if Map.has_key?(batch, :wait_since), do: listener(state), else: "inbox"
@@ -2765,6 +2794,7 @@ defmodule Hub.Conn do
       cond do
         result(state.sock, ref, text, false) != :ok ->
           # the wake this batch counted (`Hub.Tools`) was not used
+          Hub.release_inbox(batch)
           give_back(batch[:wake_counted])
           state
 
@@ -2773,6 +2803,7 @@ defmodule Hub.Conn do
 
         true ->
           taken_without_ack(batch, taken_how(state, "inbox"), via)
+          Hub.release_inbox(batch)
           state
       end
     end)
