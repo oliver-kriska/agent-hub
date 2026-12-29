@@ -8,10 +8,10 @@ defmodule Hub.AnswerOnceTest do
   import Hub.Test.Helpers
   alias Hub.Call
 
-  setup do
+  setup ctx do
     :ets.delete_all_objects(Hub.Numbers)
     on_exit(&stop_connections/0)
-    a = attach("asker")
+    a = attach("asker", ctx[:caller] || [])
     b = attach("worker")
 
     line(a, "ask", "ask", %{"to" => "worker", "request" => "q", "wait_seconds" => 60})
@@ -420,6 +420,56 @@ defmodule Hub.AnswerOnceTest do
       send(c.conn, {:offer_expired, "await", token})
       assert shown_in(c.a, "inbox") == ["inbox"]
       eventually(fn -> marked?(c.id) end)
+    end
+
+    @tag caller: [session: "claude:late-4444", session_from: "hook"]
+    test "confirming an expiry immediately releases the late answer it held back", c do
+      {_, false} = call_tool(c.b, "inbox", %{})
+
+      Hub.repo().get!(Call, c.id)
+      |> Ecto.Changeset.change(deadline_at: DateTime.add(DateTime.utc_now(), -60))
+      |> Hub.repo().update!()
+
+      Hub.sweep()
+      await_dispatches()
+      line(c.a, "await", "await", %{"call_id" => c.id, "wait_seconds" => 60})
+      assert %{"ref" => "await", "status" => "expired"} = recv(c.a)
+      line(c.a, "inbox", "inbox", %{"wait_seconds" => 60})
+      caught_up(c.a)
+      assert {_, false} = call_tool(c.b, "answer", %{"call_id" => c.id, "text" => "forty-two"})
+      await_dispatches()
+      assert Hub.repo().get!(Call, c.id).status == "answered"
+      assert Hub.held_answer?(c.id)
+      ack(c.a, "await")
+      assert shown_in(c.a, "inbox") == ["inbox"]
+      assert marks(c.id) == ["waiting"]
+    end
+
+    test "a second round queued behind the await's confirmation does not push again", c do
+      :gen_tcp.close(c.a)
+      eventually(fn -> not Hub.Presence.online?("asker") end)
+      a = attach("asker", push: true)
+      await_dispatches()
+      [{conn, _}] = Registry.lookup(Hub.Presence, "asker")
+      event = c.id |> closed_unoffered() |> Hub.Adapter.Session.answer_event()
+      awaited(a, c.id)
+
+      offer =
+        suspended(conn, fn ->
+          ack(a, "await")
+          line_queued(conn)
+          deadline = System.monotonic_time(:millisecond) + 5000
+
+          task =
+            Task.async(fn -> GenServer.call(conn, {:offer, event, deadline, {:session, nil}}) end)
+
+          queued(conn, &match?({:"$gen_call", _, {:offer, _, _, _}}, &1))
+          task
+        end)
+
+      Task.await(offer)
+      assert marked?(c.id)
+      refute_pushed(a)
     end
 
     # what the hub does between an answer's two rounds is the test's: the await comes there

@@ -769,10 +769,9 @@ defmodule Hub.Presence do
     # took, goes to every connection at once. Left open: an ask that starts waiting between
     # the two rounds gets it in the second, beside the push (twice, as before this change).
     # `still_due?` is asked before that second round of an answer: false (an `await` handed it
-    # back meanwhile) returns `:handed_back` and offers it to none. This narrows the window, it
-    # does not close it. An `await` that hands it back while the second round is under way
-    # (each connection up to `offer_timeout_ms`) holds it until its client confirms, and a
-    # connection offered it meanwhile says `:held`; one offered it just after gets it as well.
+    # back meanwhile) returns `:handed_back` and offers it to none. Each connection checks the
+    # hold and the delivery mark again when it handles the second round. Another connection can
+    # still hand it back between that check and the write.
     # The word that a call is not running goes the same way: an `ask` that waits on that call
     # and hears the word takes it alone (`Hub.Conn`'s `heard/2`), so a session with a push
     # listener beside it is told once; with no such ask, every connection gets it as before.

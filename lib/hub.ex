@@ -3821,6 +3821,13 @@ defmodule Hub do
       where: c.id == ^call.id and c.status == ^status and is_nil(c.answer_delivered_at)
   end
 
+  @doc "Is this outcome still waiting to be handed back? A busy read alone must not suppress it."
+  def answer_due?(id, status) do
+    repo().exists?(awaiting_delivery(%{id: id}, status))
+  rescue
+    _ in [DBConnection.ConnectionError, Exqlite.Error] -> true
+  end
+
   defp mark_answer_delivered(call, how) do
     {count, _} =
       repo().update_all(awaiting_delivery(call, call.status),
@@ -3991,6 +3998,20 @@ defmodule Hub do
   is given, answers handed back excepted.
   """
   def reoffer_answers(ids), do: ids |> Enum.reject(&mark_busy(&1, 3)) |> rearm()
+
+  @doc "Release late answers held back by the expired results their caller just confirmed."
+  def reoffer_late_answers(expired) do
+    ids =
+      repo().all(
+        from c in Call,
+          where:
+            c.id in ^expired and c.status in ["answered", "failed"] and
+              is_nil(c.answer_delivered_at),
+          select: c.id
+      )
+
+    if ids != [], do: reoffer_answers(ids)
+  end
 
   @doc """
   An answer that a live `ask` to several, or an `await` that found its call closed, holds until

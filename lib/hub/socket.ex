@@ -970,12 +970,15 @@ defmodule Hub.Conn do
     # The first round of an answer (Hub.Presence.offer/2) is for an `ask` waiting on that very
     # call. An `inbox --wait` takes anything, so it may be another process of the same name
     # (a shell beside the Amp thread): it gets the answer only in the second round, with push.
-    # An answer that a result not confirmed yet shows (an `await` handed it back between the
-    # rounds, or a retry came due) is for no other wait or push: `:held`, so its offerer tries
-    # again and puts it into no turn (`Hub.Adapter.Session.held/0`).
+    # An `await` can hold the answer or even confirm it while this offer waits in our mailbox.
+    # Return `:held` in either case so it goes into no turn. A retry cannot change a marked row.
     shown? =
-      which != :waiting and meta["kind"] == "answer" and
-        Hub.held_answer?(String.to_integer(meta["call_id"]))
+      if which != :waiting and meta["kind"] == "answer" do
+        id = String.to_integer(meta["call_id"])
+        Hub.held_answer?(id) or not Hub.answer_due?(id, meta["status"])
+      else
+        false
+      end
 
     waits =
       if which == :waiting or shown?,
@@ -1780,10 +1783,18 @@ defmodule Hub.Conn do
 
       {{:batch, batch, how}, acks} ->
         at = DateTime.utc_now()
-        taken(shown_only(batch, msg["shown"]), how)
+        shown = shown_only(batch, msg["shown"])
+        taken(shown, how)
         Hub.release_inbox(batch)
         Timeline.finish(batch.offers, :ack, msg["shown"], at)
         Enum.each(batch.answers, &Registry.unregister(Hub.HeldAnswers, &1.id))
+        # A late answer replaces an expiry under the same id. It may have met the hold
+        # before this ack, which only marks the expiry. Let it through without a minute's wait.
+        if batch[:result_token] do
+          expired = for c <- shown.answers, c.status == "expired", do: c.id
+          if expired != [], do: db_safely("release", fn -> Hub.reoffer_late_answers(expired) end)
+        end
+
         # lines said `if_idle`, and none shown: the session changed as its listener was to print
         # them, so it was not woken with them
         if batch[:if_idle] == true and msg["shown"] == [], do: give_back(batch[:wake_counted])

@@ -56,13 +56,10 @@ defmodule Hub.Adapter.Session do
         Hub.Presence.takers(
           call.from_name,
           answer_event(call),
-          fn -> not handed_back?(call) end,
+          fn -> Hub.answer_due?(call.id, call.status) end,
           call.from_session || :any
         )
   end
-
-  defp handed_back?(call),
-    do: not match?(%Hub.Call{answer_delivered_at: nil}, Hub.repo().get(Hub.Call, call.id))
 
   # Not taken (offline, or the connection busy on the database past the offer's deadline):
   # retried with backoff, and listed by `inbox` meanwhile, so a busy database delays it only.
