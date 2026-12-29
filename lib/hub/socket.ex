@@ -423,7 +423,8 @@ defmodule Hub.Conn do
   # A write to a client that does not read blocks this long, then fails and closes the
   # connection (`send_timeout_close`).
   @send_timeout_ms 5_000
-  # an `ask` to several's result unconfirmed this long lets its answers go (`hold_answers/4`)
+  # the result of an `ask` to several (`hold_answers/4`) or of an `await` (`hold_outcome/5`)
+  # unconfirmed this long lets its answers go
   @result_ack_ms 60_000
 
   @doc "How long one socket write may block before the connection is closed."
@@ -640,12 +641,13 @@ defmodule Hub.Conn do
         give_back(woke)
         {:noreply, along_acked(not_given(%{state | acks: acks}, ref), ref, false)}
 
-      # an `ask` to several (`hold_answers/4`) or an `await` (`hold_outcome/4`) whose result
+      # an `ask` to several (`hold_answers/4`) or an `await` (`hold_outcome/5`) whose result
       # was never confirmed: let go
       {{:batch, %{result_token: ^token, offers: offers}, _} = batch, acks} ->
         Timeline.finish(offers, "timeout")
-        release_held(%{}, %{ref => batch})
-        {:noreply, %{state | acks: acks}}
+        state = %{state | acks: acks}
+        release_held(%{}, %{ref => batch}, state)
+        {:noreply, state}
 
       _ ->
         {:noreply, state}
@@ -1467,17 +1469,28 @@ defmodule Hub.Conn do
   end
 
   defp hold_answers(state, ref, %{ack: true} = wait, false) do
-    release_held(%{ref => wait}, %{})
+    release_held(%{ref => wait}, %{}, state)
     state
   end
 
   defp hold_answers(state, _ref, _wait, _sent?), do: state
 
   # The outcome an `await` found is held the same way: no inbox lists it and no wait or push is
-  # given it until the result is confirmed or let go.
-  defp hold_outcome(state, ref, %{answers: [call]} = batch, how) do
+  # given it until the result is confirmed or let go. Registered before the write, which a client
+  # that reads slowly can block for `@send_timeout_ms`; a result not written lets go at once.
+  # The Registry has one holder per id: refused to a second connection that awaits the same call,
+  # whose result then stays unconfirmed beside a normal offer once the first lets go. No client
+  # of ours has two.
+  defp hold_outcome(state, ref, text, call, how) do
     Registry.register(Hub.HeldAnswers, call.id, nil)
-    hold_batch(state, ref, Map.put(batch, :result_token, result_token(ref)), how, "listener")
+    batch = %{requests: [], answers: [call], result_token: result_token(ref)}
+
+    if result(state.sock, ref, text, false, %{"status" => call.status}) == :ok do
+      hold_batch(state, ref, batch, how, "listener")
+    else
+      release_held(%{}, %{ref => {:batch, Map.put(batch, :offers, []), how}}, state)
+      state
+    end
   end
 
   # what a held result's timer names: never confirmed, it is let go (`{:offer_expired, …}`)
@@ -1489,11 +1502,12 @@ defmodule Hub.Conn do
   end
 
   # An `ask` to several or an `await` that ended unconfirmed (`unwait`, a close): what it held
-  # goes the normal way now (the hook's waiter, push, `inbox`), not at the next retry.
-  defp release_held(waits, acks) do
+  # goes the normal way now (the hook's waiter, push, `inbox`), not at the next retry. Not what
+  # another result or `ask` on this connection, in the state that `stays`, still holds.
+  defp release_held(waits, acks, stays \\ %{waits: %{}, acks: %{}}) do
     for {_, %{offers: offers}} <- waits, do: Timeline.finish(offers, "closed")
 
-    case held_ids(waits, acks) do
+    case held_ids(waits, acks) -- held_ids(stays.waits, stays.acks) do
       [] ->
         :ok
 
@@ -1667,8 +1681,9 @@ defmodule Hub.Conn do
     if wait[:type] == :listen, do: Hub.Presence.done_listening(wait.number, ref)
     {held, acks} = Map.split(state.acks, [ref])
     unconfirmed(%{state | acks: held})
-    release_held(if(wait, do: %{ref => wait}, else: %{}), held)
-    along_acked(not_given(%{state | waits: waits, acks: acks}, ref), ref, false)
+    state = %{state | waits: waits, acks: acks}
+    release_held(if(wait, do: %{ref => wait}, else: %{}), held, state)
+    along_acked(not_given(state, ref), ref, false)
   end
 
   defp handle_msg(%{"type" => "tool", "ref" => ref}, %{mode: :attached, taken_over: true} = state) do
@@ -1760,18 +1775,15 @@ defmodule Hub.Conn do
       # a closed call's outcome for `await`: handed back only if the client got it, and with
       # `ack` only once it says it showed it (as a batch: no offerer waits on it)
       {:outcome, text, call} ->
-        {batch, how} = {%{requests: [], answers: [call]}, taken_how(state, "waiting")}
+        how = taken_how(state, "waiting")
 
-        cond do
-          result(state.sock, ref, text, false, %{"status" => call.status}) != :ok ->
-            state
+        if msg["ack"] == true do
+          hold_outcome(state, ref, text, call, how)
+        else
+          if result(state.sock, ref, text, false, %{"status" => call.status}) == :ok,
+            do: taken_without_ack(%{requests: [], answers: [call]}, how, "listener")
 
-          msg["ack"] == true ->
-            hold_outcome(state, ref, batch, how)
-
-          true ->
-            taken_without_ack(batch, how, "listener")
-            state
+          state
         end
 
       # delivered only if the client got it: otherwise it stays in the inbox. A wait that found

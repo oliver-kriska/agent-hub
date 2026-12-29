@@ -304,14 +304,16 @@ defmodule Hub.AnswerOnceTest do
     await_dispatches()
     [id] = for i <- ids, Hub.repo().get!(Call, i).to_name == "worker", do: i
 
-    :sys.suspend(c.conn)
-    answer_queued(c.b, c.conn, id)
-    {:messages, messages} = Process.info(c.conn, :messages)
-    [dispatcher] = for {:"$gen_call", {pid, _}, {:offer, _, _, :waiting}} <- messages, do: pid
-    true = :erlang.suspend_process(dispatcher)
+    dispatcher =
+      suspended(c.conn, fn ->
+        answer_queued(c.b, c.conn, id)
+        {:messages, messages} = Process.info(c.conn, :messages)
+        [pid] = for {:"$gen_call", {pid, _}, {:offer, _, _, :waiting}} <- messages, do: pid
+        true = :erlang.suspend_process(pid)
+        pid
+      end)
 
     try do
-      :sys.resume(c.conn)
       line(c.a, "inbox", "inbox", %{})
       assert shown_in(c.a, "inbox") == ["several"]
       refute marked?(id)
@@ -330,10 +332,61 @@ defmodule Hub.AnswerOnceTest do
       :ok
     end
 
-    defp awaited(sock, id) do
-      line(sock, "await", "await", %{"call_id" => id, "wait_seconds" => 60})
-      assert %{"ref" => "await", "text" => text} = recv(sock)
+    defp awaited(sock, id, ref \\ "await") do
+      line(sock, ref, "await", %{"call_id" => id, "wait_seconds" => 60})
+      assert %{"ref" => ^ref, "text" => text} = recv(sock)
       assert text =~ "forty-two"
+    end
+
+    # the client has not read what came before, more than its socket takes: the write of the
+    # await's result blocks, and the connection's process with it
+    defp awaited_slowly(c) do
+      closed_unoffered(c.id)
+      unread = %{"type" => "event", "content" => String.duplicate("x", 1_000_000)}
+      :ok = send_line(:sys.get_state(c.conn).sock, unread)
+      line(c.a, "await", "await", %{"call_id" => c.id, "wait_seconds" => 60})
+
+      eventually(fn ->
+        {:current_stacktrace, stack} = Process.info(c.conn, :current_stacktrace)
+        Enum.any?(stack, &match?({:prim_inet, :send, _, _}, &1))
+      end)
+    end
+
+    test "its result still being written: another connection's inbox does not list it", c do
+      other = attach("asker")
+      await_dispatches()
+      awaited_slowly(c)
+      {text, false} = call_tool(other, "inbox", %{})
+      refute text =~ "forty-two"
+      assert shown_in(c.a, "await") == ["await"]
+      eventually(fn -> marked?(c.id) end)
+    end
+
+    test "its result not written: another connection's inbox that waits gets it at once", c do
+      other = attach("asker")
+      line(other, "inbox", "inbox", %{"wait_seconds" => 60})
+      caught_up(other)
+      await_dispatches()
+      awaited_slowly(c)
+      :gen_tcp.close(c.a)
+      assert shown_in(other, "inbox") == ["inbox"]
+      eventually(fn -> marked?(c.id) end)
+    end
+
+    test "shown by two results: one given up, the other still holds it", c do
+      closed_unoffered(c.id)
+      awaited(c.a, c.id)
+      awaited(c.a, c.id, "again")
+      line(c.a, "inbox", "inbox", %{"wait_seconds" => 60})
+      caught_up(c.a)
+      send_line(c.a, %{"type" => "unwait", "ref" => "await"})
+      caught_up(c.a)
+      assert Hub.held_answer?(c.id)
+      await_dispatches()
+      assert shown_now(c.a) == []
+      send_line(c.a, %{"type" => "unwait", "ref" => "again"})
+      assert shown_in(c.a, "inbox") == ["inbox"]
+      eventually(fn -> marked?(c.id) end)
     end
 
     test "the inbox does not list it; given up then, it does", c do
@@ -358,13 +411,13 @@ defmodule Hub.AnswerOnceTest do
     end
 
     test "never confirmed: an inbox that waits already gets it when its time is over", c do
-      config = Hub.config()
-      Application.put_env(:hub, :hub, Keyword.put(config, :result_ack_ms, 300))
-      on_exit(fn -> Application.put_env(:hub, :hub, config) end)
       closed_unoffered(c.id)
       awaited(c.a, c.id)
       line(c.a, "inbox", "inbox", %{"wait_seconds" => 60})
       caught_up(c.a)
+      # its timer's message, sent here; the timer itself: answers_ack_test.exs
+      %{acks: %{"await" => {:batch, %{result_token: token}, _}}} = :sys.get_state(c.conn)
+      send(c.conn, {:offer_expired, "await", token})
       assert shown_in(c.a, "inbox") == ["inbox"]
       eventually(fn -> marked?(c.id) end)
     end

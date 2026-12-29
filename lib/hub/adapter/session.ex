@@ -45,6 +45,9 @@ defmodule Hub.Adapter.Session do
   The call's outcome offered to its caller's connections (`Hub.Presence.takers/3`): how each
   took it, or `:handed_back`. A caller back after losing the hub (`await`) may hand it back
   between the two rounds; then it is neither pushed nor put into a turn as well.
+
+  One held already is offered to nobody, not even to another `ask` that waits on that very call:
+  if the hold is let go, that ask gets it at the new offer; if it is confirmed, never.
   """
   def offer_answer(call) do
     if Hub.held_answer?(call.id),
