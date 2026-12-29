@@ -1,7 +1,6 @@
 defmodule PersonBridge.Fixture do
   @moduledoc false
-  # Only the offline fixture can issue a grant. A stopped owner loses it unless
-  # the fixture explicitly restores a matching private enrollment.
+  # Test owner, separate from the live enrollment and its Slack credentials.
   alias Hub.{Endpoint, PersonBridge}
 
   def enroll(person, caller, session, questions, ttl_ms \\ 60_000, clock \\ &DateTime.utc_now/0)
@@ -23,9 +22,14 @@ defmodule PersonBridge.Fixture do
       caller: caller,
       writer_id: writer.id,
       writer_hash: writer.secret_hash,
-      session: session,
-      questions: Enum.map(questions, &:crypto.hash(:sha256, &1))
+      session: session
     }
+
+    scope =
+      case questions do
+        {:callers, names} -> Map.put(scope, :callers, names)
+        texts -> Map.put(scope, :questions, Enum.map(texts, &:crypto.hash(:sha256, &1)))
+      end
 
     with {:ok, _} <- locked(fn -> start(scope) end), do: {:ok, token}
   end

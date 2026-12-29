@@ -4158,16 +4158,21 @@ defmodule Hub do
   # Rows a reader of session `number` takes (`Hub.Numbers`): unbound ones and its own; a
   # child session's reader its own only. A reader without a number takes all, as before
   # numbers existed.
-  # A bridge grant names one numbered session. A legacy reader cannot take
-  # these lines or answers on its behalf, even while that session is away.
+  # A legacy reader cannot take a numbered session's chat replies, even
+  # while it is away. Unnumbered asks keep ordinary delivery by name.
   defp by_number(query, :to_session, nil),
     do:
       from(c in query,
-        where: c.status != "said" or is_nil(c.from_via) or c.from_via != "person_bridge"
+        where:
+          is_nil(c.to_session) or c.status != "said" or is_nil(c.from_via) or
+            c.from_via != "person_bridge"
       )
 
   defp by_number(query, :from_session, nil),
-    do: from(c in query, where: is_nil(c.answer_via) or c.answer_via != "person_bridge")
+    do:
+      from(c in query,
+        where: is_nil(c.from_session) or is_nil(c.answer_via) or c.answer_via != "person_bridge"
+      )
 
   defp by_number(query, field, :none), do: from(c in query, where: is_nil(field(c, ^field)))
 

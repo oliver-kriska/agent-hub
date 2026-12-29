@@ -1493,7 +1493,8 @@ defmodule Hub.Tools do
     case Hub.call_id?(id) && Hub.repo().get(Call, id) do
       %Call{from_name: from} = call when from == ep.name ->
         cond do
-          call.answer_via == "person_bridge" and call.from_session != Hub.Numbers.of(ep) ->
+          call.answer_via == "person_bridge" and is_binary(call.from_session) and
+              call.from_session != Hub.Numbers.of(ep) ->
             {:reply, "this answer waits for the original session", true}
 
           call.status in Call.open_statuses() ->

@@ -187,7 +187,11 @@ defmodule Hub.Adapter.Session do
   @doc "A line (`Hub.say/2`) for its receiver: pushed only to connections that name `line`."
   def line_event(call) do
     meta = %{"kind" => "line", "call_id" => to_string(call.id), "from" => call.from_name}
-    meta = if call.from_via == "person_bridge", do: Map.put(meta, "pinned", true), else: meta
+
+    meta =
+      if call.from_via == "person_bridge" and is_binary(call.to_session),
+        do: Map.put(meta, "pinned", true),
+        else: meta
 
     %{
       "type" => "event",
@@ -210,7 +214,10 @@ defmodule Hub.Adapter.Session do
       "type" => "event",
       "content" => Hub.frame_answer(call),
       "meta" =>
-        if(call.answer_via == "person_bridge", do: Map.put(meta, "pinned", true), else: meta)
+        if(call.answer_via == "person_bridge" and is_binary(call.from_session),
+          do: Map.put(meta, "pinned", true),
+          else: meta
+        )
     }
   end
 end

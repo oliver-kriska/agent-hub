@@ -1,6 +1,6 @@
 defmodule Hub.PersonBridge do
   @moduledoc false
-  # One frame per connection. Only the source trial creates the grant table.
+  # The supervised bridge owns the grant table. With no enrollment nothing is marked.
   import Ecto.Query
   alias Hub.{Call, Endpoint, Event}
 
@@ -10,12 +10,9 @@ defmodule Hub.PersonBridge do
   # Called inside the opening transaction, never by a subsequent delivery.
   def mark(meta, %{person: true}, %Call{} = call) do
     with %{} = grant <- lookup(call.to_name),
-         true <- call.from_kind == "session" and call.from_name == grant.caller,
-         true <- call.from_session == grant.session and is_nil(call.to_session),
+         true <- call.from_kind == "session" and is_nil(call.to_session),
          true <- is_nil(call.origin_host) and is_nil(call.origin_call_id),
-         true <-
-           byte_size(call.body) <= @max_bytes and
-             :crypto.hash(:sha256, call.body) in grant.questions,
+         true <- byte_size(call.body) <= @max_bytes and permitted?(grant, call),
          true <- registered?(grant),
          thread when is_integer(thread) <- thread(call, grant) do
       ref = Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
@@ -27,18 +24,37 @@ defmodule Hub.PersonBridge do
 
   def mark(meta, _, _), do: meta
 
+  def sensitive?(text),
+    do: Regex.match?(~r/(?:xox[a-z]-|xapp-|Bearer\s+|-----BEGIN .*PRIVATE KEY)/i, text)
+
+  defp permitted?(%{callers: callers}, c),
+    do: (callers == "all" or c.from_name in callers) and not sensitive?(c.body)
+
+  # The source trial can also constrain the grant to one session and exact texts.
+  defp permitted?(g, c),
+    do:
+      c.from_name == g.caller and c.from_session == g.session and
+        :crypto.hash(:sha256, c.body) in g.questions
+
   # Copy the root from the immediately preceding enrolled event. Delegation
   # (parent_call_id) and historical or unshared chains never grant access.
   defp thread(%Call{re_call_id: nil, status: "said"}, _), do: nil
   defp thread(%Call{re_call_id: nil, id: id}, _), do: id
 
-  defp thread(%Call{re_call_id: id}, g) do
-    Hub.repo().one(
-      from e in Event,
-        where: e.call_id == ^id and e.kind in ["request", "line"],
-        where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation,
-        select: fragment("json_extract(?, '$.bridge.thread')", e.meta)
-    )
+  defp thread(%Call{re_call_id: id, from_name: name, from_session: number}, g) do
+    # A different session of an allowed name can start another thread but
+    # cannot change the destination of a line in an existing conversation.
+    case Hub.repo().one(
+           from e in Event,
+             join: root in Call,
+             on: root.id == fragment("json_extract(?, '$.bridge.thread')", e.meta),
+             where: e.call_id == ^id and e.kind in ["request", "line"],
+             where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation,
+             select: {root.id, root.from_name, root.from_session}
+         ) do
+      {thread, ^name, ^number} -> thread
+      _ -> nil
+    end
   end
 
   def handle(%{"type" => "person_bridge", "version" => 1, "grant" => token} = frame)
@@ -178,8 +194,8 @@ defmodule Hub.PersonBridge do
       from c in Call,
         join: e in Event,
         on: e.call_id == c.id and e.kind == "request",
-        where: c.id == ^id and e.id == ^revision and c.from_session == ^g.session,
-        where: c.from_name == ^g.caller and c.to_name == ^g.person and c.body == e.body,
+        where: c.id == ^id and e.id == ^revision and c.to_name == ^g.person and c.body == e.body,
+        where: c.from_kind == "session" and is_nil(c.origin_host) and is_nil(c.origin_call_id),
         where: fragment("json_extract(?, '$.bridge.ref')", e.meta) == ^ref,
         where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^g.generation,
         select: {c.status, c.deadline_at, fragment("json_extract(?, '$.bridge.thread')", e.meta)}
@@ -244,16 +260,17 @@ defmodule Hub.PersonBridge do
       "line" ->
         {_, _, thread} = turn(g, id, key["revision"], key["ref"])
         check_waiting(g, thread, [])
+        origin = repo.get!(Call, thread)
 
         attrs = %{
           from: %{name: g.person, kind: "session", via: "person_bridge"},
           body: text,
           re_call_id: id,
-          bridge_session: g.session,
+          bridge_session: origin.from_session,
           bridge_thread: %{generation: g.generation, thread: thread}
         }
 
-        case Hub.say(attrs, [g.caller]) do
+        case Hub.say(attrs, [origin.from_name]) do
           {:ok, [line]} ->
             Hub.log(id, "bridge_line", by, text, Map.put(meta, :line_id, line.id))
             {receipt, line}
@@ -329,6 +346,14 @@ defmodule Hub.PersonBridge do
   end
 
   @doc false
+  def registered?(%{callers: _} = g) do
+    Hub.repo().exists?(
+      from r in Endpoint,
+        where: r.id == ^g.reader_id and r.name == ^g.person and r.harness == "person",
+        where: r.kind == "session" and r.secret_hash == ^g.reader_hash
+    )
+  end
+
   def registered?(g) do
     Hub.repo().exists?(
       from r in Endpoint,
@@ -345,8 +370,7 @@ defmodule Hub.PersonBridge do
     from c in Call,
       as: :question,
       where: c.to_name == ^g.person and c.to_kind == "session" and is_nil(c.to_session),
-      where:
-        c.from_name == ^g.caller and c.from_session == ^g.session and c.from_kind == "session",
+      where: c.from_kind == "session",
       where: is_nil(c.origin_host) and is_nil(c.origin_call_id) and is_nil(c.held_at),
       where:
         not exists(

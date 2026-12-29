@@ -49,7 +49,8 @@ defmodule Hub.PersonBridgeTest do
   defp opaque, do: Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
 
   defp frames(token, id) do
-    %{"items" => [%{"id" => ^id} = item]} = Fixture.page(token, %{"after" => id - 1})
+    %{"items" => [%{"id" => ^id} = item]} =
+      Fixture.page(token, %{"after" => id - 1, "limit" => 1})
 
     handoff =
       Map.take(item, ~w(id revision ref)) |> Map.merge(%{"op" => "handoff", "post" => opaque()})
@@ -402,6 +403,48 @@ defmodule Hub.PersonBridgeTest do
 
     assert Hub.events(a) == before
     assert Registry.lookup(Hub.Presence, "reader") == []
+  end
+
+  for callers <- [["writer"], "all"] do
+    @tag callers: callers
+    test "local sessions share permission, never each other's replies: #{inspect(callers)}", %{
+      callers: callers
+    } do
+      attach("elsewhere", session: "amp:second", session_from: "hook")
+      {:ok, token} = Fixture.enroll("reader", @caller.name, @caller.session, {:callers, callers})
+
+      first = ask(body: "A new question")
+      next = %{@caller | session: "amp:next"}
+      second = ask(from: next)
+      ask(from: next, re_call_id: first)
+      ask(body: "xox" <> "b-blocked")
+      ask(body: @max <> "!")
+      ask(origin_host: "away", origin_call_id: 42)
+      plain = ask(from: %{@caller | session: nil})
+      third = ask(from: %{@caller | name: "elsewhere", session: "amp:second"})
+      items = Fixture.page(token, %{"limit" => 50})["items"]
+
+      expected =
+        if callers == "all", do: [first, second, plain, third], else: [first, second, plain]
+
+      assert Enum.map(items, & &1["id"]) == expected
+
+      for id <- [second, plain] do
+        {post, reply} = frames(token, id)
+        receipt(token, post)
+        receipt(token, reply)
+        receipt(token, %{reply | "op" => "line", "operation" => opaque()})
+      end
+
+      await_dispatches()
+      inbox = Hub.inbox(@caller.name)
+      assert %{answers: [%{id: ^plain}], lines: [%{re_call_id: ^plain}]} = inbox
+      Hub.taken(inbox)
+      assert %{answers: [], lines: []} = Hub.inbox(@caller.name, @caller.session)
+
+      assert %{answers: [%{id: ^second}], lines: [%{re_call_id: ^second}]} =
+               Hub.inbox(@caller.name, next.session)
+    end
   end
 
   test "only enrolled --re chains cross, including replacements and lines in both directions" do
