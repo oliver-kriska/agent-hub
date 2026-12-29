@@ -7,6 +7,66 @@ defmodule Hub.PersonBridge do
   @max_bytes 4_096
   @refused {:error, "bridge read refused"}
 
+  # Only whoami gets the caller's route. The public directory needs no name secret.
+  # Never expose a grant, its audience or the verification details to the client.
+  def people(%{kind: "session", name: caller}) do
+    names =
+      Hub.repo().all(
+        from e in Endpoint,
+          where: e.kind == "session" and e.harness == "person" and e.name != ^caller,
+          order_by: e.name,
+          select: e.name
+      )
+
+    for name <- names do
+      route =
+        with %{callers: callers} = grant <- lookup(name),
+             true <- allowed?(callers, caller) and registered?(grant) do
+          chat_route()
+        else
+          _ -> "mailbox"
+        end
+
+      %{name: name, route: route}
+    end
+  end
+
+  def people(_), do: []
+
+  # The actual question must have been marked in this enrollment, even if the
+  # caller could start a new chat now. A handoff records acceptance, not a read.
+  def question_route(%Call{} = c) do
+    cond do
+      c.status == "delivered" and
+          Hub.repo().exists?(
+            from e in Event,
+              where: e.call_id == ^c.id and e.kind in ["delivered", "bridge_handoff"],
+              where: e.sender_via == "person_bridge"
+          ) ->
+        "accepted"
+
+      grant = lookup(c.to_name) ->
+        marked =
+          from q in eligible(grant),
+            join: e in Event,
+            on: e.call_id == q.id and e.kind == "request",
+            where: q.id == ^c.id and q.body == e.body,
+            where: fragment("json_extract(?, '$.bridge.generation')", e.meta) == ^grant.generation
+
+        if registered?(grant) and Hub.repo().exists?(marked), do: chat_route(), else: "mailbox"
+
+      true ->
+        "mailbox"
+    end
+  end
+
+  defp chat_route do
+    case Hub.Slack.snapshot() do
+      %{connected: true, private: true, unshared: true, membership: true} -> "chat"
+      _ -> "chat_paused"
+    end
+  end
+
   # Called inside the opening transaction, never by a subsequent delivery.
   def mark(meta, %{person: true}, %Call{} = call) do
     with %{} = grant <- lookup(call.to_name),
@@ -27,8 +87,10 @@ defmodule Hub.PersonBridge do
   def sensitive?(text),
     do: Regex.match?(~r/(?:xox[a-z]-|xapp-|xwfp-|Bearer\s+|-----BEGIN .*PRIVATE KEY)/i, text)
 
+  defp allowed?(callers, name), do: callers == "all" or name in callers
+
   defp permitted?(%{callers: callers}, c),
-    do: (callers == "all" or c.from_name in callers) and not sensitive?(c.body)
+    do: allowed?(callers, c.from_name) and not sensitive?(c.body)
 
   # The source trial can also constrain the grant to one session and exact texts.
   defp permitted?(g, c),

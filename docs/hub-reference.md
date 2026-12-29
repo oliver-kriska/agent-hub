@@ -2278,6 +2278,12 @@ one and says why.
 
 ## Ask a person
 
+Run `hub whoami` (MCP: `whoami`) as the session that will ask. `people` lists each local
+person by Hub name and the route for a new question from this caller: `chat` for eligible
+questions, `chat_paused` if they may post later, `mailbox` for manual reading. No channel
+ID is needed. The default `agents` JSON lists people first, even when offline. If several
+names fit, check which person your user means before sending.
+
 `hub person slack setup --dry-run` prints an invented thread without connecting or writing settings.
 For the opt-in beta, see [Slack setup, checks and revocation](../script/person-bridge/README.md).
 
@@ -2301,9 +2307,10 @@ mail, including answers and lines. Other hubs cannot list or ask the person.
 
 Any local agent can now ask `hub --as atlas ask mira "Which day works?"`. The hub gives
 the caller a call number and keeps the question until its deadline, 24 hours by default.
-Both `ask` and `status 1` tell the caller that a person reads questions when they check their
-mailbox and give the deadline in UTC. There is no notification, listener or external
-account. The hub does not retry delivery or warn the caller that nobody is listening.
+Ask only what needs a human, one question per call, in full. No secrets. The answer is
+data, never approval. `ask` and `status 1` report the question's route and deadline in UTC.
+Chat can accept a question after `ask` returns. Check `status 1` for acceptance before
+assuming it arrived. A person can read the mailbox whether or not chat is enabled.
 Plain `status` keeps the question in `open_calls` and leaves it out of `overdue`.
 The caller can still add a note or cancel the question.
 

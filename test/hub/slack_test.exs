@@ -272,6 +272,48 @@ defmodule Hub.SlackTest do
     call.id
   end
 
+  test "a session discovers people live and sees the route of its own question" do
+    import Hub.Test.Helpers
+    writer = attach("writer")
+    other = attach("other")
+
+    people = fn sock ->
+      {text, false} = call_tool(sock, "whoami", %{})
+      JSON.decode!(text)["people"]
+    end
+
+    assert people.(writer) == []
+    {worker, _, _} = enable()
+    assert people.(writer) == [%{"name" => "reader", "route" => "chat"}]
+    assert people.(other) == [%{"name" => "reader", "route" => "mailbox"}]
+    {text, false} = call_tool(writer, "agents", %{})
+    assert [%{"name" => "reader", "person" => true} | _] = JSON.decode!(text)["endpoints"]
+
+    for {sock, body} <- [{other, "Which day?"}, {writer, "Bearer example"}] do
+      ref = tool(sock, "ask", %{"to" => "reader", "request" => body})
+      assert %{"ref" => ^ref, "warning" => warning} = recv(sock)
+      assert warning =~ "mailbox"
+      refute warning =~ "chat thread"
+    end
+
+    ref = tool(writer, "ask", %{"to" => "reader", "request" => "Which day?"})
+    assert %{"ref" => ^ref, "warning" => warning, "text" => sent} = recv(writer)
+    assert warning =~ "chat thread"
+    refute warning =~ "accepted by chat"
+    [_, n] = Regex.run(~r/call (\d+)/, sent)
+    send(worker, :tick)
+    assert_receive {:post, _}, 2000
+    assert %{"state" => "waiting"} = command("check", %{"call_id" => String.to_integer(n)})
+    {status, false} = call_tool(writer, "status", %{"call_id" => String.to_integer(n)})
+    assert JSON.decode!(status)["callee"]["sentence"] =~ "accepted by chat"
+    Agent.update(StandIn, &%{&1 | users: ["U01", "U03"]})
+    assert %{"membership" => false} = command("check")
+    eventually(fn -> people.(writer) == [%{"name" => "reader", "route" => "chat_paused"}] end)
+    assert people.(other) == [%{"name" => "reader", "route" => "mailbox"}]
+    assert %{"status" => "off"} = command("off")
+    assert people.(writer) == [%{"name" => "reader", "route" => "mailbox"}]
+  end
+
   test "fail closed before registering or storing; verify the approved audience again", %{
     dir: dir
   } do

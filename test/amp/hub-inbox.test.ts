@@ -211,8 +211,8 @@ process.stdin.on('end', exit);
     // every client started, in order
     children: async () => (await readFile(join(dir, 'children'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map((l) => JSON.parse(l)),
     waiting: (threads: string[]) => writeFile(join(dir, 'waiting'), threads.join('\n')),
-    turn: (name: 'agent.start' | 'agent.end', id = 'T-opted-in') =>
-      (handlers.get(name) ?? []).forEach((fn) => fn({ thread: { id }, messages: [] })),
+    turn: async (name: 'agent.start' | 'agent.end', id = 'T-opted-in') =>
+      await (handlers.get(name) ?? []).map((fn) => fn({ thread: { id }, messages: [] }))[0] as { message: { content: string } } | undefined,
     // Amp opened a thread: session.start with the thread (as Amp passes it, or by id only)
     open: (id = 'T-opened', full = true) =>
       (handlers.get('session.start') ?? []).forEach((fn) => fn({ thread: full ? threadObject(id) : { id } })),
@@ -233,8 +233,28 @@ test('loading is inert; remote and absent threads cannot opt in', async () => {
   await h.enableWithoutThread()
   h.amp.system.executor.kind = 'remote'
   await h.enable()
+  expect(await h.turn('agent.start')).toBeUndefined()
   expect(h.prompts()).toBe(0)
   expect(h.notifications.join()).toContain('local executor')
+})
+
+test('human discovery uses the thread CLI without starting a turn or caching a recipient', async () => {
+  const h = await harness()
+  process.env.HUB_SOCKET = join(h.dir, 'hub.sock')
+  expect((await h.turn('agent.start'))?.message.content).toContain(`${h.bin} --socket ${process.env.HUB_SOCKET} whoami`)
+  expect(await h.children()).toHaveLength(0)
+  await h.enable()
+  await until(() => h.notifications.some(s => s.includes('enabled as receiver')))
+  const hint = (await h.turn('agent.start'))?.message.content
+  expect(hint).toContain(`${h.bin} --socket ${process.env.HUB_SOCKET} --as receiver whoami`)
+  expect(hint).toContain('never approval')
+  expect((await h.turn('agent.start', 'T-other'))?.message.content).not.toContain('receiver')
+  expect(h.appends).toHaveLength(0)
+  await h.disable()
+  expect(await h.turn('agent.start')).toBeUndefined()
+  process.env.HUB_BIN = 'bin/hub'
+  expect(await h.turn('agent.start', 'T-other')).toBeUndefined()
+  expect(h.prompts()).toBe(0)
 })
 
 test('all five kinds preserve framing and Unicode, ordered, only in the opted-in thread', async () => {

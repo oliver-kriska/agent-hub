@@ -590,8 +590,8 @@ defmodule Hub do
       only seen in the last 24 hours is left out too;
     * with `harness:` only that harness's, with `here: true` only the caller's project's: the
       rest is not counted;
-    * ordered: the caller's project (`here`) first, then the names it exchanged calls with in
-      the last 7 days, then the rest; online before offline inside each, else the
+    * ordered: local people first, then the caller's project (`here`), then the names it
+      exchanged calls with in the last 7 days, then the rest; online before offline inside each, else the
       directory's order.
 
   Nothing about reaching a name changes: one that is not listed can still be asked, and the
@@ -612,7 +612,8 @@ defmodule Hub do
       {listed, left} = Enum.split_with(entries, &listed?(&1, open, seen_since))
 
       rank = fn e ->
-        {if(e[:here], do: 0, else: if(MapSet.member?(recent, e.name), do: 1, else: 2)),
+        {e[:person] != true,
+         if(e[:here], do: 0, else: if(MapSet.member?(recent, e.name), do: 1, else: 2)),
          if(e[:online] == true, do: 0, else: 1)}
       end
 

@@ -21,7 +21,8 @@ defmodule Hub.Setup.AllowTest do
   # which added `wait_seconds` to `status`, explains unseen holds and delivery notices, and
   # says to read `inbox` on `other_mail`. The inbox description now shows how to wait
   # for new mail instead of polling. Re-pinned by say-if-idle: `tell` gained `if_idle`.
-  @texts_sha256 "db22642e635cd0d465e7bcdf33f8be76f0240a96fafe58d75a480082d60d853b"
+  # Person discovery: `agents`, `ask`, `whoami` and the instructions point to live routes.
+  @texts_sha256 "06f8b6ff4d7c875949f41ff1d1e07551bf3d2b27bb366ab9e1889c319085d4e6"
 
   setup %{tmp_dir: tmp} do
     home = Path.join(tmp, "home")

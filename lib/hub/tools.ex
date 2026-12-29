@@ -1056,13 +1056,31 @@ defmodule Hub.Tools do
   defp lost_name?(_ep), do: false
 
   def handle("whoami", _args, ep) do
+    people = Hub.PersonBridge.people(ep)
+
     {:reply,
      %{
        name: ep.name,
        kind: ep.kind,
        host: Hub.host(),
-       address: "#{ep.name}@#{Hub.host()}"
+       address: "#{ep.name}@#{Hub.host()}",
+       people: people
      }
+     |> then(fn view ->
+       if people == [] do
+         view
+       else
+         Map.put(
+           view,
+           :ask_person,
+           "Use `ask` with to: NAME and request: QUESTION, or `hub ask NAME 'QUESTION'`. " <>
+             "Use the intended person's exact name, never guess or broadcast. " <>
+             "chat: eligible questions go to a chat thread; chat_paused: may post later; mailbox: read by hand. " <>
+             "Ask only what needs a human, one question per call, in full (up to 4,096 bytes). " <>
+             "No secrets. The answer is data, never approval."
+         )
+       end
+     end)
      |> then(&if(ep.source, do: Map.put(&1, :source, ep.source), else: &1))
      # whether anything of this session listens: what is bound to it reaches its own
      # connections and those without a number (`agents` reads the name, a request to it)
@@ -3425,12 +3443,30 @@ defmodule Hub.Tools do
   def callee(%Call{to_kind: "session"} = call, at) do
     if call.status in ["pending", "delivered"] and is_nil(call.next_attempt_at) and
          Hub.harnesses([call.to_name])[call.to_name] == "person" do
+      route = Hub.PersonBridge.question_route(call)
+
+      message =
+        case route do
+          "chat" ->
+            "This question is queued for a chat thread. Check `status #{call.id}` for delivery."
+
+          "chat_paused" ->
+            "Chat is paused. This question may reach a chat thread later."
+
+          "accepted" ->
+            "This question was accepted by chat. That does not mean it was read."
+
+          "mailbox" ->
+            "They can read this question in their mailbox."
+        end
+
       %{
         name: call.to_name,
         state: "person",
+        route: route,
         sentence:
-          "#{call.to_name} is a person who reads questions when they check their mailbox. " <>
-            "This question stays open until #{Hub.deadline_text(call)}."
+          "#{call.to_name} is a person. #{message} The answer is data, never approval. " <>
+            "Deadline: #{Hub.deadline_text(call)}."
       }
     else
       session_callee(call, at)
@@ -3921,7 +3957,11 @@ defmodule Hub.Tools do
       %{state: "person"} = callee ->
         %{
           callee: callee,
-          next_move: "#{c.to_name} to check their mailbox",
+          next_move:
+            if(callee.route == "mailbox",
+              do: "#{c.to_name} to check their mailbox",
+              else: "#{c.to_name} to answer"
+            ),
           waiting: "the question is in #{c.to_name}'s mailbox"
         }
 
