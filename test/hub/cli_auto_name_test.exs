@@ -241,6 +241,7 @@ defmodule Hub.CliAutoNameTest do
         "status" => "offline",
         "connected" => false,
         "reach" => false,
+        "reactions" => false,
         "last_event" => 123,
         "private" => true,
         "unshared" => false,
@@ -261,6 +262,12 @@ defmodule Hub.CliAutoNameTest do
 
     assert HubCli.slack_status_text(%{"reach" => true}) =~ "reach: true"
     assert HubCli.slack_status_text(%{"reach" => "invented"}) == ""
+    assert text =~ "reactions: false (text fallback)"
+
+    assert HubCli.slack_status_text(%{"reactions" => true}) ==
+             "reactions: true (eyes acknowledgments enabled)"
+
+    assert HubCli.slack_status_text(%{"reactions" => "invented"}) == ""
     assert text =~ "last_event: 123 (Unix seconds)"
     assert text =~ "replies: 0"
     assert text =~ "call_id: 42"
@@ -428,6 +435,83 @@ defmodule Hub.CliAutoNameTest do
     defp reply(sock, msg) do
       :ok = Hub.Test.Helpers.send_line(sock, msg)
       :gen_tcp.close(sock)
+    end
+
+    @running "agent-hub 0.1.25 (commit 390b3c4)"
+    @installed "agent-hub 0.1.26 (commit b6ec266)"
+
+    defp slack_refusal(ctx, op, reason, welcome) do
+      Hub.Test.Helpers.compile_client!(Path.expand("../../priv/hub/hub.exs", __DIR__))
+
+      client =
+        Task.async(fn ->
+          Process.put({HubCli, :client_build}, @installed)
+          HubCli.slack_refusal(ctx.socket, op, reason)
+        end)
+
+      {:ok, sock} = :gen_tcp.accept(ctx.listen, @start_ms)
+
+      assert Hub.Test.Helpers.recv(sock) == %{
+               "type" => "attach",
+               "register" => false,
+               "harness" => "cli",
+               "name" => "cli-version"
+             }
+
+      reply(sock, Map.merge(%{type: "welcome", build: @running, secret: "invented"}, welcome))
+      Task.await(client)
+    end
+
+    test "Slack reach reports both builds even before the hub's first upgrade poll", ctx do
+      for installed <- [@running, @installed] do
+        up = %{installed: installed, restarts: "itself"}
+        text = slack_refusal(ctx, "reach", "unavailable", %{upgrade: up})
+        assert text =~ "Hub refused Slack reach: unavailable"
+        assert text =~ "the running hub is #{@running}, this client is #{@installed}"
+        assert text =~ "automatic handover usually happens within about 2 minutes"
+        assert text =~ "Try again then"
+        refute text =~ "invented"
+      end
+    end
+
+    test "Slack refusals keep the real failure and respect manual and blocked restarts", ctx do
+      manual = %{installed: @installed, restarts: "by_hand"}
+
+      for op <- ~w(verify setup test check off) do
+        text = slack_refusal(ctx, op, "hello or attach first", %{upgrade: manual})
+        assert text =~ "does not support the Slack beta"
+        assert text =~ @running
+        assert text =~ "does not restart by itself"
+        refute text =~ "2 minutes"
+      end
+
+      waiting = %{installed: @installed, restarts: "itself", waiting_for: 2}
+      text = slack_refusal(ctx, "off", "files", %{upgrade: waiting})
+      assert text =~ "Hub refused Slack off: files"
+      assert text =~ "once the 2 turn(s) it started have ended"
+      refute text =~ "Try again"
+      refute text =~ "2 minutes"
+    end
+
+    test "a newer installed hub does not promise to hand over to an old client", ctx do
+      newer = "agent-hub 0.1.27 (commit abc1234)"
+      welcome = %{build: newer, upgrade: %{installed: newer, restarts: "itself"}}
+      text = slack_refusal(ctx, "check", "unavailable", welcome)
+      assert text =~ newer
+      refute text =~ "automatic handover"
+      refute text =~ "Try again"
+    end
+
+    test "same build, missing or unsafe build reports leave only the safe refusal", ctx do
+      unsafe = "agent-hub 0.1.25-xap" <> "p-invented (commit abc1234)"
+
+      for build <- [@installed, nil, unsafe, "invented\nmessage", %{"text" => "invented"}] do
+        assert slack_refusal(ctx, "reach", "unavailable", %{build: build}) ==
+                 "Hub refused Slack reach: unavailable"
+      end
+
+      assert slack_refusal(ctx, "verify", "invented body", %{type: "rejected"}) ==
+               "Hub refused Slack verify"
     end
 
     defp registration(ctx, name, checks) do

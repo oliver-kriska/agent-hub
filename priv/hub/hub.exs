@@ -845,12 +845,17 @@ defmodule HubCli do
       "setup" -> slack_setup(socket, opts)
       "reach" -> slack_reach(socket)
       "off" ->
-        slack_request(socket, "off")
+        unless match?(%{"status" => "off"}, slack_request(socket, "off")),
+          do: die("no confirmation of Slack off from Hub; check before retrying")
         print("Slack bridge disabled. Existing messages and ledger entries are not deleted.")
       "check" ->
         fields = if rest == [], do: %{}, else: %{"call_id" => String.to_integer(hd(rest))}
         slack_status(slack_request(socket, "check", fields))
     end
+
+    # An older hub can succeed but omit newer status fields. Never delay revocation
+    # for a build check or advise repeating a successful command.
+    if hint = slack_build_hint(socket, false), do: warn(hint)
   catch
     :throw, :no_token -> die("Slack setup cancelled; both tokens are required")
     # No exception, stack frame or unexpected reply may print the request or input.
@@ -1010,13 +1015,71 @@ defmodule HubCli do
     msg = Map.merge(fields, %{"type" => "person_slack", "op" => op, "terminal" => true, "harness" => "cli"})
     case person_exchange(socket, msg, nil, if(op == "test", do: 120_000, else: 60_000)) do
       {:ok, %{"type" => "slack_ok", "result" => result}} when is_map(result) -> result
-      {:ok, %{"type" => "rejected", "reason" => "hello or attach first"}} ->
-        die("this hub does not support the Slack beta")
       {:ok, %{"type" => "rejected", "reason" => reason}} ->
-        code = if slack_code?(reason), do: ": #{reason}", else: ""
-        die("Hub refused Slack #{op}#{code}")
+        die(slack_refusal(socket, op, reason))
       _ -> die("no confirmation of Slack #{op} from Hub; check before retrying")
     end
+  end
+
+  @doc false
+  def slack_refusal(socket, op, reason) do
+    message = cond do
+      reason == "hello or attach first" -> "this hub does not support the Slack beta"
+      slack_code?(reason) -> "Hub refused Slack #{op}: #{reason}"
+      true -> "Hub refused Slack #{op}"
+    end
+
+    # `unavailable` can also mean no enrollment or a worker failure. Keep the
+    # refusal; a different build is a clue, not proof that the command is missing.
+    retry = reason in ["hello or attach first", "unavailable", "invalid_command"] and op in ~w(verify reach check)
+    if hint = slack_build_hint(socket, retry), do: "#{message}; #{hint}", else: message
+  end
+
+  # Accept release and checkout build IDs, not arbitrary welcome text.
+  @slack_build ~r/\Aagent-hub (?:checkout|\d[0-9A-Za-z.+-]{0,63}) \(commit (?:[0-9a-f]{1,64}|unknown(?:: not built by rel\/package\.sh)?)\)\z/
+
+  # Like --version, but read only the build report: no name lookup, secret, folder
+  # or welcome side effects. A failed probe must not replace the actual outcome.
+  defp slack_build_hint(socket, retry) do
+    with {:ok, sock} <- :gen_tcp.connect({:local, socket}, 0, [:binary, packet: :line, active: false], 1_000) do
+      try do
+        probe = %{type: "attach", name: "cli-version", harness: "cli", register: false}
+        mine = client_build()
+        with nil <- trust_error(socket),
+             :ok <- send_line(sock, probe),
+             {:ok, %{"type" => "welcome", "build" => hub} = w} when is_binary(hub) and hub != mine <- recv(sock, 1_000),
+             true <- hub =~ @slack_build and not Regex.match?(~r/(?:xox[a-z]|xapp|xwfp)-/i, hub) do
+          slack_build_line(hub, mine, w["upgrade"], retry)
+        else
+          _ -> nil
+        end
+      after
+        :gen_tcp.close(sock)
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  # As in hub doctor, a newer client may be ahead of the first 30-second poll.
+  # A stale client on a newer installed hub is not waiting for a handover.
+  defp slack_build_line(hub, mine, %{"restarts" => "itself", "installed" => hub} = up, retry) do
+    with {:ok, running} <- Version.parse(Enum.at(String.split(hub), 1)),
+         {:ok, client} <- Version.parse(Enum.at(String.split(mine), 1, "")),
+         :lt <- Version.compare(running, client) do
+      slack_handover(hub, mine, up, retry)
+    else
+      _ -> stale_line(hub, mine, up)
+    end
+  end
+
+  defp slack_build_line(hub, mine, %{"restarts" => "itself", "installed" => mine} = up, retry),
+    do: slack_handover(hub, mine, up, retry)
+  defp slack_build_line(hub, mine, up, _retry), do: stale_line(hub, mine, up)
+
+  defp slack_handover(hub, mine, up, retry) do
+    "the running hub is #{hub}, this client is #{mine}. After an upgrade, automatic handover usually happens #{restart_when(up)}. " <>
+      if(retry, do: "Try again then; check `hub --version` if the builds still differ.", else: "Check `hub --version` then.")
   end
 
   # Only short protocol codes, counts and flags. Never dump a raw response, even on error.
@@ -1031,7 +1094,7 @@ defmodule HubCli do
 
   @doc "Status only: no message bodies, binding, tokens or other unrecognized fields."
   def slack_status_text(result) do
-    keys = ~w(status connected reach reason last_event private unshared membership possible_gap call_id root current replies seen state)
+    keys = ~w(status connected reach reactions reason last_event private unshared membership possible_gap call_id root current replies seen state)
     for key <- keys, line = slack_field(key, result[key]) do
       line
     end
@@ -1043,6 +1106,8 @@ defmodule HubCli do
   defp slack_field("last_event", n) when is_integer(n), do: "last_event: #{n} (Unix seconds)"
   defp slack_field("membership", b) when is_boolean(b), do: "membership: #{b} (true means unchanged since verification)"
   defp slack_field("reach", b) when is_boolean(b), do: "reach: #{b} (true means the operator enabled new Slack threads)"
+  defp slack_field("reactions", true), do: "reactions: true (eyes acknowledgments enabled)"
+  defp slack_field("reactions", false), do: "reactions: false (text fallback)"
   defp slack_field(k, b) when k in ~w(connected private unshared root current) and is_boolean(b), do: "#{k}: #{b}"
   defp slack_field(k, n) when k in ~w(call_id replies seen) and is_integer(n) and n >= 0, do: "#{k}: #{n}"
   defp slack_field(k, code) when k in ~w(status reason state), do: if(slack_code?(code), do: "#{k}: #{code}")
