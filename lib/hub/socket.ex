@@ -651,11 +651,20 @@ defmodule Hub.Conn do
         release_held(%{}, %{ref => batch}, state)
         {:noreply, state}
 
-      {{:batch, %{inbox_token: ^token} = batch, _}, acks} ->
-        Timeline.finish(batch.offers, "timeout")
+      {{:batch, %{inbox_token: ^token} = batch, how}, acks} ->
+        # Only the reservations expire. A late receipt still confirms unrelated mail.
+        ids = MapSet.new(batch.reserved)
+        {expired, offers} = Enum.split_with(batch.offers, fn {id, _} -> id in ids end)
+        Timeline.finish(expired, "timeout")
         Hub.release_inbox(batch)
-        give_back(batch[:wake_counted])
-        {:noreply, %{state | acks: acks}}
+
+        if offers == [] and batch.previous == [] and batch.elsewhere == [] do
+          give_back(batch[:wake_counted])
+          {:noreply, %{state | acks: acks}}
+        else
+          rest = batch |> Hub.without_requests(ids) |> Map.drop([:reserved, :inbox_token])
+          {:noreply, put_in(state.acks[ref], {:batch, %{rest | offers: offers}, how})}
+        end
 
       _ ->
         {:noreply, state}
@@ -785,6 +794,21 @@ defmodule Hub.Conn do
     end
   end
 
+  # A wait may have ended and its client reused the ref before the retry arrived.
+  def handle_info({:timeout, timer, {:retry_inbox, ref}}, state) do
+    case state.waits do
+      %{^ref => %{retry_timer: ^timer} = wait} ->
+        state = put_in(state.waits[ref], Map.delete(wait, :retry_timer))
+
+        if wait[:cap_timer],
+          do: {:noreply, state},
+          else: handle_info({:wake_cap_free, ref}, state)
+
+      _ ->
+        {:noreply, state}
+    end
+  end
+
   def handle_info({:wake_cap_free, ref}, state) do
     case state.waits do
       %{^ref => %{type: :listen} = wait} ->
@@ -805,6 +829,9 @@ defmodule Hub.Conn do
             state = send_inbox(state, ref, text, batch, wait[:ack])
             {:noreply, %{state | waits: Map.delete(state.waits, ref)}}
 
+          :contended ->
+            {:noreply, retry_inbox(state, ref)}
+
           {:capped, free_in} ->
             {:noreply, cap_timer(state, ref, free_in)}
 
@@ -814,7 +841,7 @@ defmodule Hub.Conn do
 
           # nothing new (a plain inbox took it): the next offer to this wait arms the timer again
           :nothing ->
-            {:noreply, state}
+            {:noreply, put_in(state.waits[ref], Map.delete(wait, :batch_request))}
         end
 
       _ ->
@@ -884,8 +911,12 @@ defmodule Hub.Conn do
   defp moved?(_state, _which), do: false
 
   # Check the deadline after the reservation's database read, just before writing.
-  defp reserved?({:bind, _}, {dispatcher, _}, meta) do
-    Hub.reserve_offer(String.to_integer(meta["call_id"]), dispatcher)
+  defp reserved?({target, number}, {dispatcher, _}, %{"kind" => "request"} = meta) do
+    if target == :bind or Hub.provisional_claim?(number) do
+      Hub.reserve_offer(String.to_integer(meta["call_id"]), dispatcher, number)
+    else
+      true
+    end
   rescue
     e in [DBConnection.ConnectionError, Exqlite.Error] ->
       Logger.error("hub could not check request before delivery: #{Exception.message(e)}")
@@ -946,6 +977,13 @@ defmodule Hub.Conn do
           # free or it is the session's own (an answer); a counted item while the window is
           # full is held below, and the timer already armed carries it
           batch? and not shared? ->
+            state =
+              if meta["kind"] == "request" do
+                put_in(state.waits[ref][:batch_request], String.to_integer(meta["call_id"]))
+              else
+                state
+              end
+
             {:reply, false, free_now(state, ref)}
 
           true ->
@@ -966,8 +1004,11 @@ defmodule Hub.Conn do
                 wait = if shared?, do: Map.put(wait, :held_beside, held_beside(state)), else: wait
                 {text, along} = Hub.Tools.wait_result(wait, event, along)
 
-                if not reserved?(which, from, meta) or late?(deadline) or moved?(state, which) do
+                reserved = reserved?(which, from, meta)
+
+                if not reserved or late?(deadline) or moved?(state, which) do
                   give_back(woke)
+                  state = if reserved, do: state, else: retry_inbox(state, ref)
                   {:reply, false, state}
                 else
                   stop_timers(wait)
@@ -1393,6 +1434,22 @@ defmodule Hub.Conn do
   defp stop_timers(wait) do
     Process.cancel_timer(wait.timer)
     if is_reference(timer = wait[:cap_timer]), do: Process.cancel_timer(timer)
+    if is_reference(timer = wait[:retry_timer]), do: Process.cancel_timer(timer)
+  end
+
+  # A competing handoff can be abandoned without a new offer. Re-read without
+  # changing dispatch backoff or telling an idle listener it hit its wake cap.
+  defp retry_inbox(state, ref) do
+    case state.waits[ref] do
+      %{type: :any} = wait when not is_map_key(wait, :retry_timer) ->
+        put_in(
+          state.waits[ref][:retry_timer],
+          :erlang.start_timer(500, self(), {:retry_inbox, ref})
+        )
+
+      _ ->
+        state
+    end
   end
 
   # One cap timer per wait: when it fires, the wait takes what the cap held, if a wake is free.
@@ -1959,8 +2016,14 @@ defmodule Hub.Conn do
 
         if wait.type == :listen, do: listen_start(wait.number, ref, state.ep)
         {capped, wait} = Map.pop(wait, :capped)
+        {contended, wait} = Map.pop(wait, :contended)
         state = %{state | waits: Map.put(state.waits, ref, Map.put(wait, :timer, timer))}
-        if capped, do: cap_timer(state, ref, capped), else: state
+
+        cond do
+          capped -> cap_timer(state, ref, capped)
+          contended -> retry_inbox(state, ref)
+          true -> state
+        end
     end
   end
 

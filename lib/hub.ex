@@ -5754,7 +5754,7 @@ defmodule Hub do
   # about to write reserves the request, on behalf of the dispatcher until its mark.
   # The same round can go on to another connection if the first one declines.
   @doc false
-  def reserve_offer(id, dispatcher) do
+  def reserve_offer(id, dispatcher, number) do
     slot = {:taking, id}
 
     held? =
@@ -5768,7 +5768,7 @@ defmodule Hub do
         false
 
       match?([{_, ^dispatcher, _, _}], :ets.lookup(Hub.Leases, id)) ->
-        repo().exists?(unbound_requests([id]))
+        repo().exists?(pending_requests([id], number))
 
       true ->
         :ets.delete_object(Hub.Leases, {slot, dispatcher, false, false})
@@ -5776,10 +5776,10 @@ defmodule Hub do
     end
   end
 
-  defp unbound_requests(ids),
+  defp pending_requests(ids, number),
     do:
-      from(c in Call,
-        where: c.id in ^ids and c.status == "pending" and is_nil(c.to_session),
+      from(c in by_number(Call, :to_session, number),
+        where: c.id in ^ids and c.status == "pending",
         select: c.id
       )
 
@@ -5795,8 +5795,15 @@ defmodule Hub do
     ArgumentError -> false
   end
 
+  # A held listen may still give its claim back (unclaim/2) while its own
+  # conversation is reading. Other explicit session bindings cannot move.
+  @doc false
+  def provisional_claim?("antigravity:" <> _), do: true
+  def provisional_claim?("opencode:" <> _), do: true
+  def provisional_claim?(_), do: false
+
   @doc """
-  Decide what to hand over while holding unbound requests for this numbered reader.
+  Decide what to hand over while holding requests that could change hands.
   Recheck the rows under the reservations: a winner may have marked and left since
   the snapshot. Only a batch going to the socket keeps its reservations, until the
   write or its confirmation (`release_inbox/1`). Never hold a database lock over I/O.
@@ -5805,25 +5812,21 @@ defmodule Hub do
     inbox = inbox(ep.name, number, ep.own_answers)
 
     ids =
-      for %{status: "pending", to_session: nil, id: id} <- inbox.requests,
+      for %{status: "pending", to_session: to, id: id} <- inbox.requests,
           is_binary(number),
+          is_nil(to) or provisional_claim?(to),
           do: id
 
-    if ids == [], do: decide.(inbox, false), else: reserve_inbox(inbox, ids, decide)
+    if ids == [], do: decide.(inbox, false), else: reserve_inbox(inbox, number, ids, decide)
   end
 
-  defp reserve_inbox(inbox, ids, decide) do
+  defp reserve_inbox(inbox, number, ids, decide) do
     held = Enum.filter(ids, &take_slot({:taking, &1}))
 
     try do
-      available = if held == [], do: [], else: repo().all(unbound_requests(held))
+      available = if held == [], do: [], else: repo().all(pending_requests(held, number))
       skip = MapSet.difference(MapSet.new(ids), MapSet.new(available))
-
-      inbox = %{
-        inbox
-        | requests: Enum.reject(inbox.requests, &(&1.id in skip)),
-          notes: Enum.reject(inbox.notes, &(&1.call_id in skip))
-      }
+      inbox = without_requests(inbox, skip)
 
       # Even a free slot can belong to a stale snapshot: another reader just marked
       # the request. Let a waiting batch see which session got it on the next read.
@@ -5847,6 +5850,28 @@ defmodule Hub do
 
   @doc false
   def release_inbox(batch), do: Enum.each(Map.get(batch, :reserved, []), &release_request/1)
+
+  @doc false
+  def without_requests(inbox, skip) do
+    %{
+      inbox
+      | requests: Enum.reject(inbox.requests, &(&1.id in skip)),
+        notes: Enum.reject(inbox.notes, &(&1.call_id in skip))
+    }
+  end
+
+  @doc false
+  def status_inbox(name, number) do
+    inbox = inbox(name, number)
+
+    skip =
+      for %{status: "pending", id: id} <- inbox.requests,
+          is_binary(number) and taking?(id),
+          into: MapSet.new(),
+          do: id
+
+    without_requests(inbox, skip)
+  end
 
   # ---------------------------------------------------------------- inbox (pull delivery)
 
@@ -6380,11 +6405,9 @@ defmodule Hub do
           where: c.to_name == ^name and c.status in ^Call.open_statuses(),
           order_by: c.id,
           limit: @mail_rows,
-          select: {c.id, c.status, c.to_session}
+          select: {c.id, c.status}
       )
-      |> Enum.reject(fn {id, status, to} ->
-        status == "pending" and is_nil(to) and taking?(id)
-      end)
+      |> Enum.reject(fn {id, status} -> status == "pending" and taking?(id) end)
 
     answers =
       repo().all(
@@ -6417,7 +6440,7 @@ defmodule Hub do
     # a new kind of id also goes into `Hub.Numbers`' wake-mark tags (`stored_ids/1`): one it
     # cannot read back makes the whole stored mark none
     Enum.concat([
-      for({id, "pending", _} <- requests, do: {:request, id}),
+      for({id, "pending"} <- requests, do: {:request, id}),
       Enum.map(answers, &{:answer, &1}),
       notes,
       Enum.map(to_it.(unseen_cancels(name, number), :to_session), &{:cancelled, &1.id}),

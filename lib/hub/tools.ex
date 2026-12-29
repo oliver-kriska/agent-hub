@@ -1315,10 +1315,8 @@ defmodule Hub.Tools do
     Hub.for_inbox(ep, number, fn inbox, busy? ->
       if ms > 0 do
         case hand_over(inbox, since, ep, busy?) do
-          :nothing ->
-            # Two waits of one session can take the same wake-cap batch. If its
-            # other connection marks a request first, it is still new to this wait.
-            wait = %{wait | since: since || DateTime.utc_now()}
+          why when why in [:nothing, :contended] ->
+            wait = if busy?, do: Map.put(wait, :contended, true), else: wait
 
             reminder(inbox, since, int(args["idle_s"]), ep) || idle_line(said, inbox, since, ep) ||
               {:wait, wait, ms, []}
@@ -1820,7 +1818,7 @@ defmodule Hub.Tools do
     # Keep it across cap retries so a live offer can still wake us when a slot frees.
     saved = Hub.Presence.status_seen({key, :mail})
     seen = if saved in [nil, :full], do: previous || MapSet.new(), else: saved
-    mail = status_mail(Hub.inbox(name, number), id, seen)
+    mail = status_mail(Hub.status_inbox(name, number), id, seen)
     seen = if saved == :full and is_nil(previous), do: mail, else: seen
 
     # Forget only what an inbox read took. Capped mail is still new when a wake frees.
@@ -1953,7 +1951,9 @@ defmodule Hub.Tools do
 
                 _ ->
                   # A listener may already have taken this offer. Include it either way.
-                  current = Hub.inbox(name, number) |> status_mail(id, mail) |> MapSet.put(item)
+                  current =
+                    Hub.status_inbox(name, number) |> status_mail(id, mail) |> MapSet.put(item)
+
                   {:mail, current, MapSet.difference(current, mail)}
               end
           end
@@ -2403,9 +2403,8 @@ defmodule Hub.Tools do
 
     cond do
       not new?(inbox, since) ->
-        # A handoff that fails need not cause another offer to this wait. Reuse the
-        # batch timer only while contended, without rearming the dispatcher's backoff.
-        if busy?, do: {:capped, 500}, else: :nothing
+        # A handoff that fails need not cause another offer to this wait.
+        if busy?, do: :contended, else: :nothing
 
       not counted_new?(inbox, since) ->
         {:inbox, inbox_text(inbox), inbox}
@@ -2483,11 +2482,14 @@ defmodule Hub.Tools do
   end
 
   @doc """
-  An open wait's cap timer fired (`Hub.Conn`): the batch if a wake is free now and something
-  new waits, `{:capped, free_in_ms}` if the cap still holds, or `:nothing` new.
+  An open wait's timer fired (`Hub.Conn`): the batch if a wake is free now and something
+  new waits, `{:capped, free_in_ms}` if the cap still holds, `:contended` if another
+  reader may give the request back, or `:nothing` new.
   """
-  def wait_freed(wait, ep),
-    do: Hub.for_inbox(ep, Hub.Numbers.of(ep), &hand_over(&1, wait[:since], ep, &2))
+  def wait_freed(wait, ep) do
+    since = if id = wait[:batch_request], do: {:offered, id, wait.since}, else: wait.since
+    Hub.for_inbox(ep, Hub.Numbers.of(ep), &hand_over(&1, since, ep, &2))
+  end
 
   # The hub's one reminder per request to a session that sits idle with it (`Hub.still_open/3`),
   # as a wait's batch: which requests (`reminder_view/1`; not their texts or notes, which the
@@ -2761,6 +2763,11 @@ defmodule Hub.Tools do
   defp delivered_before?(_b, _c), do: false
 
   defp new_request?(%Call{status: "pending"}, _since), do: true
+
+  # Two waits of one session can take the same wake-cap batch. Only the request
+  # explicitly offered to both is new if the other wait marked it first.
+  defp new_request?(%Call{id: id}, {:offered, id, _}), do: true
+  defp new_request?(call, {:offered, _, since}), do: new_request?(call, since)
 
   defp new_request?(%Call{delivered_at: %DateTime{} = at}, %DateTime{} = since),
     do: DateTime.compare(at, since) != :lt

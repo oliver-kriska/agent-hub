@@ -285,6 +285,31 @@ defmodule Hub.WakeCapTest do
     _ = ref
   end
 
+  test "a cap timer does not wake again for a request a plain inbox already took" do
+    cap(1)
+    opts = [session: "claude:one", session_from: "hook"]
+    w = attach("w", opts)
+    [{conn, _}] = Registry.lookup(Hub.Presence, "w")
+    plain = attach("w", opts)
+    await_dispatches()
+    key = {:session, "claude:one"}
+    assert {:ok, _, _} = Hub.WakeCap.take(key, "w")
+    ref = waiting(w)
+    held = send_call("boss")
+    offer(held)
+    assert held_ids(key) == MapSet.new([held.id])
+    {text, false} = call_tool(plain, "inbox", %{})
+    assert ids(JSON.decode!(text)) == [held.id]
+    caught_up(plain)
+    assert call!(held.id).status == "delivered"
+
+    age()
+    send(conn, {:wake_cap_free, ref})
+    assert Map.has_key?(:sys.get_state(conn).waits, ref)
+    assert wakes(key) == 0
+    assert {:error, :timeout} = recv(w, 0)
+  end
+
   test "a wait already open gets the held batch from its own cap timer, with no new offer" do
     cap(1)
     w = attach("w")

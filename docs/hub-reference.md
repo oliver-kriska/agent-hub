@@ -2130,10 +2130,11 @@ before numbers existed: it can take any of the name's events, and a request it t
 bound to no session.
 
 While one numbered session is taking an unbound request, another's `inbox` skips it
-and its notes. `agents` still counts it until the hub records delivery. A waiting inbox
-checks again if the first handoff fails. A client that gets a batch has a minute to
-confirm it before the hub releases the reservation. A lost confirmation or a hub restart
-can still cause another delivery.
+and its notes. The same protection applies while an Antigravity or OpenCode listener
+can still give back its claim. `agents` counts the request until the hub records delivery.
+A waiting inbox checks again if the first handoff fails. A client has a minute to
+confirm the reserved requests. A later receipt still confirms the rest of the batch.
+A lost confirmation or a hub restart can still cause another delivery.
 
 To reach one of several sessions under a name, give `ask --session S` (MCP: `session`): S is
 its short from `agents` (at least 4 characters) or its number. The call goes to that session
