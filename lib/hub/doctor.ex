@@ -441,6 +441,7 @@ defmodule Hub.Doctor do
         [
           check("hub.answers", :ok, "the hub answers", nil),
           build_check,
+          open_files(reply),
           wake_cap(reply),
           reclaims(reply),
           idle_reminder(reply, opts),
@@ -451,6 +452,7 @@ defmodule Hub.Doctor do
         [
           check("hub.answers", :fail, "no answer: #{why}", start),
           check("hub.build", :skipped, "not known without an answer", nil),
+          check("hub.open_files", :skipped, "not known without an answer", nil),
           check("hub.wake_cap", :skipped, "not known without an answer", nil),
           check("hub.reclaims", :skipped, "not known without an answer", nil),
           check("hub.idle_reminder", :skipped, "not known without an answer", nil),
@@ -470,6 +472,34 @@ defmodule Hub.Doctor do
   end
 
   defp session_check(_reply, _pid, _opts), do: []
+
+  defp open_files(%{"open_files" => %{"used" => used, "limit" => limit}})
+       when is_integer(used) and used >= 0 and is_integer(limit) and limit > 0 do
+    found = "#{used} of #{limit} files open in the hub"
+
+    if used * 5 >= limit * 4 do
+      check(
+        "hub.open_files",
+        :warn,
+        found,
+        "close unused sessions or restart the hub with a higher open-file limit"
+      )
+    else
+      check("hub.open_files", :ok, found, nil)
+    end
+  end
+
+  defp open_files(%{"open_files" => _}),
+    do:
+      check(
+        "hub.open_files",
+        :skipped,
+        "not known: the hub could not read its open files or limit",
+        nil
+      )
+
+  defp open_files(_reply),
+    do: check("hub.open_files", :skipped, "not known: the hub's answer does not say", nil)
 
   # What to do about builds that differ, from the hub's own report of the build installed and
   # whether it restarts onto it by itself (`Hub.Upgrade.status/0`), as the client words its

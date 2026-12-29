@@ -314,6 +314,25 @@ defmodule Hub.Socket do
   # after a failed accept (no file descriptor left, `:emfile`), before the next try
   @accept_pause_ms 100
 
+  # The VM's poller knows the descriptor limit even when we cannot open another file
+  # or start a shell. The port limit is a different number, and excludes regular files.
+  defp file_limit do
+    Enum.find_value(:erlang.system_info(:check_io), fn poll ->
+      if !poll[:fallback], do: poll[:max_fds]
+    end)
+  end
+
+  @doc false
+  def open_files do
+    dir = if :os.type() == {:unix, :linux}, do: "/proc/self/fd", else: "/dev/fd"
+
+    case File.ls(dir) do
+      # The listing includes the descriptor used to read the directory itself.
+      {:ok, entries} -> %{"used" => length(entries) - 1, "limit" => file_limit()}
+      {:error, _} -> nil
+    end
+  end
+
   # Linked to the listener: it must not die over one connection. A connection it cannot hand
   # over is closed. A failed accept or hand-over is logged once, and the next try waits a pause,
   # until one works again.
@@ -337,15 +356,32 @@ defmodule Hub.Socket do
         :ok
 
       {:error, reason} ->
-        if failures == 0,
-          do:
-            Logger.warning(
-              "hub accept failed: #{inspect(reason)}; tried again every #{@accept_pause_ms} ms"
-            )
+        if failures == 0, do: accept_warning(reason)
 
         Process.sleep(@accept_pause_ms)
         accept_loop(lsock, owner, accept, failures + 1)
     end
+  end
+
+  defp accept_warning(reason) when reason in [:emfile, :enfile] do
+    why =
+      if reason == :emfile,
+        do: ":emfile, hub out of open files",
+        else: ":enfile, system out of open files"
+
+    limit = file_limit() || "unknown"
+    connections = DynamicSupervisor.count_children(Hub.ConnSup).active
+
+    Logger.warning(
+      "hub accept failed: #{why} (hub limit #{limit}, #{connections} connections); close unused sessions or raise the open-file limit; retrying every #{@accept_pause_ms} ms",
+      plain: true
+    )
+  end
+
+  defp accept_warning(reason) do
+    Logger.warning(
+      "hub accept failed: #{inspect(reason)}; tried again every #{@accept_pause_ms} ms"
+    )
   end
 
   @doc false
@@ -2069,6 +2105,7 @@ defmodule Hub.Conn do
         "type" => "held_list",
         "host" => Hub.host(),
         "build" => Hub.Build.current(),
+        "open_files" => Hub.Socket.open_files(),
         "now" => DateTime.to_iso8601(DateTime.utc_now()),
         "calls" => calls,
         # not holds: items a session's wake cap keeps queued (`Hub.WakeCap`), apart from them

@@ -57,14 +57,20 @@ the session and are not in the table.
 
 ## The first limit you may meet: open files
 
-Each connection is one open file. The hub had about 58 more open for itself. A hub keeps the limit
-it was started with, and macOS gives a login service 256 unless it is told otherwise
-(`launchctl limit maxfiles` shows it; in a shell, `ulimit -n`). The runs with 20 and 60 sessions had
-that limit. The run with 200 sessions needed 351 files and was given 4,096.
+Each connection takes one open file. The hub had about 58 more open for itself. In the 0.1.22
+trials the macOS login service's limit of 256 was enough for 20 and 60 sessions. With that limit,
+200 sessions could not all connect. The run that finished used up to 351 files out of 4,096.
 
-With 256 files, 200 sessions did not all get in. The hub wrote `hub accept failed: :emfile` to its
-terminal log and kept running, trying again every 100 ms, and the next stand-ins got no connection.
-That trial stopped there, before any message was sent.
+`hubd start` now tries to raise its own soft limit to 4,096 before the runtime starts. That leaves
+room for bursts of connections well above the 351 measured here. It keeps a higher limit, stops
+at the hard limit and starts with what it has if the change fails. This works the same in a
+terminal, under Homebrew and in the Linux user service. The usual systemd defaults are 1,024
+soft and 524,288 hard, so the unit needs no `LimitNOFILE` override.
+
+Check `hub doctor` for the running hub's count and limit. `hub.open_files` warns at 80% so there
+is still room to connect and check. If the hub runs out, a new connection may get no answer.
+The hub writes the limit and connection count to `logs/hub.log` once and retries every 100 ms.
+Close unused sessions, or give the hub a higher limit and restart it.
 
 ## What was not tried
 

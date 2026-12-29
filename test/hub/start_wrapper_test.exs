@@ -38,6 +38,12 @@ defmodule Hub.StartWrapperTest do
     File.write!(Path.join(root, "releases/start_erl.data"), "17 #{vsn}")
     File.write!(Path.join(root, "releases/COOKIE"), "cookie")
     File.cp!(@env_sh, Path.join(root, "releases/#{vsn}/env.sh"))
+
+    File.cp!(
+      Path.join(Path.dirname(@env_sh), "overlays/open-files.sh"),
+      Path.join(root, "open-files.sh")
+    )
+
     File.write!(Path.join(root, "BUILD"), "agent-hub #{name}\n")
     File.write!(Path.join(root, "status"), "#{status}")
     write_exec(Path.join(root, "bin/hubd"), @bin_hubd)
@@ -86,6 +92,33 @@ defmodule Hub.StartWrapperTest do
   setup %{tmp_dir: dir} do
     File.mkdir_p!(Path.join(dir, "home"))
     %{current: Path.join(dir, "current")}
+  end
+
+  test "start raises only the soft file limit, up to the hard limit, never down", %{tmp_dir: dir} do
+    root = release(dir, "a", "0.1.0", 0, "ulimit -S -n; ulimit -H -n")
+    launcher = Path.join(dir, "launch")
+    {hard, 0} = System.cmd("/bin/sh", ["-c", "ulimit -H -n"])
+    ceiling = if hard == "unlimited\n", do: 8192, else: String.to_integer(String.trim(hard))
+
+    for {command, soft, max, expected} <- [
+          {"start", 256, 512, 512},
+          {"start", 256, 8192, 4096},
+          {"start", 6144, 8192, 6144},
+          {"eval", 256, 8192, 256}
+        ],
+        max <= ceiling do
+      write_exec(launcher, """
+      #!/bin/sh
+      set -e
+      ulimit -S -n 256
+      ulimit -H -n #{max}
+      ulimit -S -n #{soft}
+      exec #{q(root)}/bin/hubd "$@"
+      """)
+
+      assert {[_], output, 0} = start(dir, launcher, [], [command])
+      assert output == "#{expected}\n#{max}\n"
+    end
   end
 
   test "through the stable root: a child, restartable; its status is ours",

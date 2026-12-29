@@ -79,14 +79,34 @@ defmodule Hub.LogFileTest do
              ~r/\[warning\] in Hub\.LogFileTest\..+; see the hub's terminal or service log$/m
   end
 
+  test "file exhaustion reaches the log once across retries, without connection text", %{
+    tmp_dir: tmp
+  } do
+    Hub.LogFile.attach(dir: tmp, enabled: true)
+    for result <- [:emfile, :emfile, :closed], do: send(self(), {:accept, result})
+    accept = fn _ -> receive do: ({:accept, result} -> {:error, result}) end
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      Hub.Socket.accept_loop(:no_socket, self(), accept)
+    end)
+
+    assert [line] = read(tmp) |> String.split("\n") |> Enum.filter(&(&1 =~ "hub accept failed"))
+
+    assert line =~
+             ~r/:emfile, hub out of open files \(hub limit \d+, \d+ connections\); close unused sessions/
+  end
+
   # The words of a marked line are the hub's own. Every Logger call in lib/ whose options hold
   # `plain` is read from the module's syntax tree: its options must be a literal `plain: true`,
   # and its message only literal text joined with the values below, each read where it is
-  # made: names (`[A-Za-z0-9._-]`), ids, counts, the push kinds, the two fixed reasons of a lost
-  # welcome, the data folder's paths. Any other value (a call, `inspect`, an error's message)
+  # made: names (`[A-Za-z0-9._-]`), ids, counts, the push kinds, fixed reasons for a lost
+  # welcome or file exhaustion, data folder paths. Any other value (a call, `inspect`, an error's message)
   # fails until it is read and added here.
   @plain_values [
     "n",
+    "limit",
+    "connections",
+    "@accept_pause_ms",
     "runtime.label()",
     "3 * ms",
     "took",
@@ -110,8 +130,8 @@ defmodule Hub.LogFileTest do
           call <- marked_calls(File.read!(path)),
           do: {Path.relative_to(path, root), call}
 
-    # the lines marked on 2026-12-28; one more or one fewer moves this
-    assert length(calls) == 11, inspect(calls, pretty: true)
+    # the lines marked on 2026-12-29; one more or one fewer moves this
+    assert length(calls) == 12, inspect(calls, pretty: true)
 
     for {path, {opts, message}} <- calls do
       assert opts == [plain: true], "#{path}: the mark is not a literal plain: true"

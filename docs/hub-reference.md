@@ -3129,6 +3129,7 @@ ok       hub.socket            ~/Library/Application Support/agent-hub/hub.sock:
 ok       hub.folders           the socket's folders only you can change
 ok       hub.answers           the hub answers
 ok       hub.build             the hub runs this install's build: agent-hub 0.2.0 (commit …)
+ok       hub.open_files        83 of 4096 files open in the hub
 ok       hub.wake_cap          no session is at its wake cap
 ok       hub.reclaims          no folder name was taken again more than 10 times in the last hour
 ok       hub.idle_reminder     off, as it comes: no session is reminded (`hub listen reminders on` turns it on: a Claude Code session idle for 10 min is then reminded once of a request it left open, a turn each time); in the last day 0 request(s) reminded of, 0 answered after
@@ -3163,6 +3164,12 @@ What it looks at:
   cap, and which folder names were taken again more than 10 times in the last hour
   (`hub.reclaims`, a `warn` only when that closed something that waited: see "Needs Attention"
   under [`hub stats`](#is-the-hub-working-hub-stats)).
+  `hub.open_files` shows how many files the running hub has open against its limit. Each
+  connection takes one. At 80% it warns while there is still room to connect. The row is
+  `skipped` if the hub cannot report both numbers. `hubd start` tries to raise a lower soft
+  limit to 4,096, up to the hard limit. If it cannot, the hub starts anyway. If new connections
+  fail for lack of files, look in `logs/hub.log` for the limit and connection count. Close
+  unused sessions or restart the hub with a higher limit. See [capacity](capacity.md).
   `hub.idle_reminder` says whether idle sessions are reminded of a request they left open, how
   to turn that on or off, and how many reminders the last day had. It is a `warn` when reminders
   are on and some listening sessions cannot tell how long they have sat idle.

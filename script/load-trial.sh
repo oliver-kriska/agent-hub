@@ -23,9 +23,8 @@
 #   --seed       of the choice of who writes what to whom (1). The timing is the machine's own
 #   --wake-cap   the hub's HUB_MAX_WAKES_PER_HOUR (0: off). The default of a real hub, 30 an
 #                hour, would hold back most of a trial's messages for an hour
-#   --files      how many files the hub may have open, a connection counts as one (the shell's
-#                own limit). A hub keeps the limit it is started with; `launchctl limit maxfiles`
-#                shows what macOS gives a login service
+#   --files      soft open-file limit inherited at startup (default: the shell's). The checkout
+#                uses the same startup rule as hubd; an archive uses its own wrapper.
 #   --no-restart, --no-expire   leave out the restart, or the requests that expire (a short run)
 #   --eager      the sessions that only wait in the foreground wait again in the same millisecond
 #                they confirmed the last result, as no agent does: harder on the hub
@@ -174,7 +173,8 @@ start_hub() {
   if [ -n "$archive" ]; then
     (cd "$home" && ulimit -S -n "$files" && in_trial perl -MPOSIX -e "$own" "$rt/bin/hubd" start) </dev/null >>"$T/hub.out" 2>&1 &
   else
-    (cd "$root" && ulimit -S -n "$files" && in_trial perl -MPOSIX -e "$own" mix run --no-compile --no-deps-check --no-halt) \
+    (cd "$root" && ulimit -S -n "$files" && . ./rel/overlays/open-files.sh &&
+      in_trial perl -MPOSIX -e "$own" mix run --no-compile --no-deps-check --no-halt) \
       </dev/null >>"$T/hub.out" 2>&1 &
   fi
   top=$!
@@ -292,7 +292,7 @@ finish() {
     [ ! -f "$T/numbers" ] || { echo; cat "$T/numbers"; }
     [ -z "$mem_start" ] || echo "hub memory: $mem_start at the start${mem_half:+, $mem_half before the restart}${mem_end:+, $mem_end at the end}, $((peak / 1024)) MB the most seen"
     [ -z "$used" ] || echo "hub processor time: $used"
-    [ -z "$open_files" ] || echo "hub open files: $open_files; it may have $files"
+    [ -z "$open_files" ] || echo "hub open files: $open_files; inherited limit $files before startup"
     [ -z "$ledger" ] || echo "ledger: $ledger on disk at the end"
     if [ -s "$T/cases" ]; then
       echo

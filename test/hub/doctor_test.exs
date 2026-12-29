@@ -103,6 +103,7 @@ defmodule Hub.DoctorTest do
     assert %{status: :fail, fix: "start the hub: `hubd start`"} = by_id(checks, "hub.socket")
     assert %{status: :fail} = by_id(checks, "hub.answers")
     assert %{status: :skipped} = by_id(checks, "hub.build")
+    assert %{status: :skipped} = by_id(checks, "hub.open_files")
     assert %{status: :skipped} = by_id(checks, "hub.programs")
     refute Enum.any?(checks, &(&1.id == "hub.session"))
 
@@ -685,6 +686,38 @@ defmodule Hub.DoctorTest do
         :gen_tcp.close(s)
       end
     end)
+  end
+
+  for {used, status} <- [{799, :ok}, {800, :warn}] do
+    test "hub.open_files: #{status} at #{used} of 1000", ctx do
+      files = %{"used" => unquote(used), "limit" => 1000}
+      fake_hub(ctx, %{"type" => "held_list", "open_files" => files})
+      row = by_id(Hub.Doctor.checks(opts(ctx)), "hub.open_files")
+      assert row.status == unquote(status)
+      assert row.found == "#{unquote(used)} of 1000 files open in the hub"
+
+      if row.status == :warn,
+        do: assert(row.fix =~ "close unused sessions"),
+        else: assert(is_nil(row.fix))
+    end
+  end
+
+  test "hub.open_files: the hub could not count", ctx do
+    fake_hub(ctx, %{"type" => "held_list", "open_files" => nil})
+
+    assert %{status: :skipped, found: found} =
+             by_id(Hub.Doctor.checks(opts(ctx)), "hub.open_files")
+
+    assert found =~ "could not read"
+  end
+
+  test "hub.open_files: an older hub", ctx do
+    fake_hub(ctx, %{"type" => "held_list"})
+
+    assert %{status: :skipped, found: found} =
+             by_id(Hub.Doctor.checks(opts(ctx)), "hub.open_files")
+
+    assert found =~ "does not say"
   end
 
   test "a folder name taken again and again: a warning naming it, not a failure",
@@ -2102,6 +2135,9 @@ defmodule Hub.DoctorTest do
                "`no-such-codex` NOT found on its PATH, so it cannot run a turn for codex-a"
 
       assert %{status: :ok} = by_id(checks, "hub.answers")
+      assert %{status: files_status, found: files} = by_id(checks, "hub.open_files")
+      assert files_status in [:ok, :warn]
+      assert files =~ ~r/^[1-9]\d* of [1-9]\d* files open in the hub$/
       assert %{status: s, fix: fix} = by_id(checks, "hub.build")
       assert s in [:ok, :warn]
       if s == :warn, do: assert(fix =~ ~r/\Aafter an upgrade the hub restarts itself/)
