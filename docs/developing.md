@@ -361,6 +361,35 @@ transcripts it prints the file and project counts on stderr. It searches tool in
 message text for tool names, hub commands, deliveries, call ids and the hub's error texts. The
 script's own output has hub names, session ids and call ids in it: look before you share it.
 
+## A load trial of the hub
+
+`script/load-trial.sh` starts a hub of its own from this checkout, or from a release archive, in a
+private folder with a private socket. Stand-in sessions under invented names speak the clients'
+protocol to it, send each other requests, notes, cancels and lines at a steady rate, and
+reconnect as the clients do when the hub is restarted in the middle. No agent program runs.
+
+```sh
+script/test-lock.sh --who NAME --what "load trial" -m 10m -- script/load-trial.sh
+script/load-trial.sh --sessions 8 --rate 4 --time 14 --no-expire   # a tiny one, about half a minute
+```
+
+- Afterwards it compares the ledger with what each stand-in sent and received, and prints a line
+  for each invariant, with the calls that broke it in order of time. It exits 0 only when all held,
+  1 when one broke, and 2 when it could not start.
+- What came more than once is counted by its cause. `--eager` makes the sessions that wait in the
+  foreground wait again in the millisecond they confirmed, and some are then shown an item again:
+  the hub marks an item only after the confirmation, and a line once every session it was offered
+  to has answered. No shipped client does that: `hub next` and the wait hook end with what they
+  print, and an agent's next call comes later.
+- It prints delivery times and rates before, during and after the restart, and the hub's memory.
+  The numbers are of one machine and of stand-ins that never think for long: compare them with
+  another run on the same machine only.
+- It does not run the shipped clients, a harness or its hooks, several machines, threads the hub
+  runs, or the wake cap (off unless `--wake-cap` sets it).
+- A broken invariant is a finding about the hub or the trial. Read its case before changing a check.
+- The suite does not run a trial (it needs the dev build and half a minute at the least).
+  `test/script/load_trial_test.exs` breaks each check once with made-up facts.
+
 ## What the logs may hold
 
 The hub writes its log to `logs/hub.log` in the data folder, rotated at 1,000,000 bytes, with
