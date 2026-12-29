@@ -123,6 +123,10 @@ defmodule Hub.RollbackTrial do
     backups = copies(c.db)
     assert ["common call", "newest call"] in backups
     assert calls(c.db) in backups, "missing other branch in #{inspect(backups)}; #{line}"
+    assert line =~ "snapshot before this start: #{c.db}.schema-#{@base + 1}.bak"
+    [original] = Path.wildcard(c.db <> ".0.1.19-*.bak")
+    assert line =~ "earlier candidate: #{original}"
+    assert line =~ "Restore only a copy that has your calls and opens with the older version"
   end
 
   @tag old: "0.1.20"
@@ -159,6 +163,8 @@ defmodule Hub.RollbackTrial do
       archive_eval(c, "{:error, reason} = Hub.Release.migrate_at_start(); IO.puts(reason)")
 
     assert refusal =~ "migration(s) #{@base + 1}"
+    assert line =~ "snapshot before this start: #{partial}"
+    assert line =~ "Restore only a copy that has your calls and opens with the older version"
     refute line =~ "first put back the copy from before"
   end
 
@@ -173,6 +179,28 @@ defmodule Hub.RollbackTrial do
     manual(c)
     assert calls(c.db) == ["common call", "other branch"]
 
+    line = refuse_older_schema(c)
+    assert line =~ "migration(s) #{@base + 1}"
+    assert line =~ "Rollback candidates: #{other}, made "
+    refute line =~ "put back the copy from before the upgrade, #{other},"
+  end
+
+  @tag old: "0.1.21"
+  test "an uninterrupted two-step upgrade leaves one usable candidate", c do
+    assert :ok = upgrade(c, 2)
+    assert probes(c.db) == [1, 2]
+    refute File.exists?(c.db <> ".upgrading")
+    [copy] = Path.wildcard(c.db <> ".*.bak")
+    assert probes(copy) == []
+    assert calls(copy) == ["common call", "newest call"]
+    assert refuse_older_schema(c) =~ "Rollback candidates: #{copy}, made "
+    restore(copy, c.db)
+    archive_eval(c, ":ok = Hub.Release.migrate_at_start()")
+    assert calls(c.db) == ["common call", "newest call"]
+  end
+
+  # Today's refusal with the old build's migration set. The archive itself cannot change.
+  defp refuse_older_schema(c) do
     assert {:error, line} =
              Release.migrate_at_start(Repo,
                database: c.db,
@@ -180,8 +208,8 @@ defmodule Hub.RollbackTrial do
                migrations: [c.shipped]
              )
 
-    assert line =~ "migration(s) #{@base + 1}"
-    refute line =~ "put back the copy from before the upgrade, #{other},"
+    assert line =~ "Restore only a copy that has your calls and opens with the older version"
+    line
   end
 
   @tag old: "0.1.18"

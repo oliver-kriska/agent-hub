@@ -69,7 +69,7 @@ Use `brew upgrade agent-hub` for the formula, or verify and unpack the new archi
 
 If no migration ran, set `OLD` to the version you unpacked, run `ln -sfn "agent-hub-$OLD" current` and start `current/bin/hubd start`. If the older build refuses with “a newer version used it”, don't try `migrate`: you need the backup.
 
-**Restoring also rewinds the calls.** Choose the backup made for *this* upgrade: `hub.db.<old version>-<short commit>.bak` (or `hub.db.schema-<migration>.bak`), not simply the newest file. For example, after an automatic upgrade, with `OLD` the version you go back to:
+**Restoring also rewinds the calls.** Even a single matching backup can have different calls. Check the calls and try a duplicate with the older version in a separate data folder first. A `hub.db.schema-<migration>.bak` snapshot can already contain part of an upgrade. For example, after an automatic upgrade, with `OLD` the version you go back to:
 
 ```sh
 OLD=<the version before>

@@ -104,12 +104,11 @@ defmodule Hub.Release do
     `VACUUM INTO`, 0600), named by the build that last ran it
     (`hub.db.0.2.0-e6a6777.bak`; `schema-<newest migration>` before that was
     recorded). An older copy of that name is never overwritten: it moves to a name with its
-    time (`hub.db.0.2.0-e6a6777.20261228-181101.bak`). After an attempt that stopped half way
-    the older one is the clean copy: it stays, and none is made (`hub.db.upgrading` names it,
-    with the migrations the database had then, until an attempt has worked). With the clean one
-    gone, a copy is made as `hub.db.schema-<newest migration>.bak`, and no line calls that the
-    way back. So too when the marker cannot be read. No older copy is deleted: it may be the
-    only one with a call that was lost in a restore. The log has a line before copying and one naming
+    time (`hub.db.0.2.0-e6a6777.20261228-181101.bak`). After an attempt that stopped half way,
+    the next start keeps the earlier copy and snapshots the current database as
+    `hub.db.schema-<newest migration>.bak`. Even when the migration rows match the record in
+    `hub.db.upgrading`, the calls can differ. No older copy is deleted: it may be the only
+    one with a call that was lost in a restore. The log has a line before copying and one naming
     it, made or kept, then the migrations' own lines. A new database gets one line naming it
     instead.
   - A copy that cannot be made (a full disk), or a database that cannot be opened:
@@ -124,8 +123,8 @@ defmodule Hub.Release do
     into a new one.
   - A migration that fails: `{:error, line}` naming it, what was applied before it (it is
     rolled back itself), where the copy is and how to go back to the version before.
-  - The copy `hub.db.upgrading` names (or the two, once the clean one was gone) is set aside when the database is
-    another one, or another state of it, by then: it may be the only one of its ledger, and gets
+  - Each copy `hub.db.upgrading` names is set aside when the database is another one, or
+    another state of it, by then: it may be the only one of its ledger, and gets
     a name of its own (`hub.db.<build>.<date>-<time>.unfinished.bak`). Where that cannot be
     done: `{:error, line}`.
 
@@ -196,8 +195,8 @@ defmodule Hub.Release do
         unknown != [] ->
           {:error,
            "the database #{db} has migration(s) #{Enum.join(unknown, ", ")} that this build " <>
-             "(#{build}) does not have. If a newer version used it, start that version again, " <>
-             "or #{way_back(db, build, statuses)}. If it is a database of " <>
+             "(#{build}) does not have. If a newer version used it, start that version again. " <>
+             "#{way_back(db, build, statuses)}. If it is a database of " <>
              "chief from before the hub was a project of its own, bring its ledger into a " <>
              "new one instead: move its data folder (#{Path.dirname(db)}) aside, then run " <>
              "`hub import-ledger --from DIR` with DIR that folder, before this hub starts."}
@@ -341,7 +340,7 @@ defmodule Hub.Release do
 
       nil ->
         "migrating #{db} for #{build} failed: #{why(e)}; what was applied could not be read " <>
-          "back#{if way, do: "; a copy from before this start is #{elem(way, 1)}"}."
+          "back#{if way, do: "; #{snapshot(way, db)}"}."
     end
   end
 
@@ -373,20 +372,28 @@ defmodule Hub.Release do
         {{_, copy}, []} ->
           "a version that could start on it before still can; a copy from before is #{copy}"
 
-        {{:clean, copy}, _} ->
-          "to start the version before again, first put back the copy from before, #{copy}, " <>
-            "as #{db} (and remove its -wal and -shm)"
-
-        {{:unsure, copy}, _} ->
-          "the version before may start only on a copy from before them (one of #{db}.*.bak), and " <>
-            "it is not known which that is; #{copy} is the database as it was at this start"
-
-        {{{:late, clean}, copy}, _} ->
-          "the version before starts only on the copy from before them, #{clean}, which is gone " <>
-            "or was replaced; #{copy} is the database as it was at this start"
+        _ ->
+          snapshot(way, db)
       end
 
     "#{what}: #{why(e)}; #{changed}; #{back}."
+  end
+
+  defp snapshot({how, copy}, db) do
+    earlier =
+      case how do
+        {:retry, path} -> "; earlier candidate: #{path}"
+        {:late, path} -> "; the earlier copy at #{path} is gone or was replaced"
+        :unsure -> "; look for earlier copies at #{db}.*.bak"
+        :clean -> ""
+      end
+
+    "snapshot before this start: #{copy}#{earlier}. #{restore_advice(db)}"
+  end
+
+  defp restore_advice(db) do
+    "Restore only a copy that has your calls and opens with the older version. " <>
+      "Stop the hub and move #{db} and its -wal and -shm aside before restoring"
   end
 
   # The build that last ran the database, as a file-name part; else its newest migration.
@@ -410,9 +417,7 @@ defmodule Hub.Release do
     end
   end
 
-  # For a build older than the database: its own copies, since another build's may be older
-  # still, and of these only the ones this build starts on (one made after an upgrade stopped
-  # half way is not). Several: their times are said, as the newest may be of the wrong ledger.
+  # Known migrations do not prove which ledger a copy belongs to, even with only one match.
   defp way_back(db, build, statuses) do
     known = for {_, version, name} <- statuses, name != @missing, do: version
 
@@ -422,17 +427,13 @@ defmodule Hub.Release do
           versions(rows) -- known == [],
           do: path
 
-    case mine do
-      [] ->
-        "restore a copy from before the upgrade (one of #{db}.*.bak)"
+    candidates =
+      case mine do
+        [] -> "Look for copies from before the upgrade at #{db}.*.bak"
+        _ -> "Rollback candidates: " <> Enum.map_join(mine, "; ", &"#{&1}, made #{made(&1)}")
+      end
 
-      [copy] ->
-        "put back the copy from before the upgrade, #{copy}, made #{made(copy)} (nothing later is in it),"
-
-      _ ->
-        "put back the copy from before the upgrade that has your calls (" <>
-          Enum.map_join(mine, "; ", &"#{&1}, made #{made(&1)}") <> "; nothing later is in each)"
-    end <> " as #{db} (and remove its -wal and -shm)"
+    "#{candidates}. #{restore_advice(db)}"
   end
 
   # The copies named for a build, the newest first.
@@ -486,10 +487,9 @@ defmodule Hub.Release do
       ours?(file |> String.replace_prefix(base, "") |> String.replace_suffix(".bak", ""))
   end
 
-  # The copy to go back to: `{:ok, {way, copy}, earlier}`, with the migrations of the upgrade that
-  # the database holds already in `earlier`. `way`: `:clean`, COPY is from before them;
-  # `{:late, clean}`, the one from before them is gone and COPY is of the database as it is;
-  # `:unsure`, COPY is that too, and no copy is known to be from before them.
+  # `{:ok, {way, copy}, earlier}`: the snapshot at this start and migrations already applied.
+  # `way` says what we know of an earlier attempt: none recorded (:clean), a marked copy
+  # ({:retry, path}), a missing or replaced one ({:late, path}), or :unsure.
   defp backup(repo, db, build, statuses) do
     %{rows: rows} = fresh = unmarked(repo, db)
     dest = "#{db}.#{from(db, statuses)}.bak"
@@ -586,12 +586,9 @@ defmodule Hub.Release do
   defp go_on(repo, db, build, marked, by_schema, rows) do
     case there?(marked.copy) && rows_in(marked.copy) do
       {:ok, found} when found == marked.rows ->
-        Logger.info(
-          "hubd: kept the copy of #{made(marked.copy)}, #{marked.copy}, and made no new one: " <>
-            "an upgrade after it stopped half way"
-        )
-
-        {:ok, {:clean, marked.copy}, versions(rows -- marked.rows)}
+        # A clone can share every marked migration and still have different calls.
+        Logger.info("hubd: kept the earlier candidate #{marked.copy} after an unfinished upgrade")
+        as_it_is(repo, db, build, marked, by_schema, rows, copies(marked), {:retry, marked.copy})
 
       {:error, reason} ->
         {:error,
@@ -662,8 +659,8 @@ defmodule Hub.Release do
   rescue
     e in [File.Error, File.RenameError] ->
       {:error,
-       "the database #{db} was not migrated for #{build}: #{db}.upgrading, which names the copy " <>
-         "to go back to, could not be written (#{why(e)}); nothing in the database was changed. " <>
+       "the database #{db} was not migrated for #{build}: #{db}.upgrading, which records the " <>
+         "upgrade, could not be written (#{why(e)}); nothing in the database was changed. " <>
          "If something else has that name, move it away; if the disk is full, free some space; " <>
          "then #{again()}."}
   end

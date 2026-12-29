@@ -252,9 +252,7 @@ defmodule Hub.ReleaseMigrateTest do
     assert {:error, line} = migrate(db)
     times = for path <- [copy, Path.join(dir, moved)], do: "#{path}, made #{day_and_time(path)}"
 
-    assert line =~
-             "or put back the copy from before the upgrade that has your calls (" <>
-               Enum.join(times, "; ") <> "; nothing later is in each) as #{db} (and remove its "
+    assert line =~ "Rollback candidates: " <> Enum.join(times, "; ") <> ". Restore only a copy"
   end
 
   defp day_and_time(path) do
@@ -276,9 +274,7 @@ defmodule Hub.ReleaseMigrateTest do
     at = File.stat!(copy, time: :local).mtime |> NaiveDateTime.from_erl!()
     at = Calendar.strftime(at, "%Y-%m-%d %H:%M")
 
-    assert line =~
-             "or put back the copy from before the upgrade, #{copy}, made #{at} (nothing later is " <>
-               "in it), as #{db} (and remove its -wal and -shm). "
+    assert line =~ "Rollback candidates: #{copy}, made #{at}. Restore only a copy"
 
     put_back(copy, db)
     assert migrate(db) == :ok
@@ -412,17 +408,17 @@ defmodule Hub.ReleaseMigrateTest do
       assert log =~ "hubd: #{copy}, the copy from before an upgrade that did not finish, is gone "
 
       assert line =~
-               "; migration(s) 29990101000000 were applied; the version before starts only on " <>
-                 "the copy from before them, #{copy}, which is gone or was replaced; #{half} is " <>
-                 "the database as it was at this start."
+               "; migration(s) 29990101000000 were applied; snapshot before this start: #{half}"
+
+      assert line =~ "the earlier copy at #{copy} is gone or was replaced. Restore only a copy"
 
       assert baks(dir) == [Path.basename(half)]
     end
 
-    # put back, it is the way back again
+    # put back, it is a candidate again
     File.rename!(Path.join(dir, "moved"), copy)
     assert {{:error, line}, _} = upgrade(db, steps)
-    assert line =~ "first put back the copy from before, #{copy}, as #{db}"
+    assert line =~ "earlier candidate: #{copy}"
     File.rm!(copy)
 
     assert {:ok, _} = upgrade(db, fixed)
@@ -430,7 +426,8 @@ defmodule Hub.ReleaseMigrateTest do
     # nor by the version before, not even under the name of its own copy
     File.cp!(half, copy)
     assert {:error, line} = migrate(db)
-    assert line =~ "or restore a copy from before the upgrade (one of #{db}.*.bak) as #{db}"
+    assert line =~ "Look for copies from before the upgrade at #{db}.*.bak"
+    refute line =~ "Rollback candidates:"
   end
 
   test "a marker that cannot be read: said, and no copy is called the way back",
@@ -451,10 +448,7 @@ defmodule Hub.ReleaseMigrateTest do
       if newest == 29_990_101_000_000,
         do: assert(log =~ "hubd: #{db}.upgrading cannot be read (not as the hub writes it), so ")
 
-      assert line =~
-               "; the version before may start only on a copy from before them (one of " <>
-                 "#{db}.*.bak), and it is not known which that is; #{half} is the database as " <>
-                 "it was at this start."
+      assert line =~ "snapshot before this start: #{half}; look for earlier copies at #{db}.*.bak"
     end
 
     assert said(Path.join(dir, @copy)) == ["before"]
@@ -516,7 +510,7 @@ defmodule Hub.ReleaseMigrateTest do
 
     fixed = [first, {29_990_102_000_000, "create(table(:probe_too))"}]
     assert {{:error, line}, _} = upgrade(db, fixed ++ [{29_990_103_000_000, @bad}])
-    assert line =~ "and it is not known which that is; "
+    assert line =~ "look for earlier copies at #{db}.*.bak"
     refute line =~ "first put back"
 
     by_hand(db, fixed ++ [{29_990_103_000_000, "create(table(:probe_three))"}])
@@ -524,7 +518,7 @@ defmodule Hub.ReleaseMigrateTest do
     assert 29_990_103_000_000 in versions(db)
   end
 
-  test "by hand after a start that stopped half way: the clean copy is still known",
+  test "by hand after a start that stopped half way: the earlier candidate is still known",
        %{tmp_dir: dir} do
     db = Path.join(dir, "hub.db")
     fixed = half_way(db)
@@ -533,26 +527,27 @@ defmodule Hub.ReleaseMigrateTest do
     assert_raise Exqlite.Error, fn -> by_hand(db, fixed ++ [more]) end
     assert File.read!(db <> ".upgrading") == marker
     assert {{:error, line}, _} = upgrade(db, fixed ++ [more])
-    assert line =~ "first put back the copy from before, #{Path.join(dir, @copy)}, as #{db}"
+    assert line =~ "earlier candidate: #{Path.join(dir, @copy)}"
 
     # another state put back first: that copy may be the only one of its calls
     put_back(another(dir), db)
     by_hand(db, fixed ++ [{29_990_103_000_000, "create(table(:probe_three))"}])
     refute File.exists?(db <> ".upgrading")
-    assert [kept] = Enum.filter(baks(dir), &(&1 =~ @unfinished))
-    assert said(Path.join(dir, kept)) == ["before"]
+    assert [original, retry] = Enum.filter(baks(dir), &String.ends_with?(&1, ".unfinished.bak"))
+    assert original =~ @unfinished
+    for kept <- [original, retry], do: assert(said(Path.join(dir, kept)) == ["before"])
   end
 
-  test "the build record is gone after a stop half way: the clean copy is still the way back",
+  test "the build record is gone after a stop half way: both snapshots stay",
        %{tmp_dir: dir} do
     db = Path.join(dir, "hub.db")
     fixed = half_way(db)
     File.rm!(db <> ".build")
 
     assert {{:error, line}, log} = upgrade(db, fixed ++ [{29_990_103_000_000, @bad}])
-    assert log =~ "and made no new one: an upgrade after it stopped half way"
-    assert line =~ "first put back the copy from before, #{Path.join(dir, @copy)}, as #{db}"
-    assert baks(dir) == [@copy]
+    assert log =~ "kept the earlier candidate #{Path.join(dir, @copy)}"
+    assert line =~ "earlier candidate: #{Path.join(dir, @copy)}"
+    assert baks(dir) == [@copy, "hub.db.schema-29990101000000.bak"]
   end
 
   # a folder has no second name to be linked to
@@ -621,7 +616,7 @@ defmodule Hub.ReleaseMigrateTest do
     File.cp!(another(dir), copy)
 
     assert {{:error, line}, _} = upgrade(db, fixed ++ [{29_990_103_000_000, @bad}])
-    assert line =~ "the version before starts only on the copy from before them, #{copy}, which "
+    assert line =~ "the earlier copy at #{copy} is gone or was replaced"
     assert [kept] = Enum.filter(baks(dir), &(&1 =~ @unfinished))
     assert said(Path.join(dir, kept)) == ["another ledger"]
   end
@@ -649,10 +644,8 @@ defmodule Hub.ReleaseMigrateTest do
     more = [{29_990_103_000_000, "create(table(:probe_three))"}, {29_990_104_000_000, @bad}]
     assert {{:error, line}, _} = upgrade(db, fixed ++ more)
 
-    assert line =~
-             "migration(s) 29990103000000 were applied; the version before may start only on "
-
-    assert line =~ "it is not known which that is; "
+    assert line =~ "migration(s) 29990103000000 were applied; snapshot before this start: "
+    assert line =~ "look for earlier copies at #{db}.*.bak"
     assert [kept] = Enum.filter(baks(dir), &(&1 =~ @unfinished))
     assert said(Path.join(dir, kept)) == ["before"]
   end
@@ -840,7 +833,7 @@ defmodule Hub.ReleaseMigrateTest do
     assert "the old ledger" in in_copies(dir)
   end
 
-  test "an upgrade that stopped half way: its copy is the clean one, kept and said to be kept",
+  test "an upgrade that stopped half way: unchanged retries reuse the second snapshot",
        %{tmp_dir: dir} do
     db = Path.join(dir, "hub.db")
     copy = Path.join(dir, @copy)
@@ -856,11 +849,10 @@ defmodule Hub.ReleaseMigrateTest do
 
     assert line =~ "migration 29990102000000 (probe_29990102000000) of "
 
-    assert line =~
-             "; migration(s) 29990101000000 were applied; to start the version before again, "
+    assert line =~ "; migration(s) 29990101000000 were applied; snapshot before this start: "
+    assert line =~ "earlier candidate: #{copy}"
 
     File.touch!(copy, System.os_time(:second) - 9_000)
-    made = File.stat!(copy, time: :local).mtime |> NaiveDateTime.from_erl!()
 
     # newer copies do not push it out either
     for n <- 1..3 do
@@ -875,16 +867,14 @@ defmodule Hub.ReleaseMigrateTest do
                {29_990_102_000_000, "create(table(:probe_too))"}
              ])
 
-    assert log =~
-             "hubd: kept the copy of #{Calendar.strftime(made, "%Y-%m-%d %H:%M")}, #{copy}, " <>
-               "and made no new one: an upgrade after it stopped half way"
-
-    refute log =~ "copied the database"
+    assert log =~ "kept the earlier candidate #{copy}"
+    assert log =~ "is still the same as the database: no new one is kept"
 
     assert baks(dir) == [
              @copy,
              "hub.db.schema-1.bak",
              "hub.db.schema-2.bak",
+             "hub.db.schema-29990101000000.bak",
              "hub.db.schema-3.bak"
            ]
 
@@ -1074,13 +1064,19 @@ defmodule Hub.ReleaseMigrateTest do
     assert {{:error, line}, _} =
              upgrade(db, [{29_990_101_000_000, @good}, {29_990_102_000_000, @bad}])
 
-    assert line =~ "first put back the copy from before, #{Path.join(dir, clean)}, as #{db}"
+    assert line =~ "earlier candidate: #{Path.join(dir, clean)}"
 
     assert {{:error, _}, _} =
              upgrade(db, [{29_990_101_000_000, @good}, too, {29_990_103_000_000, @bad}])
 
     assert {:ok, _} = upgrade(db, [{29_990_101_000_000, @good}, too, last])
-    assert baks(dir) == [clean]
+
+    assert baks(dir) == [
+             clean,
+             "hub.db.schema-29990101000000.bak",
+             "hub.db.schema-29990102000000.bak"
+           ]
+
     assert said(Path.join(dir, clean)) == ["before"]
     refute 29_990_101_000_000 in versions(Path.join(dir, clean))
     refute File.exists?(db <> ".upgrading")
@@ -1097,8 +1093,8 @@ defmodule Hub.ReleaseMigrateTest do
     refute line =~ "\n"
 
     assert line =~
-             "the database #{db} was not migrated for #{@next}: #{marker}, which names the copy " <>
-               "to go back to, could not be written ("
+             "the database #{db} was not migrated for #{@next}: #{marker}, which records the " <>
+               "upgrade, could not be written ("
 
     assert line =~ "If something else has that name, move it away; "
     refute 29_990_101_000_000 in versions(db)
@@ -1375,10 +1371,7 @@ defmodule Hub.ReleaseMigrateTest do
     refute line =~ "\n"
     assert line =~ "; migration(s) 29990101000000 were applied; "
 
-    assert line =~
-             "to start the version before again, first put back the copy from before, " <>
-               Path.join(dir, "hub.db.0.1.0-pre.9-9999999.bak") <>
-               ", as #{db} (and remove its -wal and -shm)."
+    assert line =~ "snapshot before this start: #{Path.join(dir, @copy)}. Restore only a copy"
 
     assert File.read!(db <> ".build") == @build <> "\n"
     assert 29_990_101_000_000 in versions(db)
@@ -1511,9 +1504,7 @@ defmodule Hub.ReleaseMigrateTest do
              "has migration(s) 29991231000000 that this build (agent-hub 0.1.0-pre.1 (commit 1111111)) does not have"
 
     # this build has no copy of its own to name
-    assert line =~
-             "or restore a copy from before the upgrade (one of #{db}.*.bak) as #{db} " <>
-               "(and remove its -wal and -shm)"
+    assert line =~ "Look for copies from before the upgrade at #{db}.*.bak. Restore only a copy"
 
     assert versions(db) == before
     assert baks(dir) == []

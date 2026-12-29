@@ -3017,7 +3017,7 @@ Upgrades and uninstalls leave the folder in place.
 | `hub-setup.json` | setup's record, which the hub reads at startup |
 | `logs/` | the hub's log file |
 | `hub.db.<build>.bak` | a copy of the ledger made before migration; older copies may have a date and time or end in `.unfinished.bak`. The hub keeps every distinct copy. |
-| `hub.db.upgrading` | there only while an upgrade is unfinished: the name of the copy to go back to (`-` when none is known, as after an upgrade by hand that stopped), and the migrations the ledger had then |
+| `hub.db.upgrading` | records an unfinished upgrade: the earlier copy and a later snapshot (`-` when unknown), and the migrations the ledger had at the start |
 
 The hub prints its output to the terminal or service log. With `brew services` this is
 `$(brew --prefix)/var/log/agent-hub/hub.log`. Nothing rotates that file.
@@ -3074,23 +3074,19 @@ grep "the last day" "$HOME/Library/Application Support/agent-hub/logs/hub.log"
   its time, for example `hub.db.0.2.0-e6a6777.20261228-181101.bak`, and the log says so.
   When the copy there is identical, the hub reuses it.
 
-  When an upgrade stopped half way, the database holds some of the migrations already, and the
-  copy from before is the clean one. The next try keeps it, makes no new one, and the log says
-  `kept the copy of` with its time. If you moved that copy away, the hub copies the database as it
-  is, as `hub.db.schema-<migration>.bak`: a version from before the upgrade may not start on
-  that one. It does the same when `hub.db.upgrading` cannot be read, and after an upgrade by hand
-  (`Hub.Release.migrate()`) that stopped half way; older copies are not removed then. If the
-  clean copy cannot be read, the hub does not start, and its line says to move the file somewhere
-  else and keep it. Any other file of a copy's name that cannot be read is moved aside to `….bak.unreadable-<seconds>`, and the upgrade goes on.
+  After an upgrade stops half way, the next start keeps the earlier copy and takes a snapshot
+  of the database it finds before continuing (`hub.db.schema-<migration>.bak`). Two ledgers
+  can have the same migrations and different calls. The snapshot may already contain changes
+  the older version cannot read. The hub also takes a snapshot if it cannot read
+  `hub.db.upgrading` or a manual upgrade stopped half way. If it cannot read the earlier copy
+  recorded for an unfinished upgrade, it stops and asks you to move that file and keep it.
+  It moves other unreadable files in the way to `….bak.unreadable-<seconds>` and continues.
 
-  When you replace a database that an upgrade left half way with another ledger, or with another
-  copy than the clean one, the clean copy may be the only one of what was there. The next start of
-  a version that knows this (0.1.18 and older do not) renames it to
-  `hub.db.<build>.<date>-<time>.unfinished.bak`, logs that, and never removes it: delete it once
-  you know that you do not need it. It does so too when you put the clean copy back and start the
-  version before, or start that after an upgrade that stopped before its first migration: the hub
-  cannot tell that nothing newer is in the copy, and it is safe to delete then. If a copy cannot
-  be renamed, the hub does not start and says which file to move.
+  When the hub detects that you replaced a database after an unfinished upgrade, it sets the
+  earlier copies aside as `hub.db.<build>.<date>-<time>.unfinished.bak` and logs their names
+  (0.1.18 and older do not). This can also happen when you restore the original copy or go
+  back after the first migration failed. Check the calls even then. If a copy cannot be
+  renamed, the hub does not start and says which file to move.
 
   The hub logs a line with the size before it copies: a large ledger can take a while, and the
   hub is not up until that is done.
@@ -3105,7 +3101,7 @@ grep "the last day" "$HOME/Library/Application Support/agent-hub/logs/hub.log"
   When the copy cannot be made at a start, the hub does not start: it prints one line with the
   reason, the room it needs and the command to run once there is room. The database is unchanged
   and the older copies are still there: you can move those to another disk to make room, except
-  one that `hub.db.upgrading` names. A version that could start on it before still can. Nothing starts
+  those that `hub.db.upgrading` names. A version that could start on it before still can. Nothing starts
   the hub again by itself.
 - **An older version started on the same folder** leaves the `logs` folder alone.
 
@@ -3433,12 +3429,13 @@ migration, the version before it, here 0.2.0, started on the same data folder af
 upgrade exits 1 with this (your home folder written out in full):
 
 ```text
-hubd: not starting: the database ~/Library/Application Support/agent-hub/hub.db has migration(s) 20261211090000 that this build (agent-hub 0.2.0 (commit 3504bf1…)) does not have. If a newer version used it, start that version again, or put back the copy from before the upgrade, ~/Library/Application Support/agent-hub/hub.db.0.2.0-3504bf1.bak, made 2026-12-11 09:30 (nothing later is in it), as ~/Library/Application Support/agent-hub/hub.db (and remove its -wal and -shm). If it is a database of chief from before the hub was a project of its own, bring its ledger into a new one instead: move its data folder (~/Library/Application Support/agent-hub) aside, then run `hub import-ledger --from DIR` with DIR that folder, before this hub starts.
+hubd: not starting: the database ~/Library/Application Support/agent-hub/hub.db has migration(s) 20261211090000 that this build (agent-hub 0.2.0 (commit 3504bf1…)) does not have. If a newer version used it, start that version again. Rollback candidates: ~/Library/Application Support/agent-hub/hub.db.0.2.0-3504bf1.bak, made 2026-12-11 09:30. Restore only a copy that has your calls and opens with the older version. Stop the hub and move ~/Library/Application Support/agent-hub/hub.db and its -wal and -shm aside before restoring. If it is a database of chief from before the hub was a project of its own, bring its ledger into a new one instead: move its data folder (~/Library/Application Support/agent-hub) aside, then run `hub import-ledger --from DIR` with DIR that folder, before this hub starts.
 ```
 
-The copy it names is the one the automatic handover made for that version. With several of that
-version it names each with its time. Without one that this version starts on, the line names all
-copies (`hub.db.*.bak`): take the one from before that upgrade.
+The line lists copies named for this build whose migrations it knows, newest first. If none
+match, it says where to look (`hub.db.*.bak`). Even a single match can belong to a different
+ledger. Check the calls and try a duplicate in a separate data folder with the older version
+before restoring. Do this even if an older release tells you to put back a particular file.
 
 A name in a ledger belongs to whoever has its secret, and the clients keep those in `hub/names/`
 beside it. If you put a ledger into another data folder, take its `hub/names/` along: without it

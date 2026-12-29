@@ -488,8 +488,9 @@ files. A new CPU target needs its own inventory, loader check, library paths and
 - When a release hub starts with pending migrations, it first copies the database beside
   itself (`hub.db.VERSION-COMMIT.bak`), then migrates, and keeps every distinct copy. A copy
   of that name from before is moved to a name with its time, never overwritten. While an upgrade
-  is unfinished, `hub.db.upgrading` names the copy to go back to, and the next try keeps that
-  one. Without room for the copy it refuses to start and leaves the database as it was.
+  is unfinished, `hub.db.upgrading` records the earlier copy. A retry also snapshots the
+  current ledger: its migration rows cannot identify its calls. Check both calls and schema
+  before restoring a candidate. Without room for a copy the hub refuses to migrate.
 - A database that has a migration this build doesn't know is refused, unchanged, with the way
   out (`lib/hub/release.ex`, `migrate_at_start`).
 - An installed hub watches its install. When another build is installed, it starts no new
