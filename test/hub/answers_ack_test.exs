@@ -352,6 +352,37 @@ defmodule Hub.AnswersAckTest do
       refute unmarked?(b) or unmarked?(c)
     end
 
+    # the old client has not read what came before, more than its socket takes: the write of its
+    # error result blocks, and fails when it closes
+    test "a takeover whose result cannot be written: the new holder's inbox gets the answer at once",
+         %{bob: bob} do
+      w = attach("w")
+      {b, _c} = ask_two(w, "a17", "q17")
+      {_, false} = call_tool(bob, "answer", %{"call_id" => b, "text" => "ans-b"})
+      assert %{"type" => "answer", "call_id" => ^b} = recv(w)
+      await_dispatches()
+      [{old, _}] = Registry.lookup(Hub.Presence, "w")
+      unread = %{"type" => "event", "content" => String.duplicate("x", 1_000_000)}
+      :ok = send_line(:sys.get_state(old).sock, unread)
+
+      new = attach("w", takeover: true)
+
+      eventually(fn ->
+        {:current_stacktrace, stack} = Process.info(old, :current_stacktrace)
+        Enum.any?(stack, &match?({:prim_inet, :send, _, _}, &1))
+      end)
+
+      ref = tool(new, "inbox", %{"wait_seconds" => 60})
+      eventually(fn -> waits("w") == 1 end)
+      await_dispatches()
+      assert unmarked?(b) and Hub.held_answer?(b)
+
+      :gen_tcp.close(w)
+      {listed, false} = await_result(new, ref)
+      assert listed =~ "ans-b"
+      eventually(fn -> not unmarked?(b) end)
+    end
+
     test "a takeover while a hook's wait (ack, holding nothing) waits: its result, nothing kept" do
       w = attach("w")
       ref = hook_wait(w, 30)

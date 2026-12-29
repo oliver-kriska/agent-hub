@@ -1548,8 +1548,9 @@ defmodule Hub.Conn do
     put_in(state.acks[ref], {:batch, batch, taken_how(state, "waiting")})
   end
 
+  # a takeover ends every wait in one go: `state` still has this one
   defp hold_answers(state, ref, %{ack: true} = wait, false) do
-    release_held(%{ref => wait}, %{}, state)
+    release_held(%{ref => wait}, %{}, %{state | waits: Map.delete(state.waits, ref)})
     state
   end
 
