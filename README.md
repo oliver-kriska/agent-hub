@@ -160,8 +160,10 @@ The same request is still waiting across the restart. Answer it as above and `st
 | `hubd start` / `hubd stop` | Start or cleanly stop the hub |
 
 **[Ask a person in Slack (beta)](script/person-bridge/README.md).** When an agent gets stuck,
-it can ask you a question in a private Slack channel. Reply in the thread and the hub takes
-your answer back to the agent. This is experimental and stays off until you set it up.
+it can find your name with `hub whoami` and ask you a question in a private Slack channel.
+Reply in the thread and the hub takes your answer back to the agent. To start a conversation
+yourself, choose the agents you can reach with `hub person slack reach`, then post a new
+message like `build: What failed in the last run?` This is experimental and off by default.
 
 When piped, `hub agents` returns short JSON rows and counts most offline names instead of listing them. For scripts, use `hub agents --json` for full rows or `hub agents --all --json` to include every name.
 

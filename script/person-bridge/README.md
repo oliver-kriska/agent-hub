@@ -22,6 +22,8 @@ The selected session can answer, ask back or send a line in this conversation ev
 
 ## Use the thread
 
+An agent can run `hub whoami` to find your Hub name under `people` and see whether its questions can reach you in Slack. It asks by name with `hub ask`, without needing the channel ID.
+
 New questions to this person from the selected local names qualify, including future sessions. No imported calls, prior questions or standalone lines. The 4,096-byte limit and token-pattern filter do **not** catch every secret. A note or hold takes a question out of chat. Reply normally for one waiting question. For several, use `answer A: Tuesday`. An agent can use `ask --re` to follow up or `ask --replaces` to replace a question. With none waiting, a reply sends a line to the original session; `say --re` sends a line back. Unnumbered sessions receive by name. Other sessions of that name can still read history. Check the label before sending an old draft.
 
 Only listed accounts' plain thread replies qualify. A user token can post as an account. **A reply proves neither human authorship nor approval.** Confirmation is off.
