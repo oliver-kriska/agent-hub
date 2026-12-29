@@ -34,7 +34,8 @@ defmodule Hub.Release do
   others: created empty 0600 before the first migration, and chmodded again afterwards.
 
   It makes no copy. While it migrates a database that is not new, `hub.db.upgrading` says that
-  no clean copy is known: stopped half way, the next start calls none the way back.
+  no clean copy is known: stopped half way, the next start calls none the way back. A successful
+  schema change clears `hub.db.build` until a release starts on the new schema.
   """
   @spec migrate() :: :ok
   def migrate do
@@ -60,16 +61,28 @@ defmodule Hub.Release do
   @doc false
   def migrate_by_hand(repo, db, paths, opts \\ []) do
     statuses = Ecto.Migrator.migrations(repo, paths)
-    run = fn -> Ecto.Migrator.run(repo, paths, :up, [all: true] ++ opts) end
+    upgrading? = List.keymember?(statuses, :up, 0) and List.keymember?(statuses, :down, 0)
+    build = Hub.Build.current()
+    if upgrading?, do: done!(mark_by_hand(repo, db, build))
 
-    if List.keymember?(statuses, :up, 0) and List.keymember?(statuses, :down, 0) do
-      build = Hub.Build.current()
-      done!(mark_by_hand(repo, db, build))
-      run.()
-      done!(finished(db, build, fn -> rows_of(repo) end))
-    else
-      run.()
+    # Only a normal start checks for unknown migrations. Neither the old build nor this
+    # migrator is known to run on the changed database. Forget the label before the marker.
+    applied = Ecto.Migrator.run(repo, paths, :up, [all: true] ++ opts)
+
+    if applied != [] do
+      case File.rm(db <> ".build") do
+        gone when gone in [:ok, {:error, :enoent}] ->
+          :ok
+
+        {:error, reason} ->
+          raise File.Error,
+            reason: reason,
+            action: "remove stale build record",
+            path: db <> ".build"
+      end
     end
+
+    if upgrading?, do: done!(finished(db, build, fn -> rows_of(repo) end)), else: applied
   end
 
   defp done!(:ok), do: :ok

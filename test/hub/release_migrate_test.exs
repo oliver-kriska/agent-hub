@@ -498,6 +498,23 @@ defmodule Hub.ReleaseMigrateTest do
     end)
   end
 
+  test "only a manual schema change retires the running build's label", %{tmp_dir: dir} do
+    db = Path.join(dir, "hub.db")
+    assert migrate(db) == :ok
+    by_hand(db, [])
+    assert File.read!(db <> ".build") == @build <> "\n"
+    assert_raise Exqlite.Error, fn -> by_hand(db, [{29_990_101_000_000, @bad}]) end
+    assert File.read!(db <> ".build") == @build <> "\n"
+
+    first = {29_990_101_000_000, @good}
+    by_hand(db, [first])
+    refute File.exists?(db <> ".build")
+    refute File.exists?(db <> ".upgrading")
+    assert {:ok, _} = upgrade(db, [first, {29_990_102_000_000, "create(table(:probe_too))"}])
+    assert baks(dir) == ["hub.db.schema-29990101000000.bak"]
+    assert File.read!(db <> ".build") == @next <> "\n"
+  end
+
   test "stopped half way by hand: the next start calls no copy the way back", %{tmp_dir: dir} do
     db = Path.join(dir, "hub.db")
     by_hand(db, [])

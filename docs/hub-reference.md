@@ -3008,7 +3008,7 @@ Upgrades and uninstalls leave the folder in place.
 | In the data folder | What it is |
 | --- | --- |
 | `hub.db` (with `-wal` and `-shm`) | the SQLite ledger, including every call and answer (0600) |
-| `hub.db.build` | the build that last migrated `hub.db`, used to name upgrade backups |
+| `hub.db.build` | the last build that started on this schema, used to name upgrade backups. A successful manual schema change clears it until the next successful start. |
 | `hub.sock` | the Unix socket clients connect to (0600) |
 | `hub/names/` | the name secrets |
 | `hub/held/` | items Claude Code hooks kept |
@@ -3421,8 +3421,10 @@ Follow [Upgrade or go back](../rel/overlays/README.md#upgrade-or-go-back), also 
 release's `README.md`. Stop the hub first. If a migration ran, a binary downgrade alone
 does not work: restore the backup **for that upgrade**. The manual procedure above names
 it `hub.db.before-$V`; the automatic procedure uses the **old** build's version and short
-commit. The guide preserves the upgraded database separately; its later calls are not
-in the restored ledger. To go forward again, use the normal upgrade steps.
+commit, or `hub.db.schema-<migration>.bak` if no build has started on this schema yet
+(for example, after a successful manual migration). The guide preserves the upgraded database
+separately; its later calls are not in the restored ledger. To go forward again, use the normal
+upgrade steps.
 
 The older build does not start on a database a newer one migrated. When an upgrade adds a
 migration, the version before it, here 0.2.0, started on the same data folder after that
