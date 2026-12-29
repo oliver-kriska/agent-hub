@@ -1461,7 +1461,7 @@ defmodule Hub.Doctor do
                   check(
                     "opencode.mcp",
                     :warn,
-                    "#{file}: mcp.hub of an earlier setup, without timeout (OpenCode 1.17 cuts a wait at 60 s)",
+                    "#{file}: mcp.hub without timeout (OpenCode 1.17 cuts a wait at 60 s; 2.x defaults to 12 hours)",
                     add
                   )
 
@@ -2307,6 +2307,9 @@ defmodule Hub.Doctor do
       end
 
     case step do
+      {:right, dest, _} when id == "opencode.plugin" ->
+        check(id, :ok, "#{dest}: this install's plugin; loading not checked", nil)
+
       {:right, dest, _} ->
         check(id, :ok, "#{dest}: this install's", nil)
 

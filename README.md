@@ -193,7 +193,7 @@ client couldn't verify the activity; `hub agents --json` gives the reason in
 - **Claude Code:** hooks require 2.1.69+; mid-turn delivery requires 2.1.139+.
 - **Codex:** checked with `codex-cli` 0.171.0 (launch check up to 0.175.0, MCP with 0.169.0).
 - **Amp:** tested against the plugin API and in interactive threads.
-- **OpenCode:** checked live with 1.17.2 on agent-hub 0.1.2 (2026-12-15). Two chats in one process each got only their own answer. We tested automatic wake-up with a real hub and an OpenCode stand-in. We haven't tried it in a live chat yet.
+- **OpenCode:** 1.17 and 2.x use the same plugin. In 1.17.2 with agent-hub 0.1.2, two live chats in one process each got only their own answer. We checked plugin loading and skill discovery in an isolated 2.5.1 server. We tested automatic wake-up with stand-ins, not in a live chat.
 - **Antigravity CLI:** tested with `agy` 1.5.25–1.5.27 (CLI only; desktop app and IDE are not supported).
 
 </details>

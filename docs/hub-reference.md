@@ -1277,6 +1277,11 @@ After Amp restarts, one can come twice. Inspect `hub --as NAME inbox` and known 
 
 ## OpenCode: one inbox per conversation
 
+OpenCode 1.17 and 2.x load the same `hub-inbox.ts`. Switching between them needs no
+new setup. `hub doctor` checks the installed file and config without starting OpenCode.
+To check that the plugin loaded, ask the chat to call `hub_whoami` and look for an
+`opencode:ses_…` session number.
+
 **Upgrading from 0.1.4 or earlier?** Restart OpenCode once to load the new plugin and MCP server.
 You don't need to repeat `hub setup`. Ask each chat you want to wake to call a hub
 tool once, for example `hub_whoami`.
@@ -1316,8 +1321,9 @@ check `hub_inbox`: the plugin doesn't resubmit a prompt that may have reached Op
 If the listener stops, OpenCode retries after 5 seconds. Repeated failed starts stretch
 the delay to at most a minute. Calling a hub tool retries immediately.
 
-The server's entry has `"timeout": 630000`, in milliseconds. Without it OpenCode 1.17 ends a
-tool call after 60 seconds, and a hub wait can last 600. Setups before 0.1.13 didn't write
+The server's entry has `"timeout": 630000`, in milliseconds. Both versions then allow 630 seconds
+for a hub wait of up to 600 seconds. Without it, OpenCode 1.17 ends a tool call after 60 seconds
+and 2.x allows 12 hours. Setups before 0.1.13 didn't write
 it: `hub doctor` says so, and `hub setup --opencode` adds it (`--dry-run` shows it first).
 Restart OpenCode after that: setup asks for it whenever it changed something there, and only
 then. The hub never adds it by itself. Another whole number there is

@@ -27,7 +27,7 @@ test("a hub tool can retry early; repeated failures back off until the helper wo
   const timer = spyOn(globalThis, "setTimeout")
   try {
     delete process.env.HUB_LISTEN
-    const { default: load } = await plugin(dir, `
+    const { default: { server: load } } = await plugin(dir, `
       read cmd id || exit 1
       [ -e working ] || exit 1
       echo "ready $id"
@@ -58,7 +58,7 @@ test("only participating roots listen; idle mail starts a visible turn in the ad
   let hooks
   try {
     delete process.env.HUB_LISTEN
-    const { default: load } = await plugin(dir, `
+    const { default: { server: load } } = await plugin(dir, `
       [ "$1" = opencode-listen ] || exit 1
       while read cmd id; do
         echo "$cmd $id" >> log
@@ -158,6 +158,99 @@ test("only participating roots listen; idle mail starts a visible turn in the ad
     throw error
   } finally {
     await hooks?.dispose()
+    if (old === undefined) delete process.env.HUB_LISTEN
+    else process.env.HUB_LISTEN = old
+    rmSync(dir, { recursive: true })
+  }
+})
+
+test("2.x loads the Promise plugin, stamps decoded calls and wakes only an idle root", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "hub-opencode-"))
+  const old = process.env.HUB_LISTEN
+  let cleanup
+  try {
+    delete process.env.HUB_LISTEN
+    const { default: definition } = await plugin(dir, `
+      while read cmd id; do
+        echo "$cmd $id" >> log
+        case $cmd in
+          watch) echo "ready $id" ;;
+          confirm) echo "wake $id" ;;
+        esac
+      done
+      touch done
+    `)
+    // core/src/plugin/module.ts accepts default {id, effect} or {id, setup}.
+    expect(typeof definition.id).toBe("string")
+    expect(typeof definition.setup).toBe("function")
+    const prompts: unknown[] = []
+    const writes: unknown[] = []
+    const time = { updated: 12, busy: 12, idle: 10 }
+    const permissions: string[] = []
+    let emit!: (type: string, data: object) => void
+    function execute(args, context) { writes.push(args); return Promise.resolve({ content: [] }) }
+    const entries = [{ id: "hub_ask", execute }, { id: "other_ask", execute }]
+    let signal: AbortSignal
+    cleanup = await definition.setup({
+      location: { directory: dir },
+      tool: { transform: async register => register({
+        list: () => entries,
+        update: (id, callback) => callback(entries.find(entry => entry.id === id)),
+      }) },
+      session: {
+        get: async ({ sessionID: id }) => ({ id, time, parentID: id === "ses_C" ? "ses_A" : undefined,
+          agent: "plan", model: { id: "chosen", providerID: "local" } }),
+        form: { list: async () => [] },
+        prompt: async input => { prompts.push(input) },
+      },
+      permission: { list: async () => permissions },
+      event: { subscribe: options => new ReadableStream({
+        start(controller) {
+          signal = options.signal
+          signal.addEventListener("abort", () => controller.close())
+          emit = (type, data) => {
+            if (options.types.includes(type)) controller.enqueue({ type, data })
+          }
+        },
+      }) },
+    })
+    const call = (sessionID, index = 0) => entries[index].execute({ request: "hello" }, { sessionID })
+    await call("ses_A", 1)
+    await call("ses_C")
+    await call("ses_A")
+    expect(writes).toEqual([
+      { request: "hello" },
+      { request: "hello", _hub_session: "ses_C", _hub_root: "ses_A" },
+      { request: "hello", _hub_session: "ses_A", _hub_root: "ses_A" },
+    ])
+    await expect(call("bad")).rejects.toThrow("Cannot identify")
+    expect(writes).toHaveLength(3)
+    const log = () => existsSync(join(dir, "log")) ? readFileSync(join(dir, "log"), "utf8") : ""
+    emit("session.execution.succeeded", { sessionID: "ses_A" })
+    await until(() => (log().match(/pause ses_A/g) ?? []).length >= 2)
+    time.idle = 13
+    permissions.push("approval")
+    emit("session.execution.interrupted", { sessionID: "ses_A" })
+    await until(() => (log().match(/pause ses_A/g) ?? []).length >= 3)
+    permissions.pop()
+    emit("form.created", { form: { id: "form1", sessionID: "ses_B" } })
+    await until(() => (log().match(/pause ses_A/g) ?? []).length >= 4)
+    expect(log()).not.toContain("watch")
+    emit("form.cancelled", { id: "form1", sessionID: "ses_B" })
+    await until(() => prompts.length === 1)
+    expect(prompts).toEqual([{ sessionID: "ses_A", text: expect.stringMatching(/hub_inbox.*another agent.*never.*approval/) }])
+    for (const [i, type] of ["session.archived", "session.revert.staged", "session.deleted"].entries()) {
+      await call("ses_B")
+      emit(type, { sessionID: "ses_B" })
+      await until(() => log().split("drop ses_B").length === i + 2)
+    }
+    expect(log()).not.toContain("ses_C")
+    await cleanup()
+    cleanup = undefined
+    expect(signal!.aborted).toBe(true)
+    await until(() => existsSync(join(dir, "done")))
+  } finally {
+    await cleanup?.()
     if (old === undefined) delete process.env.HUB_LISTEN
     else process.env.HUB_LISTEN = old
     rmSync(dir, { recursive: true })

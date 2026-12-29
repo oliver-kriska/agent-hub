@@ -1,6 +1,6 @@
 defmodule Hub.Setup.OpenCode do
   @moduledoc """
-  OpenCode 1.x global config. Plan the local server and the exact tool permissions as
+  OpenCode 1.17 and 2.x global config. Plan the local server and the exact tool permissions as
   one edit, so there is one backup and one checked rename. Never run OpenCode or edit a
   project config. The plugin and skill go through `Hub.Setup`'s normal link checks.
 

@@ -136,6 +136,7 @@ defmodule Hub.DoctorTest do
 
     assert by_id(checks, "opencode.allow").found =~ "hub_inbox"
     assert by_id(checks, "opencode.mcp").found =~ "~/.config/opencode/opencode.jsonc"
+    assert by_id(checks, "opencode.plugin").found =~ "loading not checked"
 
     # taken out again: as before the setup, with the folder and the config still there
     held = Map.new([path, Path.join(ctx.data, "hub-setup.json")], &{&1, File.read!(&1)})
@@ -176,7 +177,9 @@ defmodule Hub.DoctorTest do
     assert %{status: :warn, fix: "hubctl hub.setup --opencode", found: found} =
              by_id(checks, "opencode.mcp")
 
-    assert found =~ "without timeout (OpenCode 1.17 cuts a wait at 60 s)"
+    assert found =~
+             "without timeout (OpenCode 1.17 cuts a wait at 60 s; 2.x defaults to 12 hours)"
+
     assert by_id(checks, "opencode.plugin").fix =~ "hubctl hub.setup --remove-opencode"
 
     other = ~s({"mcp":{"hub":{"type":"remote","url":"do-not-print"}}})
