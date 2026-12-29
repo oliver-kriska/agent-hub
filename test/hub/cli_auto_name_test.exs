@@ -17,6 +17,7 @@ defmodule Hub.CliAutoNameTest do
 
   # the client a test starts: the script's modules, compiled once per run (`HubHelpers.client/0`)
   @client Hub.Test.Helpers.client()
+  @compile {:no_warn_undefined, HubCli}
   @block "block:01aa0000-0000-7000-8000-0000000auto"
   @start_ms Hub.Test.Helpers.child_wait_ms()
   @moduletag :tmp_dir
@@ -145,16 +146,97 @@ defmodule Hub.CliAutoNameTest do
 
   defp run(ctx, chain, args, env \\ []), do: start(ctx, chain, args, env) |> collect()
 
-  test "Slack setup only previews invented data without a hub or home writes", ctx do
+  test "Slack dry-run previews invented data without a hub or home writes", ctx do
     ctx = Map.put(ctx, :socket, Path.join(ctx.tmp_dir, "missing.sock"))
     before = Path.wildcard(ctx.tmp_dir <> "/**/*", match_dot: true)
     assert {preview, 0} = run(ctx, [], ~w(person slack setup --dry-run))
     assert preview =~ "Slack beta preview"
     assert preview =~ "Confirmation off"
-    assert {_, 2} = run(ctx, [], ~w(person slack setup))
-    assert {_, 2} = run(ctx, [], ~w(person slack setup --no-dry-run))
-    assert {_, 2} = run(ctx, [], ~w(person slack setup --dry-run --version))
+    assert {^preview, 0} = run(ctx, ["amp"], ~w(person slack setup --dry-run))
     assert before == Path.wildcard(ctx.tmp_dir <> "/**/*", match_dot: true)
+  end
+
+  test "Slack rejects extra options and arguments without quoting them or attaching", ctx do
+    ctx = Map.put(ctx, :socket, Path.join(ctx.tmp_dir, "missing.sock"))
+
+    for args <- [
+          ~w(person slack setup --no-dry-run),
+          ~w(person slack setup --dry-run --version),
+          ~w(--version person slack setup),
+          ~w(person slack setup --harness cli),
+          ~w(person slack setup --bot-token=invented),
+          ~w(person slack setup --socket) ++ ["xap" <> "p-invented"],
+          ~w(person slack setup invented),
+          ~w(person slack check invented),
+          ~w(person slack check 0),
+          ~w(person slack check 23 24),
+          ~w(person slack off --dry-run),
+          ~w(person slack test)
+        ] do
+      assert {out, 2} = run(ctx, [], args)
+      assert out =~ "person slack"
+      refute out =~ "invented"
+      refute out =~ "missing.sock"
+    end
+  end
+
+  test "live Slack commands require a plain terminal before any prompt or socket check", ctx do
+    ctx = Map.put(ctx, :socket, Path.join(ctx.tmp_dir, "missing.sock"))
+
+    env = [
+      {"ANTIGRAVITY_CONVERSATION_ID", nil},
+      {"AMP_RUNNER_SUPERVISOR_PID", nil},
+      {"OPENCODE", nil},
+      {"CODEX_THREAD_ID", nil},
+      {"HUB_TAIL_COLUMNS", "80"}
+    ]
+
+    before = Path.wildcard(ctx.tmp_dir <> "/**/*", match_dot: true)
+    pipe = {:sh, ~S(printf 'invented\nyes\n' | "$0" "$@")}
+
+    for args <- [~w(setup), ~w(check), ~w(check 23), ~w(off)] do
+      assert {out, 1} = run(ctx, [pipe], ~w(person slack) ++ args, env)
+      assert out =~ "no pipes"
+      refute out =~ "invented"
+      refute out =~ "Local person name"
+      refute out =~ "missing.sock"
+    end
+
+    assert {out, 1} = run(ctx, ["claude"], ~w(person slack setup), env)
+    assert out =~ "outside an agent session"
+    refute out =~ "Local person name"
+    assert before == Path.wildcard(ctx.tmp_dir <> "/**/*", match_dot: true)
+  end
+
+  test "Slack diagnostics retain false flags and zero counts but never dump a reply" do
+    Hub.Test.Helpers.compile_client!(Path.expand("../../priv/hub/hub.exs", __DIR__))
+
+    text =
+      HubCli.slack_status_text(%{
+        "status" => "offline",
+        "connected" => false,
+        "last_event" => 123,
+        "private" => true,
+        "unshared" => false,
+        "membership" => false,
+        "call_id" => 42,
+        "root" => false,
+        "current" => false,
+        "replies" => 0,
+        "seen" => 1,
+        "state" => "waiting",
+        "reason" => "invented message body",
+        "binding" => "invented",
+        "bot_token" => "invented"
+      })
+
+    for key <- ~w(connected unshared membership root current), do: assert(text =~ "#{key}: false")
+    assert text =~ "last_event: 123 (Unix seconds)"
+    assert text =~ "replies: 0"
+    assert text =~ "call_id: 42"
+    assert text =~ "state: waiting"
+    refute text =~ "invented"
+    assert HubCli.slack_status_text(%{"last_event" => "none"}) == "last_event: none"
   end
 
   test "person add checks without claiming, then only a plain terminal can use that name", ctx do

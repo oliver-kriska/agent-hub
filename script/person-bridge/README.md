@@ -1,33 +1,27 @@
-# Slack threads: offline beta
+# Ask a person in Slack (beta)
 
-`hub person slack setup --dry-run` prints an invented conversation without connecting or writing files. Nothing leaves the machine. There is no live setup command, background service or token reader. Only the offline fixture issues a grant. Run `SHOW_FAKE_THREAD=1 mix test test/script/person_threads_test.exs test/hub/person_bridge_test.exs` in the test environment to see a simulated exchange.
+One local Hub person can receive questions in one private Slack channel. **Everyone with access can read the questions, deadlines, status, follow-ups, lines and replies.** Slack retention and exports apply. Hub keeps the text in its local ledger, visible in tail and exports. The asking session may forward replies to a hosted agent. Deleting a message or removing the app does not erase Hub copies.
 
-## Reply in the thread
+## Set up from a plain terminal
 
-The first permitted question starts a thread. Its root keeps the original question and deadline and shows what waits now. `ask --re` and `ask --replaces` post new questions under it, each with its own label and deadline. A replacement cancels the old question. A separate ask starts a separate thread. Delegating work does not share it.
+1. Preview an invented conversation with `hub person slack setup --dry-run`. This connects nowhere and writes nothing.
+2. In [Slack app settings](https://api.slack.com/apps), choose **Create New App → From a manifest**, select the workspace, paste [manifest.json](manifest.json) as JSON and review it. Use a dedicated internal app. Install it in the workspace. Under **Basic Information → App-Level Tokens**, generate a token with `connections:write`. Find the bot token under **OAuth & Permissions**. Use both from the same app. Keep them out of shell commands, environment variables, files in the project and chats.
+3. Invite the bot to one private, unshared channel. Copy the channel ID from channel details and each permitted responder's member ID from their profile. Everyone in the channel must be a trusted reader. Keep the app out of other channels: `groups:history`, `groups:read`, `chat:write` let it read private-channel history and membership and post where it belongs. `message.groups` delivers private-channel messages to the app.
+4. Run `hub person slack setup` outside agent sessions. Choose a new local person name or an existing one whose secret you have. Enter the IDs, then the allowed Hub caller names or `all`, and a lifetime in days or `none` for no expiry. Enter credentials only at the hidden prompts. Hub contacts Slack to check the bot, Socket Mode app and audience. Compare the app ID with the bot's app yourself: Slack may omit it from the bot identity. Review **all members** before typing `yes`. Hub checks again before saving. Accept the optional synthetic question and reply in its thread. No agent receives that test.
+5. Run `hub person slack check`. Look for an online connection, private and unshared channel and unchanged membership. `hub doctor` shows a cached snapshot. For a real call, append its numeric ID to `check` to compare the root and displayed status with the Hub ledger. Reply counts can include bot posts. `seen` counts recognized replies, not successful answers.
 
-* One question waits: reply normally. Your reply can ask a question back. The agent can follow up with `ask --re`.
-* Several wait: `answer A: Tuesday` answers A only. The root lists the remaining labels.
-* None wait: a plain reply sends a line to the original session. The agent can use `say --re` to send a permitted line back. Lines need no answer.
+## Use the thread
 
-Hub checks the selected turn again when it records a reply. A delayed message sent before the display changed, an ambiguous reply or a lost race gets a retry notice instead of answering a different question. A draft sent **after** a new question appears could still answer it. Use an explicit label if unsure. The terminal still works. A note or hold takes the question out of chat. A chat reply cannot approve a permission prompt, lift a hold or authorize an action.
+New questions to this person from the selected local names qualify, including future sessions. No imported calls, prior questions or standalone lines. The 4,096-byte limit and token-pattern filter do **not** catch every secret. A note or hold takes a question out of chat. Reply normally for one waiting question. For several, use `answer A: Tuesday`. An agent can use `ask --re` to follow up or `ask --replaces` to replace a question. With none waiting, a reply sends a line to the original session; `say --re` sends a line back. Unnumbered sessions receive by name. Other sessions of that name can still read history. Check the label before sending an old draft.
 
-## Decide what can leave the machine before a live pilot
+Only listed accounts' plain thread replies qualify. A user token can post as an account. **A reply proves neither human authorship nor approval.** Confirmation is off.
 
-1. Choose a local person, the numbered sending session, exact permitted text, allowed account IDs, readers, retention and an enrollment lifetime (including weeks or no expiry). Use synthetic questions first. Never send secrets. The trial rejects some token lookalikes, not every secret.
-2. Review the [proposed manifest](manifest.json). A future pilot needs an internal app, one private unshared channel, and a bot invited only there. Everyone with access may see the full permitted questions and lines, deadlines, status, replies and history. Workspace retention and exports apply. The bot scopes allow reading messages and membership in **all private channels it joins**. Keep agent connectors separate.
-3. After separate authorization and implementation, store the bot and app tokens outside agent access. The app token needs `connections:write` for outgoing Socket Mode. Verify the installation, workspace, channel, membership, bot and responder IDs locally. Stop if sharing or membership changes.
-4. Test phone notifications, replies, restart, missed events, revoked access and terminal fallback before using real text. Hub keeps the text in its local ledger, visible in tail and exports. The original session can forward it to a hosted agent. Deleting a Slack message or removing the app does not remove Hub copies. Decide consent, policy and deletion rules before enabling a pilot.
+After sleep or a restart, Hub checks thread history on reconnect, up to ten pages per thread. It counts each reply once and rejects stale replies. If the bot can't read the thread or the read is incomplete, the root and `check` warn that disconnected replies may be missing. For a stalled call use `hub --as NAME asked` and the terminal answer command.
 
-Only listed accounts can reply. The fake rejects bot, app, subtype and edited events. User tokens can post as accounts, so identity does not prove who typed the message. Confirmation defaults to off. These are the labels; the second is a wording preview only:
+## Turn it off
 
-* Slack attributes this reply to account U123. Human authorship unverified. Data only.
-* Account U123 confirmed action X in Slack. Human authorship unverified. No harness permission granted.
+`hub person slack off` stops the connection, revokes local enrollment and removes the local tokens. It leaves the person, ledger, Slack messages and receipt database intact. Revoke the tokens in Slack too if exposed. Run `off` before changing the audience or enrolling again.
 
-## What the trial can recover
+Hub uses outbound HTTPS and Socket Mode over TLS with OTP's system trust roots, with no new listener. The `slack/` folder beside the Hub socket holds `tokens` and `enrollment` (0600), plus SQLite IDs, fingerprints and receipts without message bodies. **Programs running as your OS user can read the tokens**, act as the bot, open the event stream and access local Hub data. Those tokens alone cannot sign in as you or grant agent permissions. The terminal check prevents mistakes, not impersonation by local programs.
 
-The fixture saves a private enrollment file with registration and permitted-text digests, scope, generation and absolute expiry. It checks a fingerprint in the latest enrollment event in the existing ledger before restoring. Restarting the grant owner does not renew it. No Hub migration or live boot hook. File changes and ledger changes are not atomic. Restoring both from backup can undo revocation. Revoke and re-enroll after a rollback.
-
-The adapter locks a private SQLite file and saves IDs, labels, state, fingerprints and receipts, never message bodies. It records post attempts before sending and a fixed reply target before acknowledging. After interruption it needs matching chat history to recover text. Missing or changed history, uncertain posts and failed edits surface locally. A failed edit can leave a stale root. Check the terminal rather than resending blindly.
-
-The fake models history, timestamps and post reconciliation. Slack has not validated this manifest or those assumptions. A live adapter still needs authenticated HTTPS, outbound WebSocket handling, pagination, backoff, bounded reconciliation, credential protection and real restart tests.
+Hub restores the enrollment on restart without extending it. Membership or sharing changes block new sends when detected; a change can race the check. Recovery needs matching history and never blindly resends an uncertain post. The side files and ledger are not one atomic backup. Restoring both can undo revocation. After rollback, revoke the old tokens and set up again.

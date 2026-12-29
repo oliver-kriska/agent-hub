@@ -1,28 +1,8 @@
-Code.require_file("fixture.exs", __DIR__)
-Code.require_file("store.exs", __DIR__)
-Code.require_file("slack_fake.exs", __DIR__)
-
-defmodule PersonBridge.Slack do
+defmodule Hub.Slack.Threads do
   @moduledoc false
-  alias PersonBridge.{Fixture, SlackFake, Store}
-  import PersonBridge.Store, only: [sql: 2, sql: 3]
-
-  def provision(dir, token, users \\ ["U123"]) do
-    route = %{
-      installation: key(),
-      app: "A123",
-      team: "T123",
-      channel: "C123",
-      bot: "U999",
-      members: ["U999" | users],
-      users: users,
-      confirmation: false
-    }
-
-    {:ok, chat} = SlackFake.start_link(route)
-    path = Store.create(dir, binding(token, route))
-    %{chat: chat, route: route, token: token, path: path}
-  end
+  alias Hub.Slack.Store
+  import Hub.Slack.Store, only: [sql: 2, sql: 3]
+  import Hub.PersonBridge, only: [sensitive?: 1]
 
   def attribution(user, false),
     do: "Slack attributes this reply to account #{user}. Human authorship unverified. Data only."
@@ -33,23 +13,28 @@ defmodule PersonBridge.Slack do
 
   defp key, do: Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
 
-  defp binding(token, route),
+  def binding(token, route),
     do: :crypto.hash(:sha256, [token, :erlang.term_to_binary(route)]) |> Base.encode16()
 
-  # One offline pass. Only the fake models a recoverable post key; Slack does
-  # not promise exactly-once delivery. Never repost on an uncertain result.
+  # Slack does not promise exactly-once delivery. Never repost on an uncertain result.
   def run(config, barrier \\ fn _ -> :ok end) do
     Store.own(config.path, binding(config.token, config.route), fn lease ->
       s = Map.merge(config, lease) |> Map.put(:barrier, barrier)
       s.barrier.(:leased)
-      page(s, 0)
-      recover(s)
-      settle(s)
-      publish(s, 0)
-      refresh(s)
+      # Socket Mode intake goes straight to durable selection and ACK, using
+      # the display the sender saw. The ledger rechecks that selection below.
+      # Publication and unrelated recovery run on the regular tick.
+      if Map.get(s, :events, []) == [] do
+        page(s, 0)
+        recover(s)
+        if s[:reconnect], do: catch_up(s)
+        settle(s)
+        publish(s, 0)
+        refresh(s)
+      end
 
       for envelope <- chat(s, :read) do
-        intake(s, envelope)
+        intake(s, reply(s.route, envelope))
         s.barrier.(:saved)
         chat(s, {:ack, envelope["envelope_id"]})
         s.barrier.(:acked)
@@ -57,20 +42,70 @@ defmodule PersonBridge.Slack do
 
       settle(s)
       refresh(s)
-      :ok
+
+      if s[:reconnect],
+        do: {:ok, sql(s, "SELECT 1 FROM roots WHERE gap!=0 LIMIT 1") != []},
+        else: :ok
     end)
+  end
+
+  # Socket Mode does not queue events while the laptop sleeps. Read against the
+  # previous display, before publishing new questions or changing the cutoff.
+  # A live event can arrive out of order: only a complete scan advances scanned.
+  defp catch_up(s) do
+    for [root, oldest] <-
+          sql(s, """
+          SELECT ts,coalesce(scanned,ts) FROM roots r WHERE EXISTS
+          (SELECT 1 FROM turns t WHERE t.thread=r.thread AND t.handoff IS NOT NULL)
+          """) do
+      case chat(s, {:since, root, oldest}) do
+        :unavailable ->
+          sql(s, "UPDATE roots SET gap=1 WHERE ts=?", [root])
+
+        :missing_root ->
+          sql(s, "UPDATE roots SET gap=2,changed=NULL WHERE ts=?", [root])
+
+        events ->
+          history =
+            for event <- events,
+                reply = message(s.route, event, "history:" <> event["ts"]),
+                reply != nil,
+                into: %{} do
+              intake(s, reply)
+              {event["ts"], event}
+            end
+
+          # The channel is fixed by the store binding. Both delivery paths use
+          # the same message timestamp as the primary key, regardless of event ID.
+          settle(Map.put(s, :history, history), root)
+          # A previously acknowledged message may have been edited or deleted
+          # before recovery. Leave its target pinned and the scan open.
+          if sql(s, "SELECT 1 FROM messages WHERE root=? AND frame IS NOT NULL LIMIT 1", [root]) ==
+               [] do
+            through = if events == [], do: oldest, else: List.last(events)["ts"]
+            sql(s, "UPDATE roots SET gap=0,scanned=? WHERE ts=?", [through, root])
+          else
+            sql(s, "UPDATE roots SET gap=1 WHERE ts=?", [root])
+          end
+      end
+    end
   end
 
   defp chat(s, op) do
     Store.check(s)
-    SlackFake.request(s, op)
+    s.adapter.request(s, op)
   end
 
   defp hub(s, fields) do
     chat(s, :check)
-    Fixture.request(s.token, fields)
+    frame = Map.merge(fields, %{"type" => "person_bridge", "version" => 1, "grant" => s.token})
+
+    case Hub.PersonBridge.handle(frame) do
+      {:ok, response} -> response |> JSON.encode!() |> JSON.decode!()
+      {:error, _} -> %{"type" => "rejected"}
+    end
   rescue
-    MatchError -> throw({:stop, :offline})
+    _ in [DBConnection.ConnectionError, Exqlite.Error] -> throw({:stop, :offline})
   end
 
   defp page(s, cursor) do
@@ -113,8 +148,11 @@ defmodule PersonBridge.Slack do
     root = root(s, thread)
     s.barrier.(:listed)
 
-    if (kind == "request" or root != nil) and List.first(page(s, id - 1)["items"]) == item do
+    if (kind == "request" or root != nil) and
+         sql(s, "SELECT 1 FROM roots WHERE thread=? AND gap=2", [thread]) == [] and
+         List.first(page(s, id - 1)["items"]) == item do
       if sensitive?(body), do: throw({:stop, :sensitive})
+      chat(s, :preflight)
 
       label =
         if kind == "request" do
@@ -135,8 +173,8 @@ defmodule PersonBridge.Slack do
       ])
 
       s.barrier.(:posting)
-      # Only preflight can prove that no post was attempted. After that point
-      # leave the intent in place until history confirms exactly one post.
+      # A preflight refusal sends nothing. After the attempt leave the intent
+      # until history confirms exactly one post, except on a known non-send.
       try do
         unless List.first(page(s, id - 1)["items"]) == item, do: throw({:stop, :changed})
       catch
@@ -145,12 +183,23 @@ defmodule PersonBridge.Slack do
           throw(reason)
       end
 
-      ts = chat(s, {:post, post, root, text})
+      ts =
+        try do
+          chat(s, {:post, post, root, text})
+        catch
+          :throw, {:stop, why} = reason ->
+            if unsent?(why), do: sql(s, "DELETE FROM turns WHERE id=? AND ts IS NULL", [id])
+            throw(reason)
+        end
+
       s.barrier.(:posted)
       mapped(s, id, thread, ts)
       handoff(s)
     end
   end
+
+  defp unsent?({:rate_limit, _}), do: true
+  defp unsent?(why), do: why in [:connect, :disconnected, :expired, :invalid_request]
 
   defp label(n) when n < 26, do: <<?A + n>>
   defp label(n), do: label(div(n, 26) - 1) <> label(rem(n, 26))
@@ -201,30 +250,33 @@ defmodule PersonBridge.Slack do
     end
   end
 
-  defp refresh(s) do
-    for [thread, ts, display] <- sql(s, "SELECT thread,ts,display FROM roots") do
-      states =
-        for [id, rev, ref, label, receipt] <-
-              sql(
-                s,
-                "SELECT id,revision,ref,label,handoff FROM turns WHERE thread=? AND label IS NOT NULL ORDER BY id",
-                [thread]
-              ) do
-          case hub(s, %{"op" => "state", "id" => id, "revision" => rev, "ref" => ref}) do
-            %{"state" => state, "thread" => ^thread} ->
-              if state == "waiting" and is_nil(receipt), do: throw({:stop, :handoff})
-              sql(s, "UPDATE turns SET state=? WHERE id=?", [state, id])
-              {label, state, receipt}
+  def states(s, thread) do
+    for [id, rev, ref, label, receipt, previous] <-
+          sql(
+            s,
+            "SELECT id,revision,ref,label,handoff,state FROM turns WHERE thread=? AND label IS NOT NULL ORDER BY id",
+            [thread]
+          ) do
+      case hub(s, %{"op" => "state", "id" => id, "revision" => rev, "ref" => ref}) do
+        %{"state" => state, "thread" => ^thread} ->
+          if state == "waiting" and is_nil(receipt), do: throw({:stop, :handoff})
+          %{id: id, label: label, state: state, receipt: receipt, previous: previous}
 
-            _ ->
-              throw({:stop, :grant})
-          end
-        end
+        _ ->
+          throw({:stop, :grant})
+      end
+    end
+  end
+
+  defp refresh(s) do
+    for [thread, ts, display, gap, cutoff] <-
+          sql(s, "SELECT thread,ts,display,gap,changed FROM roots WHERE gap!=2") do
+      states = states(s, thread)
 
       instructions =
-        case for({label, "waiting", _} <- states, do: label) do
+        case for(row <- states, row.state == "waiting", do: row.label) do
           [] ->
-            if Enum.any?(states, &elem(&1, 2)),
+            if Enum.any?(states, & &1.receipt),
               do: "Reply to send a line.",
               else: "Check the terminal."
 
@@ -237,24 +289,46 @@ defmodule PersonBridge.Slack do
 
       # A new B can be answered locally while A is still waiting. Showing B's
       # state advances the reply cutoff even when the waiting list is unchanged.
-      closed = for {label, state, _} <- states, state != "waiting", do: "#{label}: #{state}."
-      status = Enum.join(closed ++ [instructions], " ")
+      closed = for row <- states, row.state != "waiting", do: "#{row.label}: #{row.state}."
+
+      warning =
+        if gap == 1,
+          do: " Replies sent while disconnected may not be seen. Check the terminal.",
+          else: ""
+
+      status = Enum.join(closed ++ [instructions], " ") <> warning
       snapshot = Base.encode16(:crypto.hash(:sha256, status))
 
-      if snapshot != display do
-        changed = chat(s, {:edit, ts, status})
-        s.barrier.(:edited)
-        sql(s, "UPDATE roots SET display=?,changed=? WHERE thread=?", [snapshot, changed, thread])
+      if snapshot != display or is_nil(cutoff) do
+        # An interrupted edit leaves no usable cutoff. Only the verified edit
+        # and its corresponding set of targets can become visible together.
+        sql(s, "UPDATE roots SET changed=NULL WHERE thread=?", [thread])
+
+        try do
+          changed = chat(s, {:edit, ts, status})
+          s.barrier.(:edited)
+          sql(s, "BEGIN")
+
+          for row <- states, row.state != row.previous do
+            sql(s, "UPDATE turns SET state=? WHERE id=?", [row.state, row.id])
+          end
+
+          sql(s, "UPDATE roots SET display=?,changed=? WHERE thread=?", [
+            snapshot,
+            changed,
+            thread
+          ])
+
+          sql(s, "COMMIT")
+        catch
+          :throw, {:stop, :missing_root} ->
+            sql(s, "UPDATE roots SET gap=2 WHERE thread=?", [thread])
+        end
       end
     end
   end
 
-  defp sensitive?(text),
-    do: Regex.match?(~r/(?:xox[a-z]-|xapp-|Bearer\s+|-----BEGIN .*PRIVATE KEY)/i, text)
-
-  defp intake(s, envelope) do
-    route = s.route
-
+  def reply(route, envelope) do
     with %{
            "type" => "events_api",
            "payload" => %{
@@ -266,8 +340,15 @@ defmodule PersonBridge.Slack do
            }
          } <- envelope,
          true <-
-           team == route.team and app == route.app and is_binary(eid) and byte_size(eid) in 1..128,
-         %{
+           team == route.team and app == route.app and is_binary(eid) and byte_size(eid) in 1..128 do
+      message(route, event, eid)
+    else
+      _ -> nil
+    end
+  end
+
+  defp message(route, event, eid) do
+    with %{
            "type" => "message",
            "channel_type" => "group",
            "channel" => channel,
@@ -277,7 +358,7 @@ defmodule PersonBridge.Slack do
            "text" => raw
          } <- event,
          true <- channel == route.channel and user in route.users and user != route.bot,
-         true <- Map.get(event, "team", team) == team,
+         true <- Map.get(event, "team", route.team) == route.team,
          true <-
            Map.take(
              event,
@@ -285,13 +366,26 @@ defmodule PersonBridge.Slack do
            ) == %{},
          true <-
            is_binary(raw) and is_binary(root) and is_binary(ts) and
-             ts =~ ~r/\A[0-9]{10}\.[0-9]{6}\z/ and ts > root,
+             ts =~ ~r/\A[0-9]{10}\.[0-9]{6}\z/ and ts > root do
+      {root, ts, eid, event}
+    else
+      _ -> nil
+    end
+  end
+
+  defp intake(s, reply) do
+    with {root, ts, eid, event} <- reply,
          [[thread, changed]] <- sql(s, "SELECT thread,changed FROM roots WHERE ts=?", [root]) do
       operation = key()
 
       frame =
-        if ts > changed and not sensitive?(raw),
-          do: select_turn(s, thread, event, operation)
+        if is_binary(changed) and ts > changed and not sensitive?(event["text"]) and
+             sql(
+               s,
+               "SELECT 1 FROM turns WHERE thread=? AND label IS NOT NULL AND (state IS NULL OR state='posted') LIMIT 1",
+               [thread]
+             ) == [],
+           do: select_turn(s, thread, event, operation)
 
       sql(
         s,
@@ -303,8 +397,17 @@ defmodule PersonBridge.Slack do
     end
   end
 
-  defp fingerprint(s, event),
-    do: :crypto.mac(:hmac, :sha256, s.token, :erlang.term_to_binary(event)) |> Base.encode16()
+  # History omits envelope-only fields and may enrich a message. Bind all
+  # identity, eligibility and content fields, not presentation details.
+  defp fingerprint(s, event) do
+    fields =
+      Map.take(
+        event,
+        ~w(type channel channel_type user ts thread_ts text edited subtype bot_id bot_profile app_id bot_user_id hidden message previous_message files attachments)
+      )
+
+    :crypto.mac(:hmac, :sha256, s.token, :erlang.term_to_binary(fields)) |> Base.encode16()
+  end
 
   @explicit ~r/\Aanswer ([A-Z]+):\s*(.+)\z/s
   defp select_turn(s, thread, event, op) do
@@ -351,17 +454,34 @@ defmodule PersonBridge.Slack do
     end
   end
 
-  defp settle(s) do
-    for [op, root, ts, eid, encoded] <-
+  defp ready?(%{history: history} = s, _, ts, _, frame) do
+    frame == :notice or
+      (Map.has_key?(history, ts) and fingerprint(s, history[ts]) == frame["fingerprint"])
+  end
+
+  defp ready?(_, 0, _, _, _), do: true
+  defp ready?(_, 2, _, _, _), do: false
+
+  defp ready?(s, 1, ts, eid, frame) do
+    frame == :notice or
+      Enum.any?(s.events, fn envelope ->
+        match?({_, ^ts, ^eid, _}, reply(s.route, envelope))
+      end)
+  end
+
+  defp settle(s, only_root \\ nil) do
+    for [op, root, ts, eid, encoded, gap] <-
           sql(
             s,
-            "SELECT operation,root,message,event,frame FROM messages WHERE frame IS NOT NULL ORDER BY rowid"
-          ) do
-      frame = JSON.decode!(encoded)
+            "SELECT operation,root,message,event,frame,gap FROM messages m JOIN roots r ON r.ts=m.root WHERE frame IS NOT NULL ORDER BY m.rowid"
+          ),
+        is_nil(only_root) or only_root == root,
+        frame = JSON.decode!(encoded) || :notice,
+        ready?(s, gap, ts, eid, frame) do
       s.barrier.(:settling)
 
       receipt =
-        if frame do
+        if frame != :notice do
           event = chat(s, {:history, ts, eid})
           # Never reselect a target after an ack or a crash. The body lives only
           # in chat until Hub accepts it. Changes or missing history pause replay.
@@ -369,11 +489,13 @@ defmodule PersonBridge.Slack do
           text = String.trim(event["text"])
           body = if frame["op"] == "settle", do: List.last(Regex.run(@explicit, text)), else: text
           answer = attribution(event["user"], s.route.confirmation) <> "\n" <> body
+          chat(s, :preflight)
           write(s, frame |> Map.delete("fingerprint") |> Map.put("answer", answer))
         end
 
       s.barrier.(:settled)
       retry = unless receipt, do: key()
+      if retry, do: chat(s, :preflight)
 
       sql(s, "UPDATE messages SET receipt=?,frame=NULL,retry=? WHERE operation=?", [
         receipt,
@@ -382,11 +504,20 @@ defmodule PersonBridge.Slack do
       ])
 
       if retry do
-        chat(
-          s,
-          {:post, retry, root,
-           "Not applied. Check the current question and reply again, or use the terminal."}
-        )
+        try do
+          chat(
+            s,
+            {:post, retry, root,
+             "Not applied. Check the current question and reply again, or use the terminal."}
+          )
+        catch
+          :throw, {:stop, why} = reason ->
+            # JSON null means a retry notice is due, never reselect a question.
+            if unsent?(why),
+              do: sql(s, "UPDATE messages SET retry=NULL,frame='null' WHERE operation=?", [op])
+
+            throw(reason)
+        end
 
         sql(s, "UPDATE messages SET retry=NULL WHERE operation=?", [op])
       end

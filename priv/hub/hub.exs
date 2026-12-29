@@ -69,7 +69,11 @@
 #   hub.exs person add NAME [--dry-run]   (claim a fresh local name for a person, from a plain
 #                         terminal. --dry-run checks the name without writing or attaching.
 #                         At a terminal, inbox and status ID show pages; --json for scripts.)
-#   hub.exs person slack setup --dry-run   (preview a synthetic thread offline; beta only)
+#   hub.exs person slack setup [--dry-run]   (beta: verify and enable from a plain terminal.
+#                         Enter tokens only at the hidden prompts. --dry-run previews an
+#                         invented thread offline, without credentials or a running hub.)
+#   hub.exs person slack check [CALL_ID]   (show bridge or call status in a plain terminal)
+#   hub.exs person slack off   (disable the bridge from a plain terminal)
 #   hub.exs mcp [--as NAME] [--harness claude|amp|codex|…] [--push] [--description TEXT]
 #   hub.exs tail ['#CHANNEL'] [-n N] [--after EVENT_ID] [--no-follow] [--name NAME] [--call ID]
 #                         [--channel CHANNEL] [--full] [--json]
@@ -290,9 +294,9 @@ defmodule HubCli do
       match?(["antigravity-hook" | _], args) -> AntigravityHook.run(socket, opts[:listen] == true)
       match?(["opencode-hook", _], args) -> HubMcpRouted.opencode_mail(socket, List.last(args))
       args == ["opencode-listen"] -> preload(); HubMcpRouted.opencode_listen(socket, explicit)
+      # Before --version (which attaches) or generic errors (which quote arguments).
+      match?(["person", "slack" | _], args) -> slack(socket, args, opts, invalid)
       opts[:help] -> usage(0, List.first(args))
-      match?(["person", "slack" | _], args) and opts[:version] == true ->
-        bad_usage("offline beta only: use `hub person slack setup --dry-run`")
       # `hub version` is `--version`: a person types either
       opts[:version] || args == ["version"] ->
         version(socket, if(explicit, do: elem(explicit, 0), else: user_name()))
@@ -313,18 +317,6 @@ defmodule HubCli do
         bad_usage("--interval and --once are options of watch only")
       opts[:interval] != nil and opts[:interval] not in 1..4_294_967 ->
         bad_usage("watch --interval takes a whole number of seconds from 1 to 4294967")
-      args == ["person", "slack", "setup"] ->
-        if Keyword.drop(opts, [:socket]) != [dry_run: true],
-          do: bad_usage("offline beta only: use `hub person slack setup --dry-run`")
-        print("""
-        Slack beta preview. No connection, no files written. Live setup is unavailable.
-        A: Which build? Waiting: A. Reply to answer A.
-          Does Tuesday's include the fix?
-          B: Yes. Which platform?
-        A live bridge would share permitted questions, lines, deadlines and status with
-        everyone in one private channel. Hub keeps replies in its ledger, tail and exports.
-        Choose allowed accounts and enrollment lifetime (weeks or no expiry). Confirmation off.
-        """)
       match?(["person", "add", _], args) ->
         if Keyword.drop(opts, [:socket, :dry_run]) != [] or opts[:dry_run] == false,
           do: bad_usage("person add takes only NAME and an optional --dry-run")
@@ -661,13 +653,19 @@ defmodule HubCli do
   # the commands with an arity check, for a test that each has its usage entry (`usage_lines/2`)
   def commands, do: Map.keys(@arity)
 
+  @slack_usage "use `hub person slack setup [--dry-run]`, `hub person slack check [CALL_ID]` or `hub person slack off`; never pass tokens on the command line"
+
   @doc "Why ARGS (after the options) is not a command, or nil."
   def args_error(args, opts \\ [])
   def args_error([], _opts), do: "no command given"
   def args_error(["status"], _opts), do: nil
   def args_error(["person", "add", _], _opts), do: nil
-  def args_error(["person", "slack", "setup"], _opts), do: nil
-  def args_error(["person" | _], _opts), do: "use `hub person add NAME [--dry-run]` or `hub person slack setup --dry-run`"
+  def args_error(["person", "slack", op], _opts) when op in ~w(setup check off), do: nil
+  def args_error(["person", "slack", "check", id], _opts) do
+    unless positive_number?(id), do: "person slack check takes a positive integer CALL_ID"
+  end
+  def args_error(["person", "slack" | _], _opts), do: @slack_usage
+  def args_error(["person" | _], _opts), do: "use `hub person add NAME [--dry-run]` or `hub person slack --help`"
   def args_error(["listen" | rest], _opts) when length(rest) <= 1, do: nil
   def args_error(["listen", verb, _folder], _opts) when verb in ["off", "on"], do: nil
   def args_error(["listen", "reminders", verb], _opts) when verb in ["off", "on"], do: nil
@@ -762,7 +760,8 @@ defmodule HubCli do
       "and `hub agents --all` shows no such name, even with different capitalization"
   end
 
-  defp person_request(socket, msg, saved \\ nil) do
+  # One frame per connection. Never replay a registration, setup or test on disconnect.
+  defp person_exchange(socket, msg, saved, timeout) do
     if why = socket_path_error(socket), do: die(why)
 
     sock =
@@ -771,11 +770,16 @@ defmodule HubCli do
         {:error, reason} -> unconfirmed(unreachable(socket, reason), saved)
       end
 
-    if why = trust_error(socket), do: unconfirmed(untrusted(socket, why), saved)
-    reply = with :ok <- send_line(sock, msg), do: recv(sock, 60_000)
-    :gen_tcp.close(sock)
+    try do
+      if why = trust_error(socket), do: unconfirmed(untrusted(socket, why), saved)
+      with :ok <- send_line(sock, msg), do: recv(sock, timeout)
+    after
+      :gen_tcp.close(sock)
+    end
+  end
 
-    case reply do
+  defp person_request(socket, msg, saved \\ nil) do
+    case person_exchange(socket, msg, saved, 60_000) do
       {:ok, %{"type" => "person_ok"}} -> :ok
       {:ok, %{"type" => "rejected", "reason" => why}} when is_binary(why) ->
         if saved, do: discard_secret(saved)
@@ -793,6 +797,215 @@ defmodule HubCli do
   defp unconfirmed(why, nil), do: die(why)
   defp unconfirmed(why, saved),
     do: die("#{why}; kept the secret in #{saved.path}; check `hub agents --all` before trying again")
+
+  # ------------------------------------------------------------ person slack
+
+  defp slack(socket, args, opts, invalid) do
+    flags = Keyword.drop(opts, [:socket])
+
+    cond do
+      invalid != [] or opts[:socket] == "" or socket =~ ~r/(?:xox[a-z]|xapp|xwfp)-/i -> bad_usage(@slack_usage)
+      flags == [help: true] -> usage(0, "person")
+      why = args_error(args) -> bad_usage(why)
+      args == ["person", "slack", "setup"] and flags == [dry_run: true] ->
+        print("""
+        Slack beta preview. No connection, no files written.
+        A: Which build? Waiting: A. Reply to answer A.
+          Does Tuesday's include the fix?
+          B: Yes. Which platform?
+        A live bridge would share permitted questions, lines, deadlines and status with
+        everyone in one private channel. Hub keeps replies in its ledger, tail and exports.
+        Choose allowed accounts, callers and enrollment lifetime (days or no expiry). Confirmation off.
+        """)
+      flags != [] -> bad_usage(@slack_usage)
+      true ->
+        ["person", "slack", op | rest] = args
+        live_slack(socket, op, rest, opts)
+    end
+  end
+
+  defp live_slack(socket, op, rest, opts) do
+    # An agent's shell can have a real PTY, even when detached from the harness.
+    agent_vars = ~w(AMP_CURRENT_THREAD_ID AGENT_THREAD_ID HUB_AMP_THREAD CLAUDECODE CLAUDE_CODE_SESSION_ID
+                    CODEX_THREAD_ID ANTIGRAVITY_CONVERSATION_ID AMP_RUNNER_SUPERVISOR_PID OPENCODE)
+    plain = plain_terminal()
+    if plain == :error, do: die(@ps_failed)
+    unless plain == true and Enum.all?(agent_vars, &(System.get_env(&1) in [nil, ""])),
+      do: die("run person slack in a plain terminal outside an agent session")
+
+    # Tail.tty? is for layout: it can be overridden and checks output, not input.
+    tty = :io.getopts(:user)
+    unless is_list(tty) and tty[:stdin] == true and tty[:stdout] == true,
+      do: die("person slack needs a plain terminal for input and output; no pipes or redirection")
+
+    preload()
+    case op do
+      "setup" -> slack_setup(socket, opts)
+      "off" ->
+        slack_request(socket, "off")
+        print("Slack bridge disabled. Existing messages and ledger entries are not deleted.")
+      "check" ->
+        fields = if rest == [], do: %{}, else: %{"call_id" => String.to_integer(hd(rest))}
+        slack_status(slack_request(socket, "check", fields))
+    end
+  catch
+    :throw, :no_token -> die("Slack setup cancelled; both tokens are required")
+    # No exception, stack frame or unexpected reply may print the request or input.
+    _, _ -> die("Slack command failed. Check the bridge with `hub person slack check` before retrying.")
+  end
+
+  defp slack_setup(socket, opts) do
+    # Refuse a bad path before asking for credentials; check again after each connect.
+    if why = socket_path_error(socket), do: die(why)
+    if why = trust_error(socket), do: die(untrusted(socket, why))
+    :erlang.process_flag(:sensitive, true)
+    :ok = :io.setopts(:user, binary: true, log: :none)
+    print("""
+    Slack beta. Hub will use the tokens to verify the app and channel with Slack before saving.
+    Other programs running as your OS user can read local credentials or impersonate Hub.
+    Use a dedicated app and a private, unshared channel. Enter tokens only when prompted.
+    """)
+    person = prompt("Local person name: ")
+    unless slack_name?(person), do: die("enter a valid local Hub name")
+    channel = prompt("Private channel ID: ")
+    unless channel =~ ~r/\A[CG][A-Z0-9]+\z/, do: die("enter a private channel ID")
+    users = comma_list(prompt("Allowed Slack user IDs (comma-separated): "))
+    unless Enum.all?(users, &slack_user?/1), do: die("enter one or more Slack user IDs")
+
+    callers =
+      case prompt("Allowed local callers (comma-separated Hub names or all): ") do
+        "all" -> "all"
+        names ->
+          list = comma_list(names)
+          unless Enum.all?(list, &slack_name?/1), do: die("enter Hub names or explicitly choose all")
+          list
+      end
+
+    days =
+      case prompt("Enrollment lifetime (days or none for no expiry): ") do
+        "none" -> nil
+        text ->
+          unless positive_number?(text), do: die("enter a positive number of days or none")
+          String.to_integer(text)
+      end
+
+    fields = Map.merge(slack_tokens(), %{"person" => person, "channel" => channel, "users" => users,
+                                        "callers" => callers, "days" => days})
+    verified = slack_request(socket, "verify", fields)
+    binding = slack_audience(verified, channel, users)
+    print("""
+    Check the app ID against the bot's app. Slack may not return it with the bot identity.
+    Local person: #{person} (registered if new). Callers: #{Enum.join(List.wrap(callers), ", ")}.
+    Allowed responders: #{Enum.join(users, ", ")}. Enrollment: #{if days, do: "#{days} days", else: "no expiry"}.
+    Hub will save the tokens locally. Everyone with channel access can read permitted questions,
+    follow-ups, lines, deadlines, status and replies. Slack retention and exports apply.
+    The bot can post and read history and membership in every private channel it joins
+    (chat:write, groups:history, groups:read). The app opens Socket Mode (connections:write).
+    Hub keeps replies in its ledger, tail and exports even after Slack deletion or shutdown.
+    The original session may forward them to a hosted agent. Never send secrets.
+    Unnumbered callers receive replies by Hub name. History remains visible to that name's sessions.
+    Confirmation off. Slack accounts do not prove human authorship or grant permission.
+    """)
+    unless :io.get_line(:user, "Enable this bridge? Type yes: ") == "yes\n",
+      do: die("Slack setup cancelled; nothing saved")
+
+    if File.lstat(secret_path(socket, person)) == {:error, :enoent}, do: add_person(socket, person, opts)
+    secret = read_secret(socket, person)
+    unless is_binary(secret) and byte_size(secret) == 43, do: die("cannot read the local person's secret")
+    enabled = slack_request(socket, "setup", Map.merge(fields, %{"binding" => binding, "secret" => secret}))
+    print("Slack bridge enabled. Check with `hub person slack check`; disable with `hub person slack off`.")
+    if :io.get_line(:user, "Send one synthetic test to Slack and wait up to 120 seconds? Type yes: ") == "yes\n" do
+      result = slack_request(socket, "test", %{"ticket" => enabled["ticket"]})
+      slack_status(Map.take(result, ["status"]))
+    end
+  end
+
+  defp positive_number?(text),
+    do: text =~ ~r/\A[1-9][0-9]{0,18}\z/ and String.to_integer(text) <= 9_223_372_036_854_775_807
+
+  defp comma_list(text), do: text |> String.split(",") |> Enum.map(&String.trim/1)
+  defp slack_name?(text), do: valid_name?(text) and not Regex.match?(~r/(?:xox[a-z]|xapp|xwfp)-/i, text)
+  defp slack_user?(id), do: is_binary(id) and id =~ ~r/\A[UW][A-Z0-9]+\z/
+
+  defp prompt(label) do
+    case :io.get_line(:user, label) do
+      line when is_binary(line) -> String.trim(line)
+      _ -> die("Slack setup cancelled; no input")
+    end
+  end
+
+  # Both launchers run -noshell. OTP's get_password needs raw mode there; setting
+  # echo: false alone leaves kernel echo on. Do not prompt until raw mode succeeds,
+  # and restore cooked mode before reporting even a cancelled or failed read.
+  defp slack_tokens do
+    unless :shell.start_interactive({:noshell, :raw}) == :ok, do: die("cannot hide token input")
+    try do
+      bot = hidden_token("Bot token")
+      %{"bot_token" => bot, "app_token" => hidden_token("App token")}
+    after
+      :ok = :shell.start_interactive({:noshell, :cooked})
+    end
+  end
+
+  defp hidden_token(label) do
+    IO.write("#{label} (hidden): ")
+    token = :io.get_password()
+    IO.puts("")
+    if is_binary(token) and token != "", do: token, else: throw(:no_token)
+  end
+
+  defp slack_audience(%{"team" => team, "app" => app, "bot" => bot, "channel" => channel,
+                        "members" => members, "binding" => binding}, channel, users)
+       when is_binary(binding) and binding != "" and is_list(members) do
+    unless is_binary(team) and team =~ ~r/\AT[A-Z0-9]+\z/ and is_binary(app) and app =~ ~r/\AA[A-Z0-9]+\z/ and
+             slack_user?(bot) and Enum.all?(members, &slack_user?/1) and Enum.all?([bot | users], &(&1 in members)),
+      do: die("could not verify the Slack audience; nothing saved")
+    print("Verified team: #{team}, app: #{app}, bot: #{bot}, channel: #{channel}.\nMembers: #{Enum.join(members, ", ")}")
+    binding
+  end
+
+  defp slack_audience(_, _, _), do: die("incomplete Slack verification; nothing saved")
+
+  defp slack_request(socket, op, fields \\ %{}) do
+    msg = Map.merge(fields, %{"type" => "person_slack", "op" => op, "terminal" => true, "harness" => "cli"})
+    case person_exchange(socket, msg, nil, if(op == "test", do: 120_000, else: 60_000)) do
+      {:ok, %{"type" => "slack_ok", "result" => result}} when is_map(result) -> result
+      {:ok, %{"type" => "rejected", "reason" => "hello or attach first"}} ->
+        die("this hub does not support the Slack beta")
+      {:ok, %{"type" => "rejected", "reason" => reason}} ->
+        code = if slack_code?(reason), do: ": #{reason}", else: ""
+        die("Hub refused Slack #{op}#{code}")
+      _ -> die("no confirmation of Slack #{op} from Hub; check before retrying")
+    end
+  end
+
+  # Only short protocol codes, counts and flags. Never dump a raw response, even on error.
+  defp slack_code?(code), do: is_binary(code) and code =~ ~r/\A[a-z][a-z0-9_]{0,39}\z/
+
+  defp slack_status(result) do
+    case slack_status_text(result) do
+      "" -> die("Hub returned no recognized Slack status")
+      text -> print(text)
+    end
+  end
+
+  @doc "Status only: no message bodies, binding, tokens or other unrecognized fields."
+  def slack_status_text(result) do
+    keys = ~w(status connected reason last_event private unshared membership possible_gap call_id root current replies seen state)
+    for key <- keys, line = slack_field(key, result[key]) do
+      line
+    end
+    |> Enum.join("\n")
+  end
+
+  defp slack_field("last_event", "none"), do: "last_event: none"
+  defp slack_field("possible_gap", true), do: "Possible missed replies during a disconnect. Check outstanding questions in the terminal."
+  defp slack_field("last_event", n) when is_integer(n), do: "last_event: #{n} (Unix seconds)"
+  defp slack_field("membership", b) when is_boolean(b), do: "membership: #{b} (true means unchanged since verification)"
+  defp slack_field(k, b) when k in ~w(connected private unshared root current) and is_boolean(b), do: "#{k}: #{b}"
+  defp slack_field(k, n) when k in ~w(call_id replies seen) and is_integer(n) and n >= 0, do: "#{k}: #{n}"
+  defp slack_field(k, code) when k in ~w(status reason state), do: if(slack_code?(code), do: "#{k}: #{code}")
+  defp slack_field(_, _), do: nil
 
   defp cli(socket, plan, opts, args) do
     follow_up? = is_integer(opts[:re]) or is_integer(opts[:replaces])

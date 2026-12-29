@@ -418,6 +418,7 @@ defmodule Hub.PersonBridgeTest do
       second = ask(from: next)
       ask(from: next, re_call_id: first)
       ask(body: "xox" <> "b-blocked")
+      ask(body: "xwf" <> "p-blocked")
       ask(body: @max <> "!")
       ask(origin_host: "away", origin_call_id: 42)
       plain = ask(from: %{@caller | session: nil})

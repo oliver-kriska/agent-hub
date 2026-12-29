@@ -1,8 +1,8 @@
-defmodule PersonBridge.Store do
+defmodule Hub.Slack.Store do
   @moduledoc false
   alias Exqlite.Sqlite3, as: SQL
 
-  # Provision once, never CREATE on recovery. One private directory per fake installation.
+  # Provision once, never CREATE on recovery. One private directory per installation.
   def create(dir, binding) do
     File.mkdir!(dir)
     File.chmod!(dir, 0o700)
@@ -15,7 +15,8 @@ defmodule PersonBridge.Store do
       :ok =
         SQL.execute(db, """
         CREATE TABLE route(binding TEXT PRIMARY KEY NOT NULL, epoch INTEGER NOT NULL DEFAULT 0);
-        CREATE TABLE roots(thread INTEGER PRIMARY KEY, ts TEXT UNIQUE NOT NULL, display TEXT, changed TEXT);
+        CREATE TABLE roots(thread INTEGER PRIMARY KEY, ts TEXT UNIQUE NOT NULL, display TEXT, changed TEXT,
+          scanned TEXT, gap INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE turns(id INTEGER PRIMARY KEY, thread INTEGER NOT NULL, revision INTEGER NOT NULL,
           ref TEXT UNIQUE NOT NULL, post TEXT UNIQUE NOT NULL, ts TEXT UNIQUE, label TEXT,
           handoff TEXT, state TEXT, UNIQUE(thread,label));

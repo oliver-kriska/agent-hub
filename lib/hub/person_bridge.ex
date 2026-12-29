@@ -25,7 +25,7 @@ defmodule Hub.PersonBridge do
   def mark(meta, _, _), do: meta
 
   def sensitive?(text),
-    do: Regex.match?(~r/(?:xox[a-z]-|xapp-|Bearer\s+|-----BEGIN .*PRIVATE KEY)/i, text)
+    do: Regex.match?(~r/(?:xox[a-z]-|xapp-|xwfp-|Bearer\s+|-----BEGIN .*PRIVATE KEY)/i, text)
 
   defp permitted?(%{callers: callers}, c),
     do: (callers == "all" or c.from_name in callers) and not sensitive?(c.body)

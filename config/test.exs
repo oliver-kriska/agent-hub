@@ -24,6 +24,7 @@ config :hub, Hub.Repo,
 config :hub, Oban, testing: :manual
 
 config :hub,
+  slack_network: false,
   test_root: test_root,
   process_kill_grace: [term_ms: 100, kill_ms: 100],
   amp_bin: Path.expand("../test/support/fake_amp.sh", __DIR__),

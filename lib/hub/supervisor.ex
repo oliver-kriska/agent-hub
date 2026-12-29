@@ -50,6 +50,7 @@ defmodule Hub.Supervisor do
         Hub.Socket,
         # only now that the socket is this hub's
         %{id: :reconcile, start: {__MODULE__, :reconcile, []}, restart: :temporary},
+        Hub.Slack,
         # watches for another build installed under a release hub; nothing otherwise
         Hub.Upgrade
       ] ++

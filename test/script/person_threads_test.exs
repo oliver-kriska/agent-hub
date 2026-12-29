@@ -1,9 +1,11 @@
-Code.require_file("../../script/person-bridge/slack.exs", __DIR__)
+Code.require_file("../../script/person-bridge/fixture.exs", __DIR__)
+Code.require_file("../../script/person-bridge/slack_fake.exs", __DIR__)
 
 defmodule PersonThreadsTest do
   use Hub.DataCase, async: false
   import Hub.Test.Helpers
-  alias PersonBridge.{Fixture, Slack, SlackFake}
+  alias PersonBridge.{Fixture, SlackFake}
+  alias Hub.Slack.Threads, as: Slack
   @moduletag :tmp_dir
   @writer %{name: "writer", kind: "session", session: "claude:trial"}
   @first "Which build?"
@@ -27,7 +29,7 @@ defmodule PersonThreadsTest do
       Fixture.enroll("reader", @writer.name, @writer.session, [@first, @second, @line, @lookalike])
 
     on_exit(fn -> Supervisor.terminate_child(Hub.Supervisor, Hub.PersonBridge) end)
-    b = Slack.provision(Path.join(dir, "bridge"), token, ["U123", "U456"])
+    b = SlackFake.provision(Path.join(dir, "bridge"), token, ["U123", "U456"])
     %{b: b, a: ask()}
   end
 
@@ -258,7 +260,7 @@ defmodule PersonThreadsTest do
     """)
 
     try do
-      assert {:error, :handoff} = Slack.run(b)
+      assert {:error, :offline} = Slack.run(b)
       assert Repo.get!(Hub.Call, a).status == "pending"
     after
       Repo.query!("DROP TRIGGER temp.refuse_event")

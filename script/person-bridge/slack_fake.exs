@@ -1,5 +1,22 @@
 defmodule PersonBridge.SlackFake do
   @moduledoc false
+  def provision(dir, token, users) do
+    route = %{
+      installation: Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false),
+      app: "A123",
+      team: "T123",
+      channel: "C123",
+      bot: "U999",
+      members: ["U999" | users],
+      users: users,
+      confirmation: false
+    }
+
+    {:ok, chat} = start_link(route)
+    path = Hub.Slack.Store.create(dir, Hub.Slack.Threads.binding(token, route))
+    %{chat: chat, adapter: __MODULE__, route: route, token: token, path: path}
+  end
+
   # Independent of the bridge: even two posts with the same key make two messages.
   def start_link(route) do
     Agent.start_link(fn ->
@@ -78,6 +95,7 @@ defmodule PersonBridge.SlackFake do
   end
 
   defp handle(:check, s), do: {:ok, s}
+  defp handle(:preflight, s), do: {:ok, s}
   defp handle(:read, %{fault: :gap} = s), do: {{:stop, :history_gap}, s}
   defp handle(:read, s), do: {Enum.reject(s.events, &(&1["envelope_id"] in s.acks)), s}
   defp handle({:ack, id}, s), do: {:ok, %{s | acks: [id | s.acks]}}

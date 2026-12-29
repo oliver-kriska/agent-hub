@@ -446,7 +446,7 @@ defmodule Hub.Doctor do
           reclaims(reply),
           idle_reminder(reply, opts),
           programs(reply, opts)
-        ] ++ session_check(reply, pid, opts)
+        ] ++ session_check(reply, pid, opts) ++ slack_check(reply["slack"])
 
       {:error, why} ->
         [
@@ -460,6 +460,30 @@ defmodule Hub.Doctor do
         ]
     end
   end
+
+  defp slack_check(%{"status" => status} = s) do
+    ok =
+      s["connected"] == true and s["membership"] == true and s["private"] == true and
+        s["unshared"] == true and s["possible_gap"] != true
+
+    flag = fn key -> Map.get(s, key, "unknown") end
+
+    found =
+      "#{status}; connected: #{flag.("connected")}; last event (Unix seconds): #{s["last_event"] || "none"}; " <>
+        "private: #{flag.("private")}; unshared: #{flag.("unshared")}; membership unchanged: #{flag.("membership")}; " <>
+        "possible missed replies: #{flag.("possible_gap")}"
+
+    [
+      check(
+        "hub.slack",
+        if(ok, do: :ok, else: :warn),
+        found,
+        if(not ok, do: "run hub person slack check")
+      )
+    ]
+  end
+
+  defp slack_check(_), do: []
 
   # Leave time for the other hub checks even after a slow answer. No evidence, no warning; but
   # no list of the processes is said, or a busy machine would read as a hub that is fine.

@@ -1724,6 +1724,25 @@ defmodule Hub.Conn do
 
   # ---------------------------------------------------------------- protocol
 
+  defp handle_msg(%{"type" => "person_slack"} = msg, %{mode: nil} = state) do
+    :erlang.process_flag(:sensitive, true)
+
+    case Hub.Slack.command(msg) do
+      {:ok, result} ->
+        write(state.sock, %{"type" => "slack_ok", "result" => result})
+        :gen_tcp.close(state.sock)
+        nil
+
+      {:error, reason} when is_atom(reason) or is_binary(reason) ->
+        reject(state, to_string(reason))
+
+      _ ->
+        reject(state, "unavailable")
+    end
+  catch
+    _, _ -> reject(state, "unavailable")
+  end
+
   # One frame, no attach or presence. Do not echo the bearer or a database error.
   defp handle_msg(%{"type" => "person_bridge"} = msg, %{mode: nil} = state) do
     case Hub.PersonBridge.handle(msg) do
@@ -2177,6 +2196,7 @@ defmodule Hub.Conn do
       |> with_reminders()
       |> with_programs()
 
+    reply = if slack = Hub.Slack.snapshot(), do: Map.put(reply, "slack", slack), else: reply
     write(state.sock, reply)
     :gen_tcp.close(state.sock)
     nil
