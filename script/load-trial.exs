@@ -860,7 +860,7 @@ defmodule LoadTrial.Check do
 
     bad =
       for {id, cause, list} <- twice,
-          cause in [:other, :second_front],
+          cause in [:other, :second_front, :two_pushes],
           do:
             story(
               f,
@@ -1031,6 +1031,9 @@ defmodule LoadTrial.Check do
       a.session == b.session and a.via == "front" and b.via == "front" and b.at - a.at <= 250 ->
         :next_wait
 
+      two_pushes?(a, b) ->
+        :two_pushes
+
       true ->
         :other
     end
@@ -1048,9 +1051,16 @@ defmodule LoadTrial.Check do
 
   defp second_front?(_, _, _), do: false
 
+  # a line pushed again to the same session at once: the hub offered it from two places
+  defp two_pushes?(%{item: "line", via: "push"} = a, %{via: "push"} = b),
+    do: a.session == b.session and b.at - a.at <= 1_000
+
+  defp two_pushes?(_, _), do: false
+
   defp cause_text(:second_front),
     do: "two sessions of the name waited in the foreground, and the second one's hook got it too"
 
+  defp cause_text(:two_pushes), do: "pushed twice to one session within a second"
   defp cause_text(:restart), do: "before and after the restart"
   defp cause_text(:front_and_hook), do: "foreground wait and hook of one session"
 

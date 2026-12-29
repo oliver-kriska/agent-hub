@@ -233,7 +233,13 @@ defmodule Script.LoadTrialTest do
     assert broken(c, restart) == []
     assert text(c, restart, "line.twice") =~ "1 before and after the restart"
 
-    assert broken(c, more(f, shown(900, "a", "push", "line", 2))) == ["line.twice"]
+    # pushed twice to one session: a finding, named by its cause when it is at once
+    at_once = more(f, shown(213, "a", "push", "line", 2))
+    assert broken(c, at_once) == ["line.twice"]
+    assert text(c, at_once, "line.twice") =~ "pushed twice to one session within a second"
+    later = more(f, shown(1_900, "a", "push", "line", 2))
+    assert broken(c, later) == ["line.twice"]
+    assert text(c, later, "line.twice") =~ "no known cause"
 
     # to a name with two sessions waiting in the foreground: the second one's hook got it too
     line = call(3, "a", "b", "said", %{})

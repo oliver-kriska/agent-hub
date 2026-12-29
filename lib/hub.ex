@@ -2896,8 +2896,9 @@ defmodule Hub do
   @doc """
   Offer each line to its receiver now (push connections that name `line`, a waiting `next` or
   `inbox`), off the caller's process when the hub tree runs. What is not taken waits for
-  `inbox` and the sweep. At least once, as a cancel is: a sweep or an `inbox` in the moment
-  before this offer can show a line twice (harmless; a second `line_shown` is logged).
+  `inbox` and the sweep. At least once, as a cancel is: an `inbox` in the moment before this
+  offer can show a line twice, and an offer whose confirmation is lost comes again (harmless; a
+  second `line_shown` is logged). A sweep at that moment does not (`show_line_safely/1`).
   """
   def show_lines(lines) do
     # one said `if_idle` is not offered either: its receiver's listener is asked to look first
@@ -2919,15 +2920,50 @@ defmodule Hub do
     :ok
   end
 
+  # The first offer, the sweep and a wake cap drain all come through here, and may hold the same
+  # line at once. One of them offers it at a time (`claim_line_offer/2`), and only after a look,
+  # under that claim, whether it was shown since they read it.
   defp show_line_safely(line) do
-    event = Hub.Adapter.Session.line_event(line)
+    claim_line_offer(line.id, fn ->
+      event = Hub.Adapter.Session.line_event(line)
 
-    if Hub.Presence.offer(line.to_name, event, line.to_session || :any) > 0,
-      do: log(line.id, "line_shown", system("dispatch"), nil)
+      if not line_over?(line.id) and
+           Hub.Presence.offer(line.to_name, event, line.to_session || :any) > 0,
+         do: log(line.id, "line_shown", system("dispatch"), nil)
+    end)
 
     :ok
   rescue
     e -> Logger.error("hub: showing line #{line.id} failed: #{Exception.message(e)}")
+  end
+
+  # Runs `fun` unless another process offers this line now. It never waits: if that offer is not
+  # taken, or its process dies (which lets go of the claim), the line is the next sweep's. The key
+  # is not the bare id, which says that a listener is being given the line (`held_answer?/1`) and
+  # would hide it from `inbox`. In a VM without the hub's tree nothing else offers.
+  defp claim_line_offer(id, fun) do
+    key = {:offering, id}
+
+    cond do
+      Process.whereis(Hub.HeldAnswers) == nil ->
+        fun.()
+
+      match?({:ok, _}, Registry.register(Hub.HeldAnswers, key, nil)) ->
+        try do
+          fun.()
+        after
+          Registry.unregister(Hub.HeldAnswers, key)
+        end
+
+      true ->
+        :ok
+    end
+  end
+
+  defp line_over?(id) do
+    repo().exists?(
+      from e in Event, where: e.call_id == ^id and e.kind in ["line_shown", "line_dropped"]
+    )
   end
 
   @lines_listed 50
@@ -4045,8 +4081,9 @@ defmodule Hub do
   # item twice. One lock per kind, on this node, shared by the sweep and every session's drain:
   # one re-offer of a kind runs at a time, and a holder that dies lets go. It does not cover
   # the first offer (`show_lines/1` and the like, outside it): a re-offer that reads an item
-  # before that first offer logs it shown pushes it a second time. One that finds the kind
-  # taken skips it, never waits: what it leaves is the next tick's, or the drain's retry's.
+  # before that first offer logs it shown would push it a second time. So cancels and notes are
+  # re-offered only when a minute old, and each line is claimed (`claim_line_offer/2`). One that
+  # finds the kind taken skips it, never waits: what it leaves is the next tick's, or the drain's retry's.
   # A sweep that waited would hold up every session's retries behind one slow client.
   defp one_at_a_time(kind, fun),
     do: :global.trans({{__MODULE__, :show_missed, kind}, self()}, fun, [node()], 0)
