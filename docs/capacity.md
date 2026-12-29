@@ -28,6 +28,10 @@ In all four runs:
   session that asked.
 - No process of the hub crashed, and it opened no network port.
 
+A line goes to a name. If two sessions share it and both are listening, both can see the line.
+If only one takes it, the hub does not replay it to the other when it listens later. The trial
+counts the line as delivered as soon as either session sees it.
+
 The hub delivers at least once, and a few items were shown twice to the same session: once by its
 wait and once by its hook, or again after the restart. The table counts them.
 
@@ -54,6 +58,10 @@ wait and once by its hook, or again after the restart. The table counts them.
 
 A session that only looks between its turns gets a message when it looks, so its times depend on
 the session and are not in the table.
+
+The trial samples the hub process's resident memory as reported by `ps` about once a second.
+The table shows the highest sample. The drop in memory seen in two runs did not recur in a
+follow-up run. Its cause is unknown.
 
 ## The first limit you may meet: open files
 
