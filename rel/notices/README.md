@@ -30,9 +30,9 @@ RSA Security Inc. Public-Key Cryptography Standards (PKCS), `PKCS-3.asn1` and `P
 
 **SQLite and time zones.** The SQLite source ID in `sqlite3_nif.so` matches `c_src/sqlite3.c` at the Exqlite pin. `sqlite/LICENSE.md` reproduces the [SQLite 3.55.0 public-domain dedication](https://github.com/sqlite/sqlite/blob/65ceee7c97b1ec3db2c2e76a78f3c254abc1d473/LICENSE.md), distinct from the NIF wrapper's MIT license. The FTS tokenizer also uses tables generated from Unicode 6.1 data. `tzdb/LICENSE` covers the compiled IANA tz dataset `2026d`, separate from the MIT license for the Elixir `tzdata` library. No IANA tz utilities ship.
 
-**Hex packages.** `deps/` here contains notices, not package sources. EctoSQLite3, Exqlite, Finch, Tzdata and YamlElixir declare MIT; Yamerl declares BSD-2-Clause. The other shipped Hex packages declare Apache-2.0. Those package-level declarations do not replace the embedded component notices in the index.
+**Hex packages.** `deps/` here contains notices, not package sources. EctoSQLite3, Exqlite, Tzdata and YamlElixir declare MIT; Yamerl declares BSD-2-Clause. The other shipped Hex packages declare Apache-2.0. Those package-level declarations do not replace the embedded component notices in the index.
 
-Five Hex archives lack a standalone license: Ecto and Ecto SQL's upstream LICENSE.md files are identical to `elixir/LICENSE`; MintWebSocket has its upstream file under `hex/`; DBConnection and NimblePool state their grants in their READMEs. The index also records Req's vendored NimbleOwnership, Mint's OTP shims, HPAX's RFC 7541 tables and Telemetry's separate `NOTICE`. Build tools (`elixir_make`, `cc_precompiler`) and test dependencies (`plug`, `plug_crypto`) are not release applications.
+Four Hex archives lack a standalone license: Ecto and Ecto SQL's upstream LICENSE.md files are identical to `elixir/LICENSE`; MintWebSocket has its upstream file under `hex/`; DBConnection states its grant in its README. The index also records Mint's OTP shims, HPAX's RFC 7541 tables and Telemetry's separate `NOTICE`. Build tools (`elixir_make`, `cc_precompiler`) are not release applications.
 
 ## Updating these notices
 

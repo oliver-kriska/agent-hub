@@ -114,9 +114,7 @@ defmodule Hub.MixProject do
       {:ecto_sqlite3, "~> 0.27.0"},
       {:oban, "~> 2.24"},
       {:jason, "~> 1.4"},
-      {:req, "~> 0.7.5"},
       {:mint_web_socket, "~> 1.0"},
-      {:plug, "~> 1.18", only: :test},
       {:tzdata, "~> 1.1"},
       {:yaml_elixir, "~> 2.12"}
     ]
