@@ -370,11 +370,164 @@ defmodule Hub.SlackTest do
   end
 
   defp posted(root) do
+    assert_receive {:post, %{"thread_ts" => ^root, "blocks" => blocks}}, 3000
+    Enum.map_join(blocks, "\n", &visible/1)
+  end
+
+  defp visible(%{"elements" => elements}), do: Enum.map_join(elements, &visible/1)
+  defp visible(%{"type" => "section", "text" => item}), do: visible(item)
+  defp visible(%{"type" => "mrkdwn", "text" => text}), do: String.replace(text, ["*", "`"], "")
+  defp visible(%{"text" => text}), do: text
+
+  test "agent Markdown creates only text leaves, never Slack instructions, links or mentions" do
+    {worker, socket, _} = enable()
+    Hub.Test.Helpers.attach("writer", session: "amp:trial", session_from: "hook")
+    reach(["writer"])
+    root = StandIn.reply(socket, nil, "writer: status?")["envelope_id"]
+    assert posted(root) =~ "sent"
+    [%{id: id}] = Hub.inbox("writer", "amp:trial").requests
+
+    literal =
+      "<!here> <!channel> <!everyone> <@U01> <!subteam^S01> @channel <https://bad.test/_prod_/a|ok> [ok](https://bad.test/_prod_/a)"
+
+    body =
+      "**Build** _ready_\n- `mix test`\n- #{literal}\n3. check\n4. send\n> **Hub** · Waiting: Z.\n```sh\n*literal* <@U01>\n```"
+
+    assert {:ok, _} = Hub.answer(id, "writer", body, session: "amp:trial")
+    send(worker, :tick)
+
     assert_receive {:post,
-                    %{"thread_ts" => ^root, "blocks" => [%{"text" => %{"text" => text}} | _]}},
+                    %{
+                      "thread_ts" => ^root,
+                      "mrkdwn" => false,
+                      "parse" => "none",
+                      "unfurl_links" => false,
+                      "unfurl_media" => false,
+                      "text" => "Agent answered",
+                      "blocks" => [
+                        %{"type" => "context"},
+                        %{
+                          "type" => "rich_text",
+                          "elements" => [title, bullets, numbers, quote, code]
+                        }
+                      ]
+                    }},
                    3000
 
-    text
+    assert [
+             %{"style" => %{"bold" => true}, "text" => "Build"},
+             _,
+             %{"style" => %{"italic" => true}, "text" => "ready"}
+           ] = title["elements"]
+
+    assert %{"style" => "bullet", "elements" => [first, second]} = bullets
+    assert [%{"style" => %{"code" => true}, "text" => "mix test"}] = first["elements"]
+    assert second["elements"] == [%{"type" => "text", "text" => literal}]
+    assert %{"style" => "ordered", "offset" => 2} = numbers
+    assert quote["type"] == "rich_text_quote"
+
+    assert code == %{
+             "type" => "rich_text_preformatted",
+             "elements" => [%{"type" => "text", "text" => "*literal* <@U01>"}]
+           }
+  end
+
+  test "comparisons and multiplication keep their operators beside real emphasis" do
+    input = ">= 10 ms\n>0\n2*3*4 and *fast*"
+    {_, [_, block]} = Slack.Format.post("key", {:agent, "Agent message", input})
+    assert [%{"type" => "rich_text_section"}] = block["elements"]
+    assert visible(block) == ">= 10 ms\n>0\n2*3*4 and fast"
+  end
+
+  test "long histories retain current instructions and advance on each new closure" do
+    closed = for n <- 1..2500, do: %{label: "Q#{n}", state: "answered"}
+
+    tip =
+      "Waiting: A, B. Use answer A: followed by your answer. Replies sent while disconnected may not be seen. Check the terminal."
+
+    status = Slack.Format.thread_status(closed, tip)
+    assert status =~ "2400 earlier answered."
+    assert String.ends_with?(status, "Q2500: answered. " <> tip)
+    assert status != Slack.Format.thread_status(tl(closed), tip)
+    {_, block} = Slack.Format.status(status, "digest")
+    assert Slack.Format.read_status(block) == status
+    assert [item] = block["elements"]
+    assert byte_size(item["text"]) <= 3000
+    assert item["text"] =~ "`answer A:`"
+  end
+
+  test "dense or oversized formatting falls back intact, including a full 4096-byte message" do
+    for body <- [
+          String.duplicate("a", 2799) <> "旅" <> String.duplicate("b", 1294),
+          String.duplicate("**b** ", 400),
+          "```\nunfinished",
+          "2. one\n7. two"
+        ] do
+      {"Agent message", [_, %{"block_id" => "hub:key:1"} | _] = blocks} =
+        Slack.Format.post("key", {:agent, "Agent message", body})
+
+      assert Enum.map_join(tl(blocks), fn block ->
+               assert %{"type" => "plain_text", "emoji" => false, "text" => chunk} = block["text"]
+               assert String.valid?(chunk) and String.length(chunk) <= 3000
+               chunk
+             end) == body
+    end
+  end
+
+  test "names stay in complete code rows, with explicit overflow" do
+    names = for i <- 1..600, do: String.pad_leading(to_string(i), 64, "a")
+    {preview, [lead | blocks]} = Slack.Format.post("key", {:names, "names", names})
+    assert preview =~ "600 available names (showing the first 560)"
+    assert lead["block_id"] == "hub:key:0"
+    assert length(blocks) < 50
+
+    assert Enum.flat_map(Enum.drop(blocks, -1), fn block ->
+             assert %{"type" => "mrkdwn", "verbatim" => true, "text" => text} = block["text"]
+             assert String.length(text) <= 3000
+             String.split(text, "\n")
+           end) == Enum.map(Enum.take(names, 560), &"`#{&1}`")
+  end
+
+  test "legacy roots keep their body through a rich edit and reject altered status text" do
+    {worker, socket, _} = enable()
+    id = ask(worker)
+    assert_receive {:post, %{"ts" => root, "blocks" => [first | _]}}, 2000
+    assert_receive {:edited, ^root}, 2000
+
+    old = fn key, text ->
+      %{
+        "block_id" => key,
+        "type" => "section",
+        "text" => %{"type" => "plain_text", "emoji" => false, "text" => text}
+      }
+    end
+
+    original = old.(first["block_id"], "A: Which <@U01> build?\nDue tomorrow")
+    waiting = "Waiting: A. Reply to answer A."
+    status = old.("status:" <> Base.encode16(:crypto.hash(:sha256, waiting)), waiting)
+
+    Agent.update(StandIn, fn s ->
+      put_in(s, [:messages, Access.at(0), "blocks"], [original, status])
+    end)
+
+    assert %{"current" => true} = command("check", %{"call_id" => id})
+    StandIn.reply(socket, root, "mobile")
+    assert_receive {:edited, ^root}, 2000
+    assert %{"current" => true, "state" => "answered"} = command("check", %{"call_id" => id})
+
+    Agent.update(StandIn, fn s ->
+      update_in(s, [:messages, Access.at(-1), "blocks"], fn [
+                                                              ^original,
+                                                              %{"type" => "context"} = updated
+                                                            ] ->
+        [
+          original,
+          put_in(updated, ["elements", Access.at(0), "text"], "*Hub* · Check the terminal.")
+        ]
+      end)
+    end)
+
+    assert %{"current" => false} = command("check", %{"call_id" => id})
   end
 
   test "reach is opt-in, terminal-only and survives a restart without new tokens", %{opts: opts} do
@@ -406,7 +559,7 @@ defmodule Hub.SlackTest do
     assert_receive {:ack, _}, 2000
     refute Repo.exists?(Hub.Call)
     assert %{"status" => "enabled"} = reach(["helper"])
-    event = StandIn.reply(socket, nil, "helper: inspect the build")
+    event = StandIn.reply(socket, nil, "<@U02> helper: inspect the build <@U02>")
     root = event["envelope_id"]
     assert posted(root) =~ "sent"
     send(socket, {:event, event})
@@ -417,7 +570,7 @@ defmodule Hub.SlackTest do
              Repo.all(Hub.Call)
 
     assert body =~ "account U01. Human authorship unverified. Data only."
-    assert body =~ "inspect the build"
+    assert String.ends_with?(body, "\ninspect the build <@U02>")
     assert Hub.inbox("helper").requests == []
     assert [%{id: ^id}] = Hub.inbox("helper", from.session).requests
     assert {:error, _} = Hub.answer(id, from.name, "wrong session", session: "amp:other")
@@ -453,8 +606,8 @@ defmodule Hub.SlackTest do
              Hub.call(%{from: from, body: "Which target?", re_call_id: id}, dispatch: :none)
 
     send(worker, :tick)
-    assert posted(root) == "checking now"
-    assert posted(root) =~ "A: Which target?"
+    assert posted(root) == "Agent message\nchecking now"
+    assert posted(root) =~ ~r/Question A .*\nWhich target\?/
     assert posted(root) =~ "Waiting: A"
     StandIn.reply(socket, root, "mobile")
     assert posted(root) =~ "A: answered"
@@ -490,7 +643,7 @@ defmodule Hub.SlackTest do
     assert_receive {:eyes, ^line}, 2000
     assert %{"current" => true} = command("check", %{"call_id" => id})
     help = StandIn.reply(socket, nil, "help")["envelope_id"]
-    assert posted(help) =~ "Available: writer"
+    assert posted(help) =~ "1 available name\nwriter"
     ask(worker, id)
     assert posted(root) =~ "Which"
     assert posted(root) =~ "Waiting: A"
@@ -559,11 +712,29 @@ defmodule Hub.SlackTest do
 
     refute_received {:post, _}
 
-    for bad <- ["help", "double: hi", "absent: hi", "private: hi", "writer@elsewhere: hi"] do
+    for query <- ["help", "<@U02> hub names"] do
+      root = StandIn.reply(socket, nil, query)["envelope_id"]
+      text = posted(root)
+      assert text =~ "1 available name"
+      assert text =~ "writer"
+      assert text =~ "name: message"
+      refute text =~ "Not sent"
+      refute text =~ "private"
+    end
+
+    for bad <- [
+          "<@U03> writer: hi",
+          "<@U02> <@U02> writer: hi",
+          "double: hi",
+          "absent: hi",
+          "private: hi",
+          "writer@elsewhere: hi"
+        ] do
       root = StandIn.reply(socket, nil, bad)["envelope_id"]
       text = posted(root)
+      assert text =~ "Not sent"
       assert text =~ "name: message"
-      assert text =~ "Available: writer."
+      assert text =~ "writer"
       refute text =~ "private"
     end
 
@@ -687,14 +858,13 @@ defmodule Hub.SlackTest do
     refute inspect(:sys.get_status(Slack)) =~ "invented-"
     id = ask(worker)
 
-    assert_receive {:post,
-                    %{
-                      "ts" => root,
-                      "blocks" => [%{"text" => %{"type" => "plain_text", "text" => text}}]
-                    }},
+    assert_receive {:post, %{"ts" => root, "blocks" => [caption, content], "text" => preview}},
                    2000
 
-    assert text =~ "Which <@U01> build?"
+    assert preview == visible(caption)
+    assert preview =~ "Question A"
+    refute preview =~ "<@"
+    assert visible(content) == "Which <@U01> build?"
     assert_receive {:edited, ^root}, 2000
     event = StandIn.reply(socket, root, "Private test reply")
     assert_receive {:ack, _}, 2000

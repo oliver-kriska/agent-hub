@@ -118,6 +118,11 @@ defmodule PersonBridge.SlackFake do
     end
   end
 
+  defp handle({:post, key, root, {:agent, caption, body}}, s) do
+    text = if caption == "Agent message", do: body, else: caption <> "\n" <> body
+    handle({:post, key, root, text}, s)
+  end
+
   defp handle({:post, key, root, text}, s) do
     ts = stamp(s.tick + 1)
     post = %{key: key, ts: ts, thread_ts: root, original: text, text: text, changed: ts}

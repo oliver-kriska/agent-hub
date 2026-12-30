@@ -1,6 +1,6 @@
 defmodule Hub.Slack.Chat do
   @moduledoc false
-  alias Hub.Slack.{Store, Threads}
+  alias Hub.Slack.{Format, Store, Threads}
 
   def verify(m, transport) do
     names = if m["callers"] == "all", do: [], else: m["callers"]
@@ -192,17 +192,10 @@ defmodule Hub.Slack.Chat do
 
   def request(s, {:intact, ts, ref}), do: root(s, ts, ref) != nil
 
-  def request(s, {:post, key, root, text}) do
-    blocks =
-      text
-      |> String.codepoints()
-      |> Enum.chunk_every(2800)
-      |> Enum.with_index(fn chars, i ->
-        block("hub:#{key}:#{i}", Enum.join(chars))
-      end)
-
+  def request(s, {:post, key, root, content}) do
+    {preview, blocks} = Format.post(key, content)
     request(s, :check)
-    params = payload(s, blocks)
+    params = payload(s, preview, blocks)
     params = if root, do: Map.put(params, "thread_ts", root), else: params
     reply = api(s, "chat.postMessage", params)
     require!(reply["channel"] == s.route.channel and stamp?(reply["ts"]), :delivery_unknown)
@@ -215,10 +208,10 @@ defmodule Hub.Slack.Chat do
 
     if display(original) != digest(status) do
       blocks = Enum.reject(original["blocks"], &status?/1)
-      require!(String.length(status) <= 3000, :thread_full)
+      {preview, block} = Format.status(status, digest(status))
       audience!(s)
       request(s, :check)
-      params = payload(s, blocks ++ [block("status:" <> digest(status), status)])
+      params = payload(s, preview, blocks ++ [block])
       api(s, "chat.update", Map.put(params, "ts", ts))
     end
 
@@ -304,21 +297,15 @@ defmodule Hub.Slack.Chat do
   defp parent?(m, nil), do: m["thread_ts"] in [nil, m["ts"]]
   defp parent?(m, ts), do: m["thread_ts"] == ts and m["ts"] != ts
 
-  defp payload(s, blocks),
+  defp payload(s, preview, blocks),
     do: %{
       "channel" => s.route.channel,
       "blocks" => blocks,
-      "text" => "Hub person thread",
+      "text" => preview,
+      "parse" => "none",
       "mrkdwn" => false,
       "unfurl_links" => false,
       "unfurl_media" => false
-    }
-
-  defp block(id, text),
-    do: %{
-      "type" => "section",
-      "block_id" => id,
-      "text" => %{"type" => "plain_text", "text" => text, "emoji" => false}
     }
 
   defp stamp?(ts), do: is_binary(ts) and ts =~ ~r/\A[0-9]{10}\.[0-9]{6}\z/
@@ -326,7 +313,14 @@ defmodule Hub.Slack.Chat do
   defp digest(text), do: Base.encode16(:crypto.hash(:sha256, text))
 
   defp display(m) do
-    if status = Enum.find(m["blocks"], &status?/1), do: digest(status["text"]["text"])
+    with [block] <- Enum.filter(m["blocks"], &status?/1),
+         text when is_binary(text) <- Format.read_status(block),
+         hash = digest(text),
+         true <- block["block_id"] == "status:" <> hash do
+      hash
+    else
+      _ -> nil
+    end
   end
 
   defp own?(s, m, key) do
@@ -334,7 +328,7 @@ defmodule Hub.Slack.Chat do
 
     stamp?(m["ts"]) and m["bot_id"] == r.bot_id and
       (m["app_id"] || m["bot_profile"]["app_id"]) == r.app and
-      is_list(m["blocks"]) and hd(m["blocks"])["block_id"] == "hub:#{key}:0"
+      match?([_ | _], m["blocks"]) and hd(m["blocks"])["block_id"] == "hub:#{key}:0"
   end
 
   defp root(s, ts, key) do

@@ -1,7 +1,7 @@
 defmodule Hub.Slack.Threads do
   @moduledoc false
   alias Hub.PersonBridge
-  alias Hub.Slack.Store
+  alias Hub.Slack.{Format, Store}
   import Hub.Slack.Store, only: [sql: 2, sql: 3]
   import Hub.PersonBridge, only: [sensitive?: 1]
 
@@ -173,7 +173,7 @@ defmodule Hub.Slack.Threads do
           label(n)
         end
 
-      text = if label, do: "#{label}: #{body}\nDue #{item["deadline"]}", else: body
+      caption = if label, do: "Question #{label} · Due #{item["deadline"]}", else: "Agent message"
       post = key()
 
       sql(s, "INSERT INTO turns(id,thread,revision,ref,post,label) VALUES(?,?,?,?,?,?)", [
@@ -198,7 +198,7 @@ defmodule Hub.Slack.Threads do
 
       ts =
         try do
-          chat(s, {:post, post, root, text})
+          chat(s, {:post, post, root, {:agent, caption, body}})
         catch
           :throw, {:stop, why} = reason ->
             if unsent?(why), do: sql(s, "DELETE FROM turns WHERE id=? AND ts IS NULL", [id])
@@ -212,7 +212,9 @@ defmodule Hub.Slack.Threads do
   end
 
   defp unsent?({:rate_limit, _}), do: true
-  defp unsent?(why), do: why in [:connect, :disconnected, :expired, :invalid_request]
+
+  defp unsent?(why),
+    do: why in [:connect, :disconnected, :expired, :invalid_request, :thread_full]
 
   defp label(n) when n < 26, do: <<?A + n>>
   defp label(n), do: label(div(n, 26) - 1) <> label(rem(n, 26))
@@ -314,7 +316,7 @@ defmodule Hub.Slack.Threads do
                 "Answer withheld by the size or credential filter. Check the terminal."
 
               _ ->
-                if answer, do: "#{state}: #{answer}", else: "Request #{state}."
+                if answer, do: {:agent, "Agent #{state}", answer}, else: "Request #{state}."
             end
 
           if notice(s, ts, "outcome:" <> state, text, is_nil(last)) do
@@ -341,14 +343,14 @@ defmodule Hub.Slack.Threads do
 
       # A new B can be answered locally while A is still waiting. Showing B's
       # state advances the reply cutoff even when the waiting list is unchanged.
-      closed = for row <- states, row.state != "waiting", do: "#{row.label}: #{row.state}."
+      closed = Enum.reject(states, &(&1.state == "waiting"))
 
       warning =
         if gap == 1,
           do: " Replies sent while disconnected may not be seen. Check the terminal.",
           else: ""
 
-      status = Enum.join(closed ++ [instructions], " ") <> warning
+      status = Format.thread_status(closed, instructions <> warning)
       snapshot = Base.encode16(:crypto.hash(:sha256, status))
 
       if snapshot != display or is_nil(cutoff) do
@@ -395,7 +397,7 @@ defmodule Hub.Slack.Threads do
 
           sql(s, "COMMIT")
         catch
-          :throw, {:stop, :missing_root} ->
+          :throw, {:stop, why} when why in [:missing_root, :thread_full] ->
             sql(s, "UPDATE roots SET gap=2 WHERE thread=?", [thread])
         end
       end
@@ -469,8 +471,15 @@ defmodule Hub.Slack.Threads do
         root_fingerprint(s, event)
       ])
 
+      # Match Slack's bot user ID only. Keep the unmodified event for read-back.
+      text =
+        event["text"]
+        |> String.trim()
+        |> String.replace_prefix("<@#{s.route.bot}>", "")
+        |> String.trim_leading()
+
       result =
-        case String.split(event["text"], ":", parts: 2) do
+        case String.split(text, ":", parts: 2) do
           [name, message] ->
             body = String.trim(message)
 
@@ -487,6 +496,9 @@ defmodule Hub.Slack.Threads do
                 ref
               )
             end
+
+          [query] when query in ["help", "hub names"] ->
+            :names
 
           _ ->
             :format
@@ -543,11 +555,9 @@ defmodule Hub.Slack.Threads do
     sql(s, "UPDATE starts SET reason=? WHERE ts=?", [to_string(reason), ts])
   end
 
-  defp refusal({targets, _}, why) when why in ["format", "unavailable"] do
+  defp refusal({targets, _}, why) when why in ["names", "format", "unavailable"] do
     names = PersonBridge.reachable(targets) |> Map.keys() |> Enum.sort()
-    available = if names == [], do: "none", else: Enum.join(names, ", ")
-
-    "Not sent or queued. Use name: message. Only one online session per allowed name can receive it. Available: #{available}."
+    {:names, why, names}
   end
 
   defp refusal(_, "limited"), do: "Not sent. Five starts per minute. Try again in a minute."

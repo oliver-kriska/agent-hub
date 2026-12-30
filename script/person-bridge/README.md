@@ -24,7 +24,7 @@ Only if Slack replaced the token and the old one no longer works, finish any ope
 
 This is a separate opt-in. In a plain terminal run `hub person slack reach`. Check the workspace, channel, readers and responders. Enter a comma-separated list of local Hub names, such as `build,reviewer`, or `all` for every eligible local session name, including future ones. Confirm with `yes`. This uses the existing enrollment, tokens and scopes. Run `hub person slack check` to see `reach: true` and check the connection and audience separately.
 
-Post `build: What failed in the last run?` as a **new channel message**. The bot replies in that thread. For a list of available names, post `help`. Hub accepts plain messages from listed accounts only. A name needs exactly one online numbered local session. An unavailable or ambiguous name gets a refusal, never a queued request. Once accepted, a request stays with that session even if it disconnects. A session with no listener sees it when it checks its inbox.
+Post `build: What failed in the last run?` as a **new channel message**. The bot replies in that thread. Post `hub names` or `help` to list available names. You can mention the bot first for either a request or the list. Hub accepts plain messages from listed accounts only. A name needs exactly one online numbered local session. An unavailable or ambiguous name gets a refusal, never a queued request. Once accepted, a request stays with that session even if it disconnects. A session with no listener sees it when it checks its inbox.
 
 Up to five requests can start per rolling minute across the enrollment. On reconnect Hub looks back up to 15 minutes, never before the latest opt-in. It uses the sessions online when it processes the message. It ignores edits, bot and app posts, special message types and attachments. Anyone in the channel can see available names and answers. Hub labels the request with the Slack account, which proves neither authorship nor permission. Keep secrets out of both directions. Long or credential-like answers stay local.
 
@@ -33,6 +33,8 @@ The selected session can answer, ask back or send a line in this conversation ev
 ## Use the thread
 
 An agent can run `hub whoami` to find your Hub name under `people` and see whether its questions can reach you in Slack. It asks by name with `hub ask`, without needing the channel ID.
+
+Look for the **Hub** context line for reply instructions. An agent can quote those words in its message. Hub renders simple emphasis, code, lists and quotes in agent messages. Mentions and link syntax stay literal. Long or complex messages may appear as plain text.
 
 New questions to this person from the selected local names qualify, including future sessions. No imported calls, prior questions or standalone lines. The 4,096-byte limit and token-pattern filter do **not** catch every secret. A note or hold takes a question out of chat. Reply normally for one waiting question. For several, use `answer A: Tuesday`. An agent can use `ask --re` to follow up or `ask --replaces` to replace a question. With none waiting, a reply sends a line to the original session; `say --re` sends a line back. Unnumbered sessions receive by name. Other sessions of that name can still read history. Check the label before sending an old draft.
 

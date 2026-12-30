@@ -75,9 +75,11 @@ defmodule PersonThreadsTest do
     second = ask(%{re_call_id: a, body: @second})
     assert :ok = Slack.run(b)
     assert [root, %{thread_ts: ^ts} = next] = posts(b)
-    assert root.text =~ "A: Which build?"
+    assert root.text =~ "Question A"
+    assert root.text =~ "Which build?"
     assert root.text =~ "Waiting: B"
-    assert next.text =~ "B: Yes. Which platform?"
+    assert next.text =~ "Question B"
+    assert next.text =~ "Yes. Which platform?"
 
     if System.get_env("SHOW_FAKE_THREAD") == "1",
       do: IO.puts(Enum.join([root.text, input["payload"]["event"]["text"], next.text], "\n"))
@@ -198,7 +200,8 @@ defmodule PersonThreadsTest do
     ask(%{re_call_id: blocked, body: @second})
     ask(%{to: "reader", body: @first})
     assert :ok = Slack.run(b)
-    assert [_, _, %{text: "A: Which build?" <> _}] = posts(b)
+    assert [_, _, %{text: "Question A" <> _} = question] = posts(b)
+    assert question.text =~ "Which build?"
     refute inspect(posts(b)) =~ @lookalike
   end
 
