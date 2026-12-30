@@ -189,7 +189,7 @@ defmodule Hub.Slack.Threads do
       # A preflight refusal sends nothing. After the attempt leave the intent
       # until history confirms exactly one post, except on a known non-send.
       try do
-        unless List.first(page(s, id - 1)["items"]) == item, do: throw({:stop, :changed})
+        current!(s, item)
       catch
         :throw, {:stop, _} = reason ->
           sql(s, "DELETE FROM turns WHERE id=? AND ts IS NULL", [id])
@@ -198,7 +198,7 @@ defmodule Hub.Slack.Threads do
 
       ts =
         try do
-          chat(s, {:post, post, root, {:agent, caption, body}})
+          post_message(s, post, root, {:agent, caption, body}, item)
         catch
           :throw, {:stop, why} = reason ->
             if unsent?(why), do: sql(s, "DELETE FROM turns WHERE id=? AND ts IS NULL", [id])
@@ -211,10 +211,27 @@ defmodule Hub.Slack.Threads do
     end
   end
 
+  defp current!(s, item) do
+    unless List.first(page(s, item["id"] - 1)["items"]) == item, do: throw({:stop, :changed})
+  end
+
+  defp post_message(s, key, root, content, item \\ nil) do
+    # A refused write and a fresh audience check can take seconds. Check the
+    # phone post again, then the local ledger last, before exporting the body.
+    recheck = fn ->
+      unless intact?(s, root), do: throw({:stop, :missing_root})
+      if item, do: current!(s, item)
+    end
+
+    chat(Map.put(s, :before_retry, recheck), {:post, key, root, content})
+  end
+
   defp unsent?({:rate_limit, _}), do: true
+  defp unsent?({:preflight, _}), do: true
 
   defp unsent?(why),
-    do: why in [:connect, :disconnected, :expired, :invalid_request, :thread_full]
+    do:
+      why in [:connect, :disconnected, :expired, :invalid_request, :thread_full, :blocks_refused]
 
   defp label(n) when n < 26, do: <<?A + n>>
   defp label(n), do: label(div(n, 26) - 1) <> label(rem(n, 26))
@@ -607,7 +624,7 @@ defmodule Hub.Slack.Threads do
     sql(s, "INSERT INTO notices(root,kind,post) VALUES(?,?,?)", [root, kind, post])
 
     try do
-      ts = chat(s, {:post, post, root, text})
+      ts = post_message(s, post, root, text)
       sql(s, "UPDATE notices SET ts=? WHERE post=?", [ts, post])
       ts
     catch
@@ -732,10 +749,11 @@ defmodule Hub.Slack.Threads do
 
       if retry do
         try do
-          chat(
+          post_message(
             s,
-            {:post, retry, root,
-             "Not applied. Check the current question and reply again, or use the terminal."}
+            retry,
+            root,
+            "Not applied. Check the current question and reply again, or use the terminal."
           )
         catch
           :throw, {:stop, why} = reason ->

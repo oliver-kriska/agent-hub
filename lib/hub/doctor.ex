@@ -468,10 +468,17 @@ defmodule Hub.Doctor do
 
     flag = fn key -> Map.get(s, key, "unknown") end
 
+    formatting =
+      case s["formatting"] do
+        "enabled" -> "enabled"
+        "refused" -> "refused by Slack (plain text until reconnect)"
+        _ -> "unknown"
+      end
+
     found =
       "#{status}; connected: #{flag.("connected")}; last event (Unix seconds): #{s["last_event"] || "none"}; " <>
         "private: #{flag.("private")}; unshared: #{flag.("unshared")}; membership unchanged: #{flag.("membership")}; " <>
-        "reactions: #{flag.("reactions")}; possible missed replies: #{flag.("possible_gap")}"
+        "reactions: #{flag.("reactions")}; formatting: #{formatting}; possible missed replies: #{flag.("possible_gap")}"
 
     [
       check(

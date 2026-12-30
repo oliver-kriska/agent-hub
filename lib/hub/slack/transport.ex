@@ -237,6 +237,11 @@ defmodule Hub.Slack.Transport do
       {:ok, %{"ok" => false, "error" => "missing_scope"}} when method == "reactions.add" ->
         {:error, :missing_scope}
 
+      {:ok, %{"ok" => false, "error" => e}}
+      when method in ["chat.postMessage", "chat.update"] and
+             e in ["invalid_blocks", "invalid_blocks_format", "msg_blocks_too_long"] ->
+        {:error, :blocks_refused}
+
       {:ok, %{"ok" => false, "error" => e}} when e in ["ratelimited", "rate_limited"] ->
         rate_limit(headers)
 

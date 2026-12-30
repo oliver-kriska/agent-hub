@@ -112,7 +112,7 @@ defmodule Hub.Slack.Chat do
     c = info["channel"]
 
     require!(
-      c["id"] == r.channel and Map.get(c, "context_team_id", r.team) == r.team and
+      is_map(c) and c["id"] == r.channel and Map.get(c, "context_team_id", r.team) == r.team and
         c["is_archived"] != true and c["is_im"] != true and c["is_mpim"] != true,
       :channel
     )
@@ -140,14 +140,19 @@ defmodule Hub.Slack.Chat do
     response = api(s, method, args)
     values = response[key]
     require!(is_list(values), :history_gap)
+    metadata = response["response_metadata"]
+    require!(is_nil(metadata) or is_map(metadata), :invalid_response)
 
-    case get_in(response, ["response_metadata", "next_cursor"]) do
+    case metadata["next_cursor"] do
       empty when empty in [nil, ""] ->
         require!(response["has_more"] != true, :history_gap)
         values
 
       cursor when is_binary(cursor) ->
         values ++ pages(s, method, key, Map.put(params, "cursor", cursor), left - 1)
+
+      _ ->
+        throw({:stop, :invalid_response})
     end
   end
 
@@ -193,11 +198,13 @@ defmodule Hub.Slack.Chat do
   def request(s, {:intact, ts, ref}), do: root(s, ts, ref) != nil
 
   def request(s, {:post, key, root, content}) do
-    {preview, blocks} = Format.post(key, content)
-    request(s, :check)
-    params = payload(s, preview, blocks)
-    params = if root, do: Map.put(params, "thread_ts", root), else: params
-    reply = api(s, "chat.postMessage", params)
+    reply =
+      write(s, "chat.postMessage", fn mode ->
+        {preview, blocks} = Format.post(key, content, mode)
+        params = payload(s, preview, blocks)
+        if root, do: Map.put(params, "thread_ts", root), else: params
+      end)
+
     require!(reply["channel"] == s.route.channel and stamp?(reply["ts"]), :delivery_unknown)
     reply["ts"]
   end
@@ -207,12 +214,15 @@ defmodule Hub.Slack.Chat do
     original = root(s, ts, key) || throw({:stop, :missing_root})
 
     if display(original) != digest(status) do
+      # Keep the opening Slack accepted, even when the new status is refused.
+      # Replacing a rich opening with plain sections can cause block_mismatch.
       blocks = Enum.reject(original["blocks"], &status?/1)
-      {preview, block} = Format.status(status, digest(status))
       audience!(s)
-      request(s, :check)
-      params = payload(s, preview, blocks ++ [block])
-      api(s, "chat.update", Map.put(params, "ts", ts))
+
+      write(s, "chat.update", fn mode ->
+        {preview, updates} = Format.status(status, digest(status), mode)
+        Map.put(payload(s, preview, blocks ++ updates), "ts", ts)
+      end)
     end
 
     updated = root(s, ts, key) || throw({:stop, :missing_root})
@@ -297,6 +307,37 @@ defmodule Hub.Slack.Chat do
   defp parent?(m, nil), do: m["thread_ts"] in [nil, m["ts"]]
   defp parent?(m, ts), do: m["thread_ts"] == ts and m["ts"] != ts
 
+  # One serial worker per connection. A fresh worker tries formatting again.
+  def formatting, do: Process.get({__MODULE__, :formatting}, "enabled")
+
+  defp write(s, method, render) do
+    mode = formatting()
+    params = render.(mode)
+    request(s, :check)
+
+    try do
+      api(s, method, params)
+    catch
+      :throw, {:stop, :blocks_refused} when mode == "enabled" ->
+        Process.put({__MODULE__, :formatting}, "refused")
+        send(s.owner_pid, {:health, self(), %{formatting: "refused"}})
+
+        # Nothing was sent yet. Only a failure of the second write itself
+        # can be ambiguous and require recovery from Slack history.
+        plain = render.("refused")
+
+        try do
+          audience!(s)
+          if recheck = s[:before_retry], do: recheck.()
+        catch
+          :throw, {:stop, why} -> throw({:stop, {:preflight, why}})
+        end
+
+        request(s, :check)
+        api(s, method, plain)
+    end
+  end
+
   defp payload(s, preview, blocks),
     do: %{
       "channel" => s.route.channel,
@@ -313,13 +354,16 @@ defmodule Hub.Slack.Chat do
   defp digest(text), do: Base.encode16(:crypto.hash(:sha256, text))
 
   defp display(m) do
-    with [block] <- Enum.filter(m["blocks"], &status?/1),
-         text when is_binary(text) <- Format.read_status(block),
-         hash = digest(text),
-         true <- block["block_id"] == "status:" <> hash do
-      hash
-    else
-      _ -> nil
+    blocks = Enum.filter(m["blocks"], &status?/1)
+    parts = Enum.map(blocks, &Format.read_status/1)
+
+    if parts != [] and Enum.all?(parts, &is_binary/1) do
+      hash = digest(Enum.join(parts))
+
+      if Enum.all?(Enum.with_index(blocks), fn {block, i} ->
+           block["block_id"] == Format.status_id(hash, i)
+         end),
+         do: hash
     end
   end
 
@@ -339,6 +383,11 @@ defmodule Hub.Slack.Chat do
         "inclusive" => true,
         "limit" => 1
       })
+
+    require!(
+      is_list(res["messages"]) and Enum.all?(res["messages"], &is_map/1),
+      :invalid_response
+    )
 
     case Store.sql(s, "SELECT fingerprint FROM starts WHERE ts=? AND ref=?", [ts, key]) do
       [] ->

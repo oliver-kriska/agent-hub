@@ -97,6 +97,11 @@ defmodule Hub.SlackTest do
       end
     end
 
+    defp handle("conversations.members", _, %{fault: :bad_cursor} = s) do
+      {{:ok, %{"members" => [], "response_metadata" => %{"next_cursor" => 42}}},
+       %{s | fault: nil}}
+    end
+
     defp handle("conversations.members", %{"cursor" => "next"}, s), do: %{"members" => s.users}
 
     defp handle("conversations.members", _, _),
@@ -147,6 +152,20 @@ defmodule Hub.SlackTest do
         %{"messages" => [hd(messages)], "response_metadata" => %{"next_cursor" => "more"}}
       else
         %{"messages" => if(params["cursor"], do: tl(messages), else: messages)}
+      end
+    end
+
+    defp handle(method, params, %{fault: {:refuse, method, next}} = s) do
+      send(s.test, {:refused, params})
+
+      if next == :pause do
+        receive do
+          {:continue, update} -> {{:error, :blocks_refused}, update.(%{s | fault: nil})}
+        after
+          3000 -> raise "missing test action"
+        end
+      else
+        {{:error, :blocks_refused}, %{s | fault: next}}
       end
     end
 
@@ -449,11 +468,17 @@ defmodule Hub.SlackTest do
     assert status =~ "2400 earlier answered."
     assert String.ends_with?(status, "Q2500: answered. " <> tip)
     assert status != Slack.Format.thread_status(tl(closed), tip)
-    {_, block} = Slack.Format.status(status, "digest")
+    {_, [block]} = Slack.Format.status(status, "digest", "enabled")
     assert Slack.Format.read_status(block) == status
     assert [item] = block["elements"]
     assert byte_size(item["text"]) <= 3000
     assert item["text"] =~ "`answer A:`"
+
+    long = String.duplicate("A, ", 1100) <> tip
+    {_, [first, last]} = Slack.Format.status(long, "digest", "refused")
+    assert first["block_id"] == "status:digest"
+    assert last["block_id"] == "status:digest:1"
+    assert Slack.Format.read_status(first) <> Slack.Format.read_status(last) == long
   end
 
   test "dense or oversized formatting falls back intact, including a full 4096-byte message" do
@@ -486,6 +511,182 @@ defmodule Hub.SlackTest do
              assert String.length(text) <= 3000
              String.split(text, "\n")
            end) == Enum.map(Enum.take(names, 560), &"`#{&1}`")
+
+    {_, plain} = Slack.Format.post("key", {:names, "names", names}, "refused")
+    rows = Enum.flat_map(plain, &String.split(visible(&1), "\n"))
+    assert Enum.slice(rows, 1, 560) == Enum.take(names, 560)
+  end
+
+  test "a refused question keeps its receipt and uses plain updates until reconnect" do
+    {worker, socket, _} = enable()
+    assert %{"formatting" => "enabled"} = command("check")
+    Agent.update(StandIn, &%{&1 | fault: {:refuse, "chat.postMessage", nil}})
+    id = ask(worker)
+
+    assert_receive {:refused, %{"blocks" => [%{"block_id" => key}, %{"type" => "rich_text"}]}},
+                   2000
+
+    assert_receive {:post, %{"ts" => root, "blocks" => [%{"block_id" => ^key} = block]}}, 2000
+    assert %{"type" => "plain_text", "text" => body} = block["text"]
+    assert body =~ "Question A"
+    assert body =~ "Which <@U01> build?"
+    assert_receive {:edited, ^root}, 2000
+    assert %{"current" => true, "formatting" => "refused"} = command("check", %{"call_id" => id})
+
+    assert {:ok, %{"slack" => %{"formatting" => "refused"}}} =
+             Hub.Doctor.query(Hub.Socket.socket_path(), 2000)
+
+    assert [%{"blocks" => [^block, %{"text" => %{"type" => "plain_text"}}]}] =
+             Agent.get(StandIn, & &1.messages)
+
+    send(socket, :disconnect)
+    assert_receive {:connected, _, _}, 4000
+    assert %{"formatting" => "enabled", "current" => true} = command("check", %{"call_id" => id})
+    refute_received {:post, _}
+  end
+
+  test "a refused answer preserves literal text in the same phone thread" do
+    {worker, socket, _} = enable()
+    Hub.Test.Helpers.attach("writer", session: "amp:trial", session_from: "hook")
+    reach(["writer"])
+    root = StandIn.reply(socket, nil, "writer: report")["envelope_id"]
+    assert posted(root) =~ "sent"
+    [%{id: id}] = Hub.inbox("writer", "amp:trial").requests
+    Agent.update(StandIn, &%{&1 | fault: {:refuse, "chat.postMessage", nil}})
+    body = "**ready** & <@U01>" <> String.duplicate("x", 3000)
+    assert {:ok, _} = Hub.answer(id, "writer", body, session: "amp:trial")
+    send(worker, :tick)
+
+    assert_receive {:refused, %{"thread_ts" => ^root, "blocks" => [%{"block_id" => key} | _]}},
+                   2000
+
+    assert_receive {:post,
+                    %{"thread_ts" => ^root, "blocks" => [%{"block_id" => ^key} | _] = blocks}},
+                   2000
+
+    assert Enum.map_join(blocks, fn %{"text" => %{"type" => "plain_text", "text" => t}} -> t end) ==
+             "Agent answered\n" <> body
+
+    assert %{"current" => true, "state" => "answered"} = command("check", %{"call_id" => id})
+    refute_received {:post, _}
+  end
+
+  test "a refused names list stays complete and plain" do
+    {_, socket, _} = enable()
+    Hub.Test.Helpers.attach("writer", session: "amp:trial", session_from: "hook")
+    reach(["writer"])
+    Agent.update(StandIn, &%{&1 | fault: {:refuse, "chat.postMessage", nil}})
+    root = StandIn.reply(socket, nil, "hub names")["envelope_id"]
+
+    assert_receive {:refused, %{"thread_ts" => ^root, "blocks" => [%{"block_id" => key} | _]}},
+                   2000
+
+    assert_receive {:post,
+                    %{
+                      "thread_ts" => ^root,
+                      "blocks" => [
+                        %{"block_id" => ^key, "text" => %{"type" => "plain_text", "text" => text}}
+                      ]
+                    }},
+                   2000
+
+    assert text == "1 available name\nwriter\nStart a thread with name: message."
+  end
+
+  test "a refused edit keeps the accepted opening, verifies the plain status and accepts the reply" do
+    {worker, socket, _} = enable()
+    Agent.update(StandIn, &%{&1 | fault: {:refuse, "chat.update", nil}})
+    id = ask(worker)
+    assert_receive {:post, %{"ts" => root, "blocks" => [caption, body]}}, 2000
+
+    assert_receive {:refused,
+                    %{"ts" => ^root, "blocks" => [^caption, ^body, %{"block_id" => key}]}},
+                   2000
+
+    assert_receive {:edited, ^root}, 2000
+
+    assert [
+             %{
+               "blocks" => [
+                 ^caption,
+                 ^body,
+                 %{"block_id" => ^key, "text" => %{"type" => "plain_text"}}
+               ]
+             }
+           ] = Agent.get(StandIn, & &1.messages)
+
+    assert %{"current" => true, "formatting" => "refused"} = command("check", %{"call_id" => id})
+    StandIn.reply(socket, root, "phone")
+    assert_receive {:edited, ^root}, 2000
+    assert %{"current" => true, "state" => "answered"} = command("check", %{"call_id" => id})
+    assert Repo.get!(Hub.Call, id).answer =~ "phone"
+    refute_received {:post, _}
+  end
+
+  test "a cancellation during a refusal prevents the plain post without stranding the intent" do
+    {worker, _, _} = enable()
+    Agent.update(StandIn, &%{&1 | fault: {:refuse, "chat.postMessage", :pause}})
+    id = ask(worker)
+    assert_receive {:refused, _}, 2000
+    assert {:ok, _} = Hub.cancel(id, "writer")
+    send(StandIn, {:continue, &Function.identity/1})
+    assert_receive {:connected, _, _}, 4000
+    assert %{"connected" => true, "root" => false} = command("check", %{"call_id" => id})
+    refute_received {:post, _}
+  end
+
+  test "a changed phone root during a refusal prevents the plain answer" do
+    {worker, socket, _} = enable()
+    Hub.Test.Helpers.attach("writer", session: "amp:trial", session_from: "hook")
+    reach(["writer"])
+    root = StandIn.reply(socket, nil, "writer: report")["envelope_id"]
+    assert posted(root) =~ "sent"
+    [%{id: id}] = Hub.inbox("writer", "amp:trial").requests
+    Agent.update(StandIn, &%{&1 | fault: {:refuse, "chat.postMessage", :pause}})
+    assert {:ok, _} = Hub.answer(id, "writer", "private", session: "amp:trial")
+    send(worker, :tick)
+    assert_receive {:refused, _}, 2000
+
+    send(
+      StandIn,
+      {:continue, fn s -> put_in(s, [:messages, Access.at(-1), "text"], "changed") end}
+    )
+
+    assert_receive {:connected, _, _}, 4000
+    assert %{"connected" => true, "root" => false} = command("check", %{"call_id" => id})
+    refute_received {:post, _}
+  end
+
+  test "malformed audience data before a plain retry leaves the question publishable" do
+    {worker, _, _} = enable()
+    Agent.update(StandIn, &%{&1 | fault: {:refuse, "chat.postMessage", :bad_cursor}})
+    id = ask(worker)
+    assert_receive {:refused, _}, 2000
+    assert_receive {:connected, _, _}, 4000
+    assert_receive {:post, %{"ts" => root}}, 2000
+    assert_receive {:edited, ^root}, 2000
+    assert %{"current" => true} = command("check", %{"call_id" => id})
+    refute_received {:post, _}
+  end
+
+  test "a second refusal stops the pass without a third write or an ambiguous receipt" do
+    {worker, _, _} = enable()
+    mon = Process.monitor(worker)
+
+    Agent.update(
+      StandIn,
+      &%{&1 | fault: {:refuse, "chat.postMessage", {:refuse, "chat.postMessage", nil}}}
+    )
+
+    id = ask(worker)
+    assert_receive {:refused, _}, 2000
+    assert_receive {:refused, %{"blocks" => [%{"text" => %{"type" => "plain_text"}}]}}, 2000
+    assert_receive {:DOWN, ^mon, _, _, _}, 2000
+    refute_received {:post, _}
+    assert_receive {:connected, _, _}, 4000
+    assert_receive {:post, %{"ts" => root}}, 2000
+    assert_receive {:edited, ^root}, 2000
+    assert %{"current" => true} = command("check", %{"call_id" => id})
   end
 
   test "legacy roots keep their body through a rich edit and reject altered status text" do

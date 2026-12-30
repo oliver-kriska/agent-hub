@@ -1,18 +1,23 @@
 defmodule Hub.Slack.Format do
   @moduledoc false
 
-  def post(key, content) do
-    {preview, blocks} = render(content)
+  def post(key, content, mode \\ "enabled") do
+    {preview, blocks} = render(content, mode)
     {preview, Enum.with_index(blocks, &Map.put(&1, "block_id", "hub:#{key}:#{&2}"))}
   end
 
+  defp render({:agent, caption, body}, "refused"), do: render(caption <> "\n" <> body, "refused")
+
+  defp render(text, "refused") when is_binary(text),
+    do: {"Hub person thread", Enum.map(chunks(text), &section(plain(&1)))}
+
   # The caption and preview never contain the body. Only Hub writes context
   # blocks. Agent text cannot create a second caption or status line.
-  defp render({:agent, caption, body}) do
+  defp render({:agent, caption, body}, "enabled") do
     {caption, [context([plain(caption)]) | agent(body)]}
   end
 
-  defp render({:names, reason, names}) do
+  defp render({:names, reason, names}, mode) do
     count = length(names)
     lead = if count == 1, do: "1 available name", else: "#{count} available names"
 
@@ -25,21 +30,23 @@ defmodule Hub.Slack.Format do
 
     # reachable/1 admits only Hub names (1–64 ASCII letters, digits, ._-).
     # Keep complete rows within 3,000 characters and the post below 40,000.
-    rows =
-      names
-      |> Enum.take(560)
-      |> Enum.chunk_every(40)
-      |> Enum.map(fn group ->
-        section(markup(Enum.map_join(group, "\n", &"`#{&1}`")))
-      end)
-
+    names = Enum.take(names, 560)
     extra = if count > 560, do: " (showing the first 560)", else: ""
-    title = section(markup(refusal <> "*#{lead}*" <> extra))
-    tip = context([markup("Start a thread with `name: message`.")])
-    {refusal <> lead <> extra <> ". Use name: message.", [title | rows] ++ [tip]}
+
+    if mode == "refused" do
+      rows = [refusal <> lead <> extra | names] ++ ["Start a thread with name: message."]
+      blocks = for group <- Enum.chunk_every(rows, 40), do: section(plain(Enum.join(group, "\n")))
+      {"Hub person thread", blocks}
+    else
+      groups = Enum.chunk_every(names, 40)
+      rows = for group <- groups, do: section(markup(Enum.map_join(group, "\n", &"`#{&1}`")))
+      title = section(markup(refusal <> "*#{lead}*" <> extra))
+      tip = context([markup("Start a thread with `name: message`.")])
+      {refusal <> lead <> extra <> ". Use name: message.", [title | rows] ++ [tip]}
+    end
   end
 
-  defp render(text) when is_binary(text) do
+  defp render(text, "enabled") when is_binary(text) do
     preview =
       if byte_size(text) <= 3000,
         do: "Hub: " <> text,
@@ -63,10 +70,14 @@ defmodule Hub.Slack.Format do
     summary <> Enum.map_join(recent, &"#{&1.label}: #{&1.state}. ") <> instructions
   end
 
-  def status(text, hash) do
-    {preview, [block]} = render(text)
-    {preview, Map.put(block, "block_id", "status:" <> hash)}
+  def status(text, hash, mode) do
+    if byte_size(text) > 28_000, do: throw({:stop, :thread_full})
+    {preview, blocks} = render(text, mode)
+    {preview, Enum.with_index(blocks, &Map.put(&1, "block_id", status_id(hash, &2)))}
   end
+
+  def status_id(hash, 0), do: "status:" <> hash
+  def status_id(hash, index), do: "status:#{hash}:#{index}"
 
   # Status hashes cover the original visible words, not Slack markup or
   # block IDs. Old roots use a plain section. Check the entire new context

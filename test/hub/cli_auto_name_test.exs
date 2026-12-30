@@ -268,6 +268,12 @@ defmodule Hub.CliAutoNameTest do
              "reactions: true (eyes acknowledgments enabled)"
 
     assert HubCli.slack_status_text(%{"reactions" => "invented"}) == ""
+    assert HubCli.slack_status_text(%{"formatting" => "enabled"}) == "formatting: enabled"
+
+    assert HubCli.slack_status_text(%{"formatting" => "refused"}) ==
+             "formatting: refused by Slack (plain text until reconnect)"
+
+    assert HubCli.slack_status_text(%{"formatting" => "invented"}) == ""
     assert text =~ "last_event: 123 (Unix seconds)"
     assert text =~ "replies: 0"
     assert text =~ "call_id: 42"

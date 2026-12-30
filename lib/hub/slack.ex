@@ -127,6 +127,7 @@ defmodule Hub.Slack do
         :erlang.process_flag(:sensitive, true)
 
         case safe(fn -> run(owner, config) end) do
+          {:error, {:preflight, why}} -> exit({:stopped, why})
           {:error, why} -> exit({:stopped, why})
         end
       end)
@@ -239,7 +240,8 @@ defmodule Hub.Slack do
   def handle_info({:health, pid, fields}, %{worker: pid} = s) do
     status = Map.merge(s.health, fields)
     status = if fields[:status] == "online", do: Map.delete(status, :reason), else: status
-    {:noreply, health(%{s | delay: 1000}, status)}
+    s = if status.connected, do: %{s | delay: 1000}, else: s
+    {:noreply, health(s, status)}
   end
 
   def handle_info({:EXIT, pid, exit_reason}, %{worker: pid} = s) do
@@ -312,7 +314,17 @@ defmodule Hub.Slack do
     s = Map.merge(config, %{socket: socket, events: [], owner_pid: owner, test: nil})
     gap = sync(Map.put(s, :reconnect, true), [])
     s = Map.put(s, :possible_gap, gap)
-    report(s, Map.merge(flags, %{status: "online", connected: true, possible_gap: gap}))
+
+    report(
+      s,
+      Map.merge(flags, %{
+        status: "online",
+        connected: true,
+        possible_gap: gap,
+        formatting: Chat.formatting()
+      })
+    )
+
     Process.send_after(self(), :refresh, 60_000)
     Process.send_after(self(), :tick, 2_000)
     loop(s)
@@ -352,7 +364,7 @@ defmodule Hub.Slack do
       {:"$gen_call", from, {"check", id, snapshot, _}} ->
         result =
           safe(fn ->
-            flags = Chat.audience(s)
+            flags = Map.put(Chat.audience(s), :formatting, Chat.formatting())
             report(s, flags)
 
             details =

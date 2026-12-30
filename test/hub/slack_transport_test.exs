@@ -137,6 +137,22 @@ defmodule Hub.SlackTransportTest do
     end
   end
 
+  test "only explicit block refusals on message writes allow a plain retry" do
+    stand_in()
+
+    for method <- ~w(chat.postMessage chat.update conversations.info),
+        error <- ~w(invalid_blocks invalid_blocks_format msg_blocks_too_long block_mismatch) do
+      send(self(), {:chunk, http(200, Jason.encode!(%{ok: false, error: error}))})
+
+      expected =
+        if method == "conversations.info" or error == "block_mismatch",
+          do: :slack_error,
+          else: :blocks_refused
+
+      assert {:error, ^expected} = Transport.api(@token, method, %{})
+    end
+  end
+
   test "non-successes are fixed errors; redirects never get a second request" do
     stand_in()
 

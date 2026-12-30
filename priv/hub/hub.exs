@@ -1094,7 +1094,7 @@ defmodule HubCli do
 
   @doc "Status only: no message bodies, binding, tokens or other unrecognized fields."
   def slack_status_text(result) do
-    keys = ~w(status connected reach reactions reason last_event private unshared membership possible_gap call_id root current replies seen state)
+    keys = ~w(status connected reach reactions formatting reason last_event private unshared membership possible_gap call_id root current replies seen state)
     for key <- keys, line = slack_field(key, result[key]) do
       line
     end
@@ -1108,6 +1108,8 @@ defmodule HubCli do
   defp slack_field("reach", b) when is_boolean(b), do: "reach: #{b} (true means the operator enabled new Slack threads)"
   defp slack_field("reactions", true), do: "reactions: true (eyes acknowledgments enabled)"
   defp slack_field("reactions", false), do: "reactions: false (text fallback)"
+  defp slack_field("formatting", "enabled"), do: "formatting: enabled"
+  defp slack_field("formatting", "refused"), do: "formatting: refused by Slack (plain text until reconnect)"
   defp slack_field(k, b) when k in ~w(connected private unshared root current) and is_boolean(b), do: "#{k}: #{b}"
   defp slack_field(k, n) when k in ~w(call_id replies seen) and is_integer(n) and n >= 0, do: "#{k}: #{n}"
   defp slack_field(k, code) when k in ~w(status reason state), do: if(slack_code?(code), do: "#{k}: #{code}")

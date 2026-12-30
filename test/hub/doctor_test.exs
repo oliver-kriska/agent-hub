@@ -688,6 +688,21 @@ defmodule Hub.DoctorTest do
     end)
   end
 
+  test "a healthy plain Slack connection reports the formatting refusal", ctx do
+    slack = %{
+      status: "online",
+      connected: true,
+      membership: true,
+      private: true,
+      unshared: true,
+      formatting: "refused"
+    }
+
+    fake_hub(ctx, %{"type" => "held_list", "slack" => slack})
+    assert %{status: :ok, found: found} = by_id(Hub.Doctor.checks(opts(ctx)), "hub.slack")
+    assert found =~ "formatting: refused by Slack (plain text until reconnect)"
+  end
+
   for {used, status} <- [{799, :ok}, {800, :warn}] do
     test "hub.open_files: #{status} at #{used} of 1000", ctx do
       files = %{"used" => unquote(used), "limit" => 1000}
