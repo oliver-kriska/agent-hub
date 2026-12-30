@@ -3388,6 +3388,65 @@ defmodule Hub.CliTest do
       sock
     end
 
+    test "status --thread fences the exchange and --json gives the linked messages" do
+      {:ok, _} = Hub.register(%{name: "reader", kind: "session"})
+      {:ok, _} = Hub.register(%{name: "writer", kind: "session"})
+      from = %{name: "reader", kind: "session"}
+
+      {:ok, first} =
+        Hub.call(%{from: from, to: "writer", body: "one\n``\e`\ntwo"}, dispatch: :none)
+
+      {:ok, next} =
+        Hub.call(%{from: from, to: "writer", body: "more", re_call_id: first.id}, dispatch: :none)
+
+      args = ["--as", "reader", "status", to_string(next.id), "--thread"]
+      assert {out, _, 0} = hub_apart(args)
+      assert out =~ "Thread #{first.id}."
+      assert out =~ "````text\none\n```\ntwo\n````"
+      assert out =~ "ask #{next.id}  reader to writer (pending, re #{first.id})"
+      assert {raw, _, 0} = hub_apart(args ++ ["--json"])
+      assert %{"thread" => root, "messages" => [_, %{"request" => "more"}]} = JSON.decode!(raw)
+      assert root == first.id
+
+      {:ok, _} = Hub.cancel(next.id, "reader", "not needed")
+      assert {out, _, 0} = hub_apart(args)
+      assert out =~ ~r/Cancelled at .*\n.*text\nnot needed/
+      refute out =~ "Answer at"
+      assert {raw, _, 0} = hub_apart(args ++ ["--json"])
+
+      port = mcp_port("reader", Hub.Socket.socket_path())
+      params = %{"name" => "status", "arguments" => %{"call_id" => next.id, "thread" => true}}
+      Port.command(port, rpc_line(1, "tools/call", params))
+      result = await_line(port, &(&1["id"] == 1))["result"]
+      assert result["isError"] == false
+      assert JSON.decode!(hd(result["content"])["text"]) == JSON.decode!(raw)
+      Port.close(port)
+    end
+
+    test "status --thread refuses an old hub's single call and conflicting switches" do
+      sock = older_hub("old-hub-thread")
+
+      for extra <- [[], ["--json"]] do
+        assert {"", err, 1} = hub_apart(["--as", "w", "status", "5", "--thread"] ++ extra, sock)
+        assert err =~ "does not support status --thread"
+      end
+
+      # refused before it is sent: that hub's plain status would take a waiting answer
+      port = mcp_port("w", sock)
+      params = %{"name" => "status", "arguments" => %{"call_id" => 5, "thread" => true}}
+      Port.command(port, rpc_line(1, "tools/call", params))
+      result = await_line(port, &(&1["id"] == 1))["result"]
+      assert result["isError"] == true
+      assert hd(result["content"])["text"] =~ "does not support status --thread"
+      Port.close(port)
+      refute_received {:older_hub_tool, _}
+
+      for args <- [["status"], ["status", "5", "--timeline"], ["status", "5", "--wait", "2"]] do
+        assert {_, err, 2} = hub_apart(args ++ ["--thread"], sock)
+        assert err =~ "--thread"
+      end
+    end
+
     test "an older hub: ask --re or --replaces is refused before anything is sent (CLI)" do
       sock = older_hub("old-hub-re")
 

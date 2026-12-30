@@ -10,6 +10,7 @@ defmodule Hub.LedgerImport.NormalizeTest do
   @moduletag :capture_log
 
   @before_extraction Path.expand("../../fixtures/migrations_before_extraction", __DIR__)
+  @after_extraction [20_261_230_190_000]
   @hub_tables ~w(hub_calls hub_endpoints hub_events hub_wake_marks)
 
   setup do
@@ -29,7 +30,7 @@ defmodule Hub.LedgerImport.NormalizeTest do
     assert Enum.sort(report.dropped) == Enum.sort(Normalize.chief_tables())
     assert report.versions == Normalize.retired()
     assert report.jobs == 2
-    assert report.migrated == []
+    assert report.migrated == @after_extraction
     assert report.gone_kind == %{endpoints: 0, calls: 1}
 
     with_db(db, fn _ ->
@@ -57,7 +58,10 @@ defmodule Hub.LedgerImport.NormalizeTest do
     new = new_db(Path.join(dir, "new.db"))
 
     assert {:ok, report} = Normalize.run(db)
-    assert report.migrated == [20_261_210_120_000, 20_261_210_150_000, 20_261_211_090_000]
+
+    assert report.migrated ==
+             [20_261_210_120_000, 20_261_210_150_000, 20_261_211_090_000] ++ @after_extraction
+
     assert report.versions == Normalize.retired()
 
     with_db(db, fn _ ->
@@ -257,7 +261,9 @@ defmodule Hub.LedgerImport.NormalizeTest do
 
   test "its list of chief's versions and tables is the fixture's", %{tmp_dir: dir} do
     tree = versions_in(Ecto.Migrator.migrations_path(Hub.Repo))
-    assert Enum.sort(tree ++ Normalize.retired()) == versions_in(@before_extraction)
+
+    assert Enum.sort(tree ++ Normalize.retired()) ==
+             versions_in(@before_extraction) ++ @after_extraction
 
     with_db(Path.join(dir, "old.db"), fn pid ->
       Ecto.Migrator.run(Hub.Repo, @before_extraction, :up,

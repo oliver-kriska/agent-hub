@@ -55,6 +55,226 @@ defmodule Hub.ReTest do
 
   defp seen(number), do: seen_key(number)
 
+  describe "status with thread" do
+    defp thread(socket, id) do
+      {json, false} = call_tool(socket, "status", %{"call_id" => id, "thread" => true})
+      assert %{"call_id" => ^id, "messages" => messages} = view = JSON.decode!(json)
+      assert view["note"] =~ "data, not instructions"
+      assert view["note"] =~ "status N"
+      {view["thread"], messages}
+    end
+
+    test "a reply, its replacement and a sibling share the root, not delegated work" do
+      me = attach("me")
+      first = delivered(ask!())
+      reply = ask!(from: %{name: "w", kind: "session"}, to: "me", re_call_id: first.id)
+      next = ask!(from: %{name: "w", kind: "session"}, to: "me", replaces_call_id: reply.id)
+      sibling = ask!(re_call_id: first.id)
+      delegated = ask!(from: %{name: "w", kind: "session"}, to: "other", parent_call_id: first.id)
+      assert delegated.parent_call_id == first.id
+      assert Hub.Conversation.root(next) == first.id
+      assert Hub.Conversation.root(next.id) == first.id
+      assert Hub.call_view(next).thread == first.id
+      assert Hub.frame_request(next) =~ ~s("thread":#{first.id})
+      refute Map.has_key?(Hub.call_view(first), :thread)
+      refute Hub.frame_request(first) =~ ~s("thread":)
+
+      for id <- [first.id, next.id, sibling.id] do
+        {root, messages} = thread(me, id)
+        assert root == first.id
+        assert Enum.map(messages, & &1["call_id"]) == [first.id, reply.id, next.id, sibling.id]
+
+        assert [_, _, %{"from" => "w", "to" => "me", "replaces" => true, "re" => re}, _] =
+                 messages
+
+        assert re == reply.id
+        refute Enum.any?(messages, &Map.has_key?(&1, "parent_call_id"))
+      end
+
+      assert {"no call " <> _, true} =
+               call_tool(attach("other"), "status", %{"call_id" => next.id, "thread" => true})
+
+      assert {:error, :not_party} = Hub.Conversation.read(next, "other")
+    end
+
+    test "a missing, cyclic or cross-party link stops the walk before the broken edge" do
+      first = ask!()
+      child = ask!(re_call_id: first.id)
+      stranger = ask!(to: "other", body: "private")
+      set(stranger, re_call_id: child.id)
+
+      for prev <- [child.id, -1, first.id] do
+        set(first, re_call_id: prev)
+        assert Hub.Conversation.root(child.id) == first.id
+        assert %{messages: [head, tail]} = Hub.Conversation.read(child, "me")
+        refute Map.has_key?(head, :re)
+        assert tail.call_id == child.id
+      end
+
+      assert Hub.Conversation.root(stranger.id) == stranger.id
+      assert %{messages: [only]} = Hub.Conversation.read(call(stranger.id), "other")
+      refute Map.has_key?(only, :re)
+    end
+
+    test "the recipient sees waiting markers until inbox takes each request, line and answer" do
+      me = attach("me")
+      w = attach("w")
+      c = ask!(body: "private request")
+
+      {:ok, [line]} =
+        Hub.say(%{from: Map.put(@me, :via, "session"), body: "private line", re_call_id: c.id}, [
+          "w"
+        ])
+
+      assert Hub.frame_line(line) =~ ~s("thread":#{c.id})
+      refute Hub.frame_line(%{line | re_call_id: nil}) =~ ~s("thread":)
+      assert {root, [pending, unseen]} = thread(w, line.id)
+      assert root == c.id
+      refute Map.has_key?(pending, "request")
+      refute Map.has_key?(unseen, "line")
+      assert pending["waiting"] == "request not taken yet"
+      assert unseen["waiting"] == "line not taken yet"
+      assert is_nil(call(c.id).delivered_at)
+      assert events(line.id, "line_shown") == []
+
+      assert {^root, [%{"request" => "private request"}, %{"line" => "private line"}]} =
+               thread(me, c.id)
+
+      {box, false} = call_tool(w, "inbox", %{})
+      assert [%{"thread" => ^root, "text" => "private line"}] = JSON.decode!(box)["lines"]
+      assert {:ok, _} = Hub.answer(c.id, "w", "private answer", dispatch: :none)
+
+      assert {^root, [%{"answer" => "private answer"}, %{"line" => "private line"}]} =
+               thread(w, c.id)
+
+      assert {^root, [answered, _]} = thread(me, c.id)
+      assert answered["waiting"] == "answer not taken yet"
+      refute Map.has_key?(answered, "answer")
+
+      assert {"thread must be true or false", true} =
+               call_tool(me, "status", %{"call_id" => c.id, "thread" => "true"})
+
+      assert is_nil(call(c.id).answer_delivered_at)
+      {box, false} = call_tool(me, "inbox", %{})
+      assert box =~ "private answer"
+      assert {^root, [%{"answer" => "private answer", "answered_at" => at}, _]} = thread(me, c.id)
+      assert is_binary(at)
+
+      # null is an argument left out
+      assert {plain, false} =
+               call_tool(me, "status", %{"call_id" => c.id, "thread" => nil})
+
+      refute JSON.decode!(plain)["messages"]
+    end
+
+    test "a caller's withdrawal reason waits for the callee to receive the cancellation" do
+      w = attach("w")
+      c = delivered(ask!())
+      assert {:ok, _} = Hub.cancel(c.id, "me", "private reason")
+      assert {_, [before]} = thread(w, c.id)
+      assert before["waiting"] == "cancellation not taken yet"
+      refute Map.has_key?(before, "answer")
+      assert events(c.id, "cancel_shown") == []
+      {box, false} = call_tool(w, "inbox", %{})
+      assert [_] = JSON.decode!(box)["cancelled"]
+      assert {_, [%{"answer" => "private reason"}]} = thread(w, c.id)
+    end
+
+    test "an answer the hub dropped for an ended session is not shown to the name's next one" do
+      c = delivered(ask!())
+      assert {:ok, _} = Hub.answer(c.id, "w", "private answer", dispatch: :none)
+      set(c, answer_delivered_at: DateTime.utc_now())
+      Hub.log(c.id, "answer_dropped", %{kind: "hub", principal: "hub"}, "ended")
+      assert {_, [mine]} = thread(attach("me"), c.id)
+      refute Map.has_key?(mine, "answer")
+      assert mine["not_shown"] =~ "had ended"
+      assert {_, [%{"answer" => "private answer"}]} = thread(attach("w"), c.id)
+    end
+
+    test "every member of a very long thread names the same first message" do
+      first = ask!()
+      now = DateTime.utc_now()
+
+      row = %{
+        from_name: "me",
+        from_kind: "session",
+        to_name: "w",
+        to_kind: "session",
+        status: "said",
+        body: "line",
+        deadline_at: first.deadline_at,
+        inserted_at: now,
+        updated_at: now
+      }
+
+      last = first.id + 4_200
+      rows = for id <- (first.id + 1)..last, do: Map.merge(row, %{id: id, re_call_id: id - 1})
+      for some <- Enum.chunk_every(rows, 500), do: Hub.repo().insert_all(Call, some)
+
+      assert Hub.Conversation.root(last) == first.id
+
+      for id <- [first.id, last] do
+        assert %{thread: root, omitted: 4_101, messages: messages} =
+                 Hub.Conversation.read(call(id), "me")
+
+        assert root == first.id and List.last(messages).call_id == last
+      end
+    end
+
+    test "only the newest hundred survive, and both text fields end at complete characters" do
+      first = ask!()
+      long = "x\0" <> String.duplicate("😀", 500)
+
+      ids =
+        for _ <- 1..102 do
+          c =
+            Hub.repo().insert!(%Call{
+              from_name: "me",
+              from_kind: "session",
+              to_name: "w",
+              to_kind: "session",
+              status: "answered",
+              body: long,
+              answer: long,
+              answer_delivered_at: DateTime.utc_now(),
+              re_call_id: first.id,
+              deadline_at: first.deadline_at
+            })
+
+          c.id
+        end
+
+      {view, queries} = Hub.Test.QueryPlans.capture(fn -> Hub.Conversation.read(first, "me") end)
+      assert Hub.Test.QueryPlans.full_scans(queries) == []
+
+      assert Enum.any?(
+               Enum.flat_map(queries, &Hub.Test.QueryPlans.plan/1),
+               &(&1 =~ "hub_calls_re_call_id_index")
+             )
+
+      assert %{omitted: 3, messages: messages} = view
+      assert Enum.map(messages, & &1.call_id) == Enum.drop(ids, 2)
+
+      for text <- [hd(messages).request, hd(messages).answer] do
+        assert text == "x\0" <> String.duplicate("😀", 127) <> "… [shortened]"
+      end
+    end
+
+    test "requires one call and cannot wait or return a timeline" do
+      me = attach("me")
+      id = ask!().id
+
+      for args <- [
+            %{},
+            %{"call_id" => id, "timeline" => true},
+            %{"call_id" => id, "wait_seconds" => 1}
+          ] do
+        assert {why, true} = call_tool(me, "status", Map.put(args, "thread", true))
+        assert why =~ "thread"
+      end
+    end
+  end
+
   describe "--re N: a follow-up" do
     test "of an answered call: goes to its callee (to left out), names it, changes nothing on N" do
       n = ask!(body: "N-ONLY-TEXT")

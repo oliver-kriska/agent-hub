@@ -22,7 +22,8 @@ defmodule Hub.Setup.AllowTest do
   # says to read `inbox` on `other_mail`. The inbox description now shows how to wait
   # for new mail instead of polling. Re-pinned by say-if-idle: `tell` gained `if_idle`.
   # Person discovery: `agents`, `ask`, `whoami` and the instructions point to live routes.
-  @texts_sha256 "06f8b6ff4d7c875949f41ff1d1e07551bf3d2b27bb366ab9e1889c319085d4e6"
+  # Linked conversations: `status` gained the read-only `thread` option.
+  @texts_sha256 "34fdfeeeccb1857380fb835435d577fd1cf53701a9aed071ba6cef6340c226e3"
 
   setup %{tmp_dir: tmp} do
     home = Path.join(tmp, "home")

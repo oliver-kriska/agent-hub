@@ -1464,6 +1464,10 @@ defmodule Hub.Tools do
   # Without a call id: your own open calls, newest first. A caller whose `ask` still waits
   # (the number comes with its result) finds the call here, to `cancel` or `note` it. Also
   # what you owe and which of your calls look stuck (`owed/3`), read-only.
+  # A malformed thread request must not fall through to a plain read that takes an answer.
+  def handle("status", %{"thread" => thread}, _ep) when thread not in [nil, true, false],
+    do: {:reply, "thread must be true or false", true}
+
   def handle("status", %{"wait_seconds" => seconds} = args, ep) when not is_nil(seconds) do
     cond do
       int(seconds) == 0 ->
@@ -1475,6 +1479,9 @@ defmodule Hub.Tools do
       args["timeline"] == true ->
         {:reply, "status with wait_seconds cannot show a timeline", true}
 
+      args["thread"] == true ->
+        {:reply, "status with wait_seconds cannot show a thread", true}
+
       not is_integer(int(seconds)) or int(seconds) < 0 ->
         {:reply, "wait_seconds must be a non-negative whole number of seconds", true}
 
@@ -1485,8 +1492,14 @@ defmodule Hub.Tools do
 
   def handle("status", args, ep) do
     cond do
+      args["thread"] == true and args["timeline"] == true ->
+        {:reply, "status takes either thread or timeline", true}
+
       args["call_id"] not in [nil, ""] ->
         call_status(args, ep)
+
+      args["thread"] == true ->
+        {:reply, "thread needs a call_id", true}
 
       args["timeline"] == true ->
         {:reply, "timeline needs a call_id", true}
@@ -1539,8 +1552,33 @@ defmodule Hub.Tools do
   # then one result that says to read `inbox`; never an empty return on a timer (every return
   # is a model step). The connection holds it (`Hub.Conn`): it checks at once, at each offer
   # to the name, when the wake cap frees, and every `@listen_poll_ms` for what no offer brings.
+  #
+  # With `events: true` an MCP client holds it for its event stream, whatever the harness: the
+  # result names what waits (`Hub.wake_items/1`), and it wakes only a session that nothing else
+  # listens for (`Hub.events_wake/3`). A line reaches a held `listen` by its own look alone, so
+  # this one looks more often.
+  @events_poll_ms 5_000
   def handle("listen", _, %Endpoint{harness: "person"}),
     do: {:reply, "a person reads with inbox or asked, without a listener", true}
+
+  def handle("listen", %{"events" => true}, ep) do
+    number = Hub.Numbers.of(ep)
+
+    cond do
+      not is_binary(number) ->
+        {:reply,
+         "events need a session number: the hub cannot tell which session this connection " <>
+           "belongs to. Use `inbox` with wait_seconds instead.", true}
+
+      Hub.Numbers.child?(number) ->
+        {:reply, "events go to a session, not to its subagents", true}
+
+      true ->
+        poll = Keyword.get(Hub.config(), :listen_poll_ms, @listen_poll_ms)
+        poll = min(poll, @events_poll_ms)
+        {:wait, %{type: :listen, number: number, poll: poll, events: true}, poll, []}
+    end
+  end
 
   def handle("listen", args, ep) do
     poll = Keyword.get(Hub.config(), :listen_poll_ms, @listen_poll_ms)
@@ -2064,9 +2102,13 @@ defmodule Hub.Tools do
   defp call_status(args, ep, reason \\ :plain) do
     id = int(args["call_id"])
     timeline? = args["timeline"] == true
+    thread? = args["thread"] == true
     mailbox? = ep.harness == "person" and args["mailbox"] == true
 
     case Hub.call_id?(id) && Hub.repo().get(Call, id) do
+      %Call{from_name: from, to_name: to} = c when ep.name in [from, to] and thread? ->
+        {:reply, Jason.encode!(Hub.Conversation.read(c, ep.name)), false}
+
       %Call{from_name: from, to_name: to} = c when ep.name in [from, to] and timeline? ->
         if c.status in Call.closed_statuses(), do: Hub.Presence.forget_status(id)
         {:reply, Jason.encode!(%{call_id: id, timeline: Hub.Timeline.read(c)}), false}
@@ -3186,7 +3228,7 @@ defmodule Hub.Tools do
         text: c.body
       }
       # the call it is about, sent by either side
-      |> maybe_put(:re, c.re_call_id)
+      |> Map.merge(Hub.re_meta(c))
 
     view = if c.quiet, do: Map.put(view, :quiet, true), else: view
     if c.if_idle, do: Map.put(view, :if_idle, true), else: view

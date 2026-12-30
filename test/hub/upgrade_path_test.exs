@@ -187,19 +187,21 @@ defmodule Hub.UpgradePathTest do
   # as it is here, and with its module name read as the shipped prefix's.
   @hub_exs {"20261112000000_hub.exs", "054db1db99f1a1f4", "a3fa6aaa95e0babc"}
 
-  test "this tree's migrations are the fixture's but for the module prefix, hub.exs without its alters of chief's tables" do
+  test "the 18 retained migrations match the fixture but for the module prefix and hub.exs's alters of chief's tables" do
     dir = Ecto.Migrator.migrations_path(Hub.Repo)
     {hub_exs, as_is, as_shipped} = @hub_exs
 
     files = dir |> Path.join("*.exs") |> Path.wildcard() |> Enum.map(&Path.basename/1)
-    assert length(files) == 18
+    fixture = File.ls!(@before_extraction)
+    retained = Enum.filter(files, &(&1 in fixture))
+    assert length(retained) == 18
 
     for file <- files do
       assert File.read!(Path.join(dir, file)) =~ ~r/^defmodule Hub\.Repo\.Migrations\.\w+ do$/m,
              file
     end
 
-    for file <- files, file != hub_exs do
+    for file <- retained, file != hub_exs do
       assert code_hash(Path.join(dir, file)) == code_hash(Path.join(@before_extraction, file)),
              file
     end

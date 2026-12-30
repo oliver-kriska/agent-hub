@@ -643,6 +643,22 @@ defmodule Hub.Numbers do
 
   def unwoke(_number, _token), do: :ok
 
+  @doc """
+  `items` of a wake of `number` were not carried out: they count as new again, also when a later
+  wake was recorded meanwhile (`unwoke/2` undoes the last one alone).
+  """
+  def unwoke_items(number, items) when is_binary(number) and is_list(items) do
+    # memory first, as in `unwoke/2`
+    with [{key, ids, _before, at}] <- lookup({:woke, number}) do
+      :ets.insert(@table, {key, ids -- items, {ids -- items, nil}, at})
+      store_woke(number, ids -- items, at)
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
+  end
+
   # an Antigravity conversation id as `agy` makes them: only those get a hook mark
   @conversation ~r/\Aantigravity:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i
   # how long a check stands, passed or failed: no new one for that conversation and process

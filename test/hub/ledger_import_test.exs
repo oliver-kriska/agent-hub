@@ -6,7 +6,7 @@ defmodule Hub.LedgerImportTest do
   # listening socket stands in for one).
   # The old database is what a released chief makes: all 32 migrations of
   # test/fixtures/migrations_before_extraction, chief proper's 14 retired ones included. One
-  # test has a database of this build's 18 only. The migrations are compiled once more for the
+  # test has a database of this build's migrations only. They are compiled once more for the
   # template databases: not async (the compiler option is global; Hub.ReleaseMigrateTest does
   # the same).
   use ExUnit.Case, async: false
@@ -35,9 +35,9 @@ defmodule Hub.LedgerImportTest do
     File.mkdir_p!(root)
     File.chmod!(root, 0o700)
     template = Path.join(root, "template.db")
-    template18 = Path.join(root, "template18.db")
+    current = Path.join(root, "current.db")
 
-    for {db, migrations} <- [{template, @before_extraction}, {template18, nil}] do
+    for {db, migrations} <- [{template, @before_extraction}, {current, nil}] do
       with_repo(db, fn pid ->
         if migrations,
           do:
@@ -51,7 +51,7 @@ defmodule Hub.LedgerImportTest do
 
     Code.compiler_options(ignore_module_conflict: previous)
     on_exit(fn -> File.rm_rf!(root) end)
-    %{root: root, template: template, template18: template18}
+    %{root: root, template: template, current: current}
   end
 
   setup %{root: root, template: template} do
@@ -245,7 +245,7 @@ defmodule Hub.LedgerImportTest do
   end
 
   test "copies the database, the secrets and the held items, and leaves the old folder as it was",
-       %{old: old, new: new, home: home, opts: opts, template18: template18} do
+       %{old: old, new: new, home: home, opts: opts, current: current} do
     before = snapshot(old)
     assert {:ok, lines} = LedgerImport.run(old, opts)
     assert snapshot(old) == before
@@ -262,7 +262,7 @@ defmodule Hub.LedgerImportTest do
     # a released chief's database, normalized: chief proper's retired migrations and tables
     # are out, its versions are this build's
     assert rows(db, "SELECT version FROM schema_migrations ORDER BY version") ==
-             rows(template18, "SELECT version FROM schema_migrations ORDER BY version")
+             rows(current, "SELECT version FROM schema_migrations ORDER BY version")
 
     assert rows(db, "SELECT count(*) FROM sqlite_master WHERE name = 'agents'") == [[0]]
 
@@ -321,9 +321,9 @@ defmodule Hub.LedgerImportTest do
 
     assert text =~
              "            normalized on the copy, before anything is replaced: chief proper's " <>
-               "tables, its 14 retired migration(s) and its Oban jobs come out; this build has " <>
-               "no migration it lacks; then it must be a new database of this build plus the " <>
-               "hub's rows, or nothing is replaced\n" <>
+               "tables, its 14 retired migration(s) and its Oban jobs come out; 1 migration(s) " <>
+               "of this build run; then it must be a new database of this build plus the hub's " <>
+               "rows, or nothing is replaced\n" <>
                "            no copy from before those migrations is kept: the old folder, as " <>
                "it was, is then the only one\n"
 
@@ -353,7 +353,7 @@ defmodule Hub.LedgerImportTest do
 
     assert text =~
              "; retired migration versions removed: 14; Oban jobs of chief's queues removed: 0; " <>
-               "migrations of this build run: 0\n"
+               "migrations of this build run: 1\n"
 
     # no call or endpoint names chief's agents
     refute text =~ "of the kind agent"
@@ -382,10 +382,10 @@ defmodule Hub.LedgerImportTest do
     end)
   end
 
-  test "a database of this build's 18 migrations only imports as well",
-       %{old: old, new: new, opts: opts, template18: template18} do
+  test "a database of this build's migrations only imports as well",
+       %{old: old, new: new, opts: opts, current: current} do
     db = Path.join(old, "chief.db")
-    File.cp!(template18, db)
+    File.cp!(current, db)
 
     sql!(db, [
       "INSERT INTO hub_endpoints (name, kind, inserted_at, updated_at) VALUES " <>
@@ -394,7 +394,7 @@ defmodule Hub.LedgerImportTest do
 
     assert {:ok, lines} = LedgerImport.run(old, opts)
     text = Enum.join(lines, "\n")
-    assert text =~ "0 calls, 1 endpoints, 18 migrations)"
+    assert text =~ "0 calls, 1 endpoints, 19 migrations)"
 
     assert text =~
              "normalized on the copy, before anything is replaced: this build has no migration " <>
@@ -404,14 +404,12 @@ defmodule Hub.LedgerImportTest do
     assert rows(Path.join(new, "chief.db"), "SELECT name FROM hub_endpoints") == [["erin"]]
   end
 
-  test "an old database without this build's newest migration: the import runs it",
-       %{base: base, new: new, opts: opts, template18: template18} do
-    newest = List.last(Normalize.versions([Ecto.Migrator.migrations_path(Hub.Repo)]))
+  test "an old database without the fixture's last migration: the import runs it and later ones",
+       %{base: base, new: new, opts: opts, current: current} do
     fixture = Normalize.versions([@before_extraction])
-    assert newest == List.last(fixture)
-    before = fixture |> Enum.filter(&(&1 < newest)) |> List.last()
+    assert List.last(fixture) == 20_261_211_090_000
+    before = Enum.at(fixture, -2)
 
-    # the fixture's migrations up to the one before this build's newest
     template = Path.join(base, "template31.db")
     previous = Code.compiler_options()[:ignore_module_conflict]
     Code.compiler_options(ignore_module_conflict: true)
@@ -438,13 +436,13 @@ defmodule Hub.LedgerImportTest do
     assert {:ok, lines} = LedgerImport.run(old, opts)
     text = Enum.join(lines, "\n")
     assert text =~ "1 calls, 1 endpoints, 31 migrations)"
-    assert text =~ "1 migration(s) of this build run"
-    assert Enum.any?(lines, &String.ends_with?(&1, "; migrations of this build run: 1"))
+    assert text =~ "2 migration(s) of this build run"
+    assert Enum.any?(lines, &String.ends_with?(&1, "; migrations of this build run: 2"))
 
     db = Path.join(new, "chief.db")
 
     assert rows(db, "SELECT version FROM schema_migrations ORDER BY version") ==
-             rows(template18, "SELECT version FROM schema_migrations ORDER BY version")
+             rows(current, "SELECT version FROM schema_migrations ORDER BY version")
 
     assert rows(db, "SELECT from_name, to_name, body FROM hub_calls") == [
              ["alice", "bob", "hello"]
@@ -466,9 +464,9 @@ defmodule Hub.LedgerImportTest do
   end
 
   test "a normalization that fails part way: the import's own words, not Normalize's advice",
-       %{old: old, new: new, opts: opts, template18: template18} do
+       %{old: old, new: new, opts: opts, current: current} do
     db = Path.join(old, "chief.db")
-    File.cp!(template18, db)
+    File.cp!(current, db)
 
     # two of chief's tables that refer to each other: neither can be dropped first
     sql!(db, [
@@ -1460,14 +1458,14 @@ defmodule Hub.LedgerImportTest do
     end
 
     test "when a database appears in the target after the plan: nothing is replaced",
-         %{old: old, new: new, opts: opts, template18: template18} do
+         %{old: old, new: new, opts: opts, current: current} do
       plan = LedgerImport.plan(old, opts)
       assert plan.refusals == []
 
       db = Path.join(new, "chief.db")
       File.mkdir_p!(new)
       File.chmod!(new, 0o700)
-      File.cp!(template18, db)
+      File.cp!(current, db)
 
       sql!(db, [
         "INSERT INTO hub_endpoints (name, kind, inserted_at, updated_at) VALUES " <>
@@ -1588,7 +1586,7 @@ defmodule Hub.LedgerImportTest do
     # home is the throwaway one; Erlang, Elixir, MIX_HOME and HEX_HOME are this VM's.
     @tag timeout: 300_000
     test "runs in a VM of its own with the app not started; the calls are in the target",
-         %{old: old, base: base, home: home, template18: template18} do
+         %{old: old, base: base, home: home, current: current} do
       script = ~S"""
       db = Hub.Repo.config()[:database]
       {:ok, conn} = Exqlite.Sqlite3.open(db)
@@ -1650,7 +1648,7 @@ defmodule Hub.LedgerImportTest do
       assert target =~ ~r{\A/tmp/hub-test-\d+/hub\.db\z}
       refute target == Hub.Repo.config()[:database]
       assert out =~ ~s(\nCALLS [["alice", "bob", "hello"]]\n)
-      versions = rows(template18, "SELECT version FROM schema_migrations ORDER BY version")
+      versions = rows(current, "SELECT version FROM schema_migrations ORDER BY version")
       assert out =~ "\nVERSIONS #{inspect(versions)}\n"
       assert out =~ "\nAGENTS [[0]]\n"
       assert snapshot(old) == before

@@ -522,6 +522,8 @@ defmodule Hub.Conn do
          # `{:offer, from, how, meta, woke, deadline}` or `{:batch, batch, how}` (taken at its `ack` line,
          # let go by `unconfirmed/1` when the connection ends first)
          acks: %{},
+         # the last ring of an event stream, until its client listens again (`events_check/3`)
+         rung: nil,
          # quiet lines written with an item in `acks`, by its ref: shown at its ack
          along: %{},
          # answers a wait of an `ask` or `await` here was given, by call id with its ref: the
@@ -542,6 +544,7 @@ defmodule Hub.Conn do
 
   def terminate(_reason, state) do
     unconfirmed(state)
+    not_rung(state)
 
     case state do
       %{mode: :attached, read_only: false, ep: %{number_key: key}} when is_binary(key) ->
@@ -1416,11 +1419,15 @@ defmodule Hub.Conn do
   # nothing new, or a busy database, for the next offer or its own timer.
   defp listen_check(state, ref) do
     case state.waits do
-      %{^ref => %{type: :listen, number: number} = wait} ->
+      %{^ref => %{type: :listen, events: true} = wait} ->
+        events_check(state, ref, follow_session(wait, ref, state.ep))
+
+      %{^ref => %{type: :listen} = wait} ->
         # A confirmation is good for just this check, never for an arrival after a
         # cap timer, an inbox read or a change of chats.
         {confirm, wait} = Map.pop(wait, :confirm)
         state = put_in(state.waits[ref], wait)
+        number = wait.number
 
         case db_safely("listen", fn ->
                case number do
@@ -1461,6 +1468,84 @@ defmodule Hub.Conn do
 
       _ ->
         state
+    end
+  end
+
+  # The same for a client's event stream (`Hub.events_wake/3`). Its `rung` is kept until the
+  # client holds the next `listen`, which says that it wrote the event: a cancel that crosses
+  # the ring, or a connection that ends before, gives it back.
+  defp events_check(state, ref, %{number: nil} = wait), do: put_in(state.waits[ref], wait)
+
+  defp events_check(state, ref, %{number: number} = wait) do
+    name = state.ep.name
+    state = put_in(state.waits[ref], wait)
+
+    case db_safely("listen", fn -> Hub.events_wake(name, number, wait[:seen] || %{}) end) do
+      %{wake: true} = woke ->
+        extra = Map.put(woke_items(woke), "woke", true)
+        rung = %{ref: ref, name: name, number: number, undo: woke.undo, items: woke.items}
+
+        # the session may have changed while this read
+        if session_number(state.ep) == number do
+          stop_timers(wait)
+          state = listen_done(state, ref, wait)
+          text = Hub.Tools.listen_text(woke[:notice])
+
+          if result(state.sock, ref, text, false, extra) == :ok,
+            do: %{state | rung: rung},
+            else: not_rung(%{state | rung: rung})
+        else
+          send(self(), {:listen_check, ref})
+          not_rung(%{state | rung: rung})
+        end
+
+      %{wake: false, why: {:capped, free_in}} = held ->
+        state |> put_in([:waits, ref, :seen], held.seen) |> cap_timer(ref, free_in)
+
+      %{wake: false, why: :settling} = held ->
+        Process.send_after(self(), {:listen_check, ref}, held.settle)
+        put_in(state.waits[ref][:seen], held.seen)
+
+      _ ->
+        put_in(state.waits[ref], Map.delete(wait, :seen))
+    end
+  end
+
+  defp not_rung(%{rung: %{} = rung} = state) do
+    Hub.events_unused(rung.name, rung.number, rung.undo, rung.items)
+    %{state | rung: nil}
+  end
+
+  defp not_rung(state), do: state
+
+  # An event stream outlives a change of its session's number (a resume, `/clear` where the
+  # client keeps the stream): it listens for the number the connection counts as now, and for
+  # none while it counts as none, or as a subagent's.
+  defp follow_session(%{number: old} = wait, ref, ep) do
+    case session_number(ep) do
+      ^old ->
+        wait
+
+      number ->
+        if old, do: Hub.Presence.done_listening(old, ref)
+        held = {System.unique_integer([:monotonic]), ref}
+        if number, do: Hub.Presence.listening_for(number, held)
+        wait |> Map.delete(:seen) |> Map.put(:number, number)
+    end
+  end
+
+  defp session_number(ep) do
+    number = Hub.Numbers.of(ep)
+    if is_binary(number) and not Hub.Numbers.child?(number), do: number
+  end
+
+  # What waits. Naming it must not cost the ring: a database busy now leaves the event without
+  # items, and `inbox` has them all.
+  defp woke_items(%{items: ids}) do
+    case db_safely("listen", fn -> Hub.wake_items(ids) end) do
+      {items, 0} -> %{"items" => items}
+      {items, more} -> %{"items" => items, "more" => more}
+      _ -> %{"items" => []}
     end
   end
 
@@ -1709,6 +1794,7 @@ defmodule Hub.Conn do
       end
 
     batch = Map.put(batch, :offers, Timeline.batch(batch, via, true))
+    Hub.Presence.handing(state.ep.name, ref, Hub.config()[:result_ack_ms] || @result_ack_ms)
     put_in(state.acks[ref], {:batch, batch, how})
   end
 
@@ -1833,6 +1919,7 @@ defmodule Hub.Conn do
         along_acked(state, ref, taken?, msg["shown"])
 
       {{:batch, batch, how}, acks} ->
+        Hub.Presence.handed(state.ep.name, ref)
         at = DateTime.utc_now()
         shown = shown_only(batch, msg["shown"])
         taken(shown, how)
@@ -1866,7 +1953,9 @@ defmodule Hub.Conn do
     if wait[:type] in [:any, :listen], do: Hub.Presence.done_waiting(state.ep.name, ref)
     if wait[:type] == :any, do: wait_ended(state, wait, "cancelled")
     if wait[:type] == :listen, do: Hub.Presence.done_listening(wait.number, ref)
+    state = if match?(%{rung: %{ref: ^ref}}, state), do: not_rung(state), else: state
     {held, acks} = Map.split(state.acks, [ref])
+    if held != %{}, do: Hub.Presence.handed(state.ep.name, ref)
     unconfirmed(%{state | acks: held})
     state = %{state | waits: waits, acks: acks}
     release_held(if(wait, do: %{ref => wait}, else: %{}), held, state)
@@ -2115,6 +2204,8 @@ defmodule Hub.Conn do
           end
 
         if wait.type == :listen, do: listen_start(wait.number, ref, state.ep)
+        # an event stream that listens again wrote its last event
+        state = if wait[:events], do: %{state | rung: nil}, else: state
         {capped, wait} = Map.pop(wait, :capped)
         {contended, wait} = Map.pop(wait, :contended)
         state = %{state | waits: Map.put(state.waits, ref, Map.put(wait, :timer, timer))}
@@ -2822,6 +2913,8 @@ defmodule Hub.Conn do
         "say_re" => true,
         "answer_also" => true,
         "status_wait" => true,
+        # `status` takes `thread`: an older hub would ignore it and hand over a waiting answer
+        "status_thread" => true,
         # an `inbox` that waits may say `front` (`Hub.Presence.front/2`): without this, a
         # client whose session's hook listens lists the inbox and does not wait, as an older
         # hub would hand the same item to both

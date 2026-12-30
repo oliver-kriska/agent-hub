@@ -49,9 +49,11 @@
 #                         with next_after, the cursor for the next read, after the rules text)
 #   hub.exs channels [--json]   (for people: every channel with a post, its last post and posts
 #                         in the last day; read-only, takes no name)
-#   hub.exs [--as NAME] cancel CALL_ID | status CALL_ID [--wait SECONDS | --timeline] [--json]
-#                         (--json shows the last 20 progress lines; a terminal shows the latest,
-#                         or all 20 on a person's page. A pipe gives JSON.)
+#   hub.exs [--as NAME] cancel CALL_ID | status CALL_ID [--wait SECONDS | --timeline | --thread] [--json]
+#                         (plain status: --json or a pipe shows the last 20 progress lines;
+#                         a terminal shows the latest, or all 20 on a person's page.)
+#                         (--thread: linked asks and lines, without taking mail; --timeline:
+#                         one call's delivery history. Both print text unless given --json.)
 #                         (--wait: 1 to 600 seconds for an outcome, a hold starting or ending,
 #                         a delivery notice or other mail; 0 is plain status. For this call,
 #                         notice is "undelivered" if it hasn't arrived or "not_running" if
@@ -76,7 +78,7 @@
 #                         in new Slack threads: off, all or comma-separated local Hub names)
 #   hub.exs person slack check [CALL_ID]   (show bridge or call status in a plain terminal)
 #   hub.exs person slack off   (disable the bridge from a plain terminal)
-#   hub.exs mcp [--as NAME] [--harness claude|amp|codex|…] [--push] [--description TEXT]
+#   hub.exs mcp [--as NAME] [--harness claude|amp|codex|…] [--push | --events] [--description TEXT]
 #   hub.exs tail ['#CHANNEL'] [-n N] [--after EVENT_ID] [--no-follow] [--name NAME] [--call ID]
 #                         [--channel CHANNEL] [--full] [--json]
 #                         (for people: reads along what agents say through the hub, one line per
@@ -231,7 +233,7 @@ defmodule HubCli do
     # stats
     days: :integer, older: :integer, attempts: :integer, by: :string, share: :boolean,
     retry_for: :integer, deadline: :string,
-    push: :boolean, description: :string, socket: :string, takeover: :boolean,
+    push: :boolean, events: :boolean, description: :string, socket: :string, takeover: :boolean,
     # Antigravity: the server offers `listen`, the Stop hook may say to call it
     listen: :boolean,
     # wait-hook: run after a tool call, arms only with the session's mark there (`HubRearm`)
@@ -240,7 +242,7 @@ defmodule HubCli do
     # tail
     lines: :integer, after: :integer, follow: :boolean, name: :string, call: :integer,
     interval: :integer, once: :boolean,
-    channel: :string, full: :boolean, json: :boolean, all: :boolean, timeline: :boolean,
+    channel: :string, full: :boolean, json: :boolean, all: :boolean, timeline: :boolean, thread: :boolean,
     # `agents --block ID`: the names with a session from that Rex pane (`HubBlock`)
     block: :string,
     # export (since also starts the stats window)
@@ -315,6 +317,7 @@ defmodule HubCli do
         bad_usage("unknown or malformed option(s): " <> Enum.map_join(invalid, ", ", &invalid_text/1) <>
                     Enum.map_join(invalid, &option_hint/1) <> "; text that starts with - goes after --")
       why = args_error(args, opts) -> bad_usage(why)
+      opts[:events] != nil and args != ["mcp"] -> bad_usage("--events is an option of mcp only")
       (opts[:interval] != nil or opts[:once] != nil) and args != ["watch"] ->
         bad_usage("--interval and --once are options of watch only")
       opts[:interval] != nil and opts[:interval] not in 1..4_294_967 ->
@@ -328,6 +331,10 @@ defmodule HubCli do
       args == ["asked"] and opts[:takeover] == true -> bad_usage("asked is read-only; it cannot take over a name")
       opts[:timeline] == true and not match?(["status", _], args) ->
         bad_usage("--timeline needs status CALL_ID")
+      opts[:thread] == true and not match?(["status", _], args) ->
+        bad_usage("--thread needs status CALL_ID")
+      opts[:thread] == true and (opts[:timeline] == true or opts[:wait] not in [nil, 0]) ->
+        bad_usage("use status --thread separately from --timeline and --wait")
       opts[:wait] not in [nil, 0] and args == ["status"] ->
         bad_usage("status --wait needs a CALL_ID")
       opts[:wait] not in [nil, 0] and opts[:timeline] == true ->
@@ -1151,7 +1158,7 @@ defmodule HubCli do
         ["channel", channel] -> {"channel", %{"channel" => channel, "after" => opts[:after], "last" => opts[:lines]}}
         ["cancel", id] -> {"cancel", %{"call_id" => id}}
         ["asked"] -> {"asked", %{}}
-        ["status", id] -> {"status", %{"call_id" => id, "timeline" => opts[:timeline], "wait_seconds" => opts[:wait]}}
+        ["status", id] -> {"status", %{"call_id" => id, "timeline" => opts[:timeline], "thread" => opts[:thread], "wait_seconds" => opts[:wait]}}
         ["status"] -> {"status", %{"overdue_minutes" => opts[:overdue]}}
       end
 
@@ -1224,7 +1231,8 @@ defmodule HubCli do
               a: Map.merge(a, %{takeover: false, quiet: true, bound_only: true}),
               until: System.monotonic_time(:millisecond) + min(opts[:wait], 600) * 1000}
 
-    page? = Process.get({__MODULE__, :person}) == true and opts[:json] != true and opts[:timeline] != true and
+    ordinary? = opts[:json] != true and opts[:timeline] != true and opts[:thread] != true
+    page? = Process.get({__MODULE__, :person}) == true and ordinary? and
               (tool in ~w(inbox answer) or (tool == "status" and is_binary(targs["call_id"]))) and Tail.tty?()
     targs = if page? and tool != "answer", do: Map.put(targs, "mailbox", true), else: targs
 
@@ -1237,6 +1245,7 @@ defmodule HubCli do
 
     text = older_hub(tool, text, error?, socket)
     text = if opts[:timeline] == true and not error?, do: timeline(text, opts[:json]), else: text
+    text = if opts[:thread] == true and not error?, do: thread(text, opts[:json]), else: text
 
     # --block: only the names with a session from that pane; none, one line and exit 1, so a
     # script tells a miss from a match by the code
@@ -1259,7 +1268,7 @@ defmodule HubCli do
       cond do
         page? and not error? ->
           OwedList.mailbox(text, name, mail_command(name, opts), tool)
-        tool == "status" and opts[:timeline] != true and not error? and opts[:json] != true and Tail.tty?() ->
+        tool == "status" and ordinary? and not error? and Tail.tty?() ->
           OwedList.text(text) || text
         tool == "asked" and not error? and opts[:json] != true and Tail.tty?() ->
           OwedList.asked(text, mail_command(name, opts))
@@ -1280,7 +1289,35 @@ defmodule HubCli do
 
   defp mail_command(name, opts), do: if(opts[:socket], do: own_command(name, opts), else: "hub --as #{sh_quote(name)}")
 
-  # Older hubs ignore an unknown argument and send the whole call, including its text.
+  defp thread(text, json?) do
+    case JSON.decode(text) do
+      {:ok, %{"call_id" => _, "thread" => root, "messages" => messages} = view} when is_integer(root) and is_list(messages) ->
+        if json? do
+          text
+        else
+          omitted = if view["omitted"] > 0, do: "\nOlder messages omitted: #{view["omitted"]}.", else: ""
+          "Thread #{root}. #{view["note"]}#{omitted}\n\n" <> Enum.map_join(messages, "\n\n", &thread_message/1)
+        end
+
+      _ -> die("the hub's answer is not a thread")
+    end
+  end
+
+  defp thread_message(m) do
+    link = cond do
+      m["replaces"] -> ", replaces #{m["re"]}"
+      m["re"] -> ", re #{m["re"]}"
+      true -> ""
+    end
+    ["#{m["at"]}  #{m["kind"]} #{m["call_id"]}  #{m["from"]} to #{m["to"]} (#{m["status"]}#{link})",
+     if(m["request"] || m["line"], do: "", else: "\n"),
+     HubExport.fenced(terminal(m["request"] || m["line"])),
+     if(m["answer"], do: ["#{if m["status"] == "cancelled", do: "Cancelled", else: "Answer"} at #{m["answered_at"]}", HubExport.fenced(terminal(m["answer"]))], else: ""),
+     m["waiting"] || m["not_shown"] || ""]
+    |> IO.iodata_to_binary()
+    |> String.trim_trailing()
+  end
+
   defp timeline(text, json?) do
     case JSON.decode(text) do
       {:ok, %{"call_id" => id, "timeline" => steps}} when is_list(steps) ->
@@ -1403,6 +1440,14 @@ defmodule HubCli do
       do:
         "the running hub is a build that answers one call at a time (no also), so nothing was sent. Answer " <>
           "each call by itself; restarting or upgrading the hub is your user's step, not yours"
+  end
+
+  # an older hub ignores `thread`: its plain status would take a waiting answer, unseen here
+  def re_refusal("status", %{"thread" => thread} = args) when thread not in [nil, false] do
+    if Process.get({__MODULE__, :hub_status_thread}) == true,
+      do: re_refusal("status", Map.delete(args, "thread")),
+      else:
+        "the running hub does not support status --thread (thread), so nothing was asked; ask your user to upgrade the hub"
   end
 
   def re_refusal("status", %{"wait_seconds" => seconds}) when seconds not in [nil, 0, "0"] do
@@ -2136,6 +2181,7 @@ defmodule HubCli do
         Process.put({__MODULE__, :hub_say_re}, w["say_re"] == true)
         Process.put({__MODULE__, :hub_answer_also}, w["answer_also"] == true)
         Process.put({__MODULE__, :hub_status_wait}, w["status_wait"] == true)
+        Process.put({__MODULE__, :hub_status_thread}, w["status_thread"] == true)
         # whether a wait beside the session's hook listener gets its items first (`front`)
         Process.put({__MODULE__, :hub_front_wait}, w["front_wait"] == true)
         # whether idle sessions are reminded where nobody chose (`WaitHook`, `ListenOff`); nil:

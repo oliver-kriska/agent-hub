@@ -172,6 +172,7 @@ paths, the question and what you want back.
   while nothing there was listening for it.
 - After a compaction look at `status` before you ask again: `answered_lately` lists the answers
   handed to you in the last hour, `answers_waiting` those that wait in `inbox`.
+- To recover a conversation, use `status ID --thread` (MCP: `status` with `call_id` and `thread: true`) on any linked ask or line. `thread` names the first message, `re` the one this follows. You get the latest 100 messages between the two names. A `waiting` message has not been taken yet: read your `inbox`; if your hub name changed, `whoami` says where it waits. Read shortened text with `status ID`.
 - Already have the call number? Use `status ID --wait 50` instead of polling (MCP: `status`
   with `call_id` and `wait_seconds: 50`, up to 600). It returns on an outcome, the start or end
   of a hold, a delivery notice, other mail or timeout (`timed_out: true`). `notice` is

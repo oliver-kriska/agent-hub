@@ -1671,9 +1671,21 @@ defmodule Hub do
 
   defp re_bound(_re), do: nil
 
-  defp re_meta(%Call{re_call_id: nil}), do: %{}
-  defp re_meta(%Call{re_call_id: n, replaces: true}), do: %{re: n, replaces: true}
-  defp re_meta(%Call{re_call_id: n}), do: %{re: n}
+  @doc false
+  def re_meta(%Call{re_call_id: nil}), do: %{}
+
+  def re_meta(%Call{re_call_id: n} = call) do
+    meta = if call.replaces, do: %{re: n, replaces: true}, else: %{re: n}
+
+    # A busy ledger must not keep a request or line from reaching its reader.
+    try do
+      Map.put(meta, :thread, Hub.Conversation.root(call))
+    rescue
+      e ->
+        Logger.warning("hub: cannot read thread for call #{call.id}: #{inspect(e.__struct__)}")
+        meta
+    end
+  end
 
   # `--replaces N`: N is cancelled in the transaction that opened M, as `cancel/3` would, with
   # the reason "replaced by call M" and a `replaced` event on N. An answer that closed N first
@@ -6145,8 +6157,8 @@ defmodule Hub do
   - `wake: true`, `token` (the cap's; nil when nothing was counted: only the session's own
     answers and notices are new, or the cap is off), `undo` (always: a wake not carried out
     goes back with `agy_wake_unused(number, undo)`, its items new again and the cap's wake
-    returned). `notice`: what the cap held before, for the conversation (nil if nothing;
-    `Hub.WakeCap.notice/1` renders it);
+    returned). `items`: the ids it wakes for (`wake_items/1`). `notice`: what the cap held
+    before, for the conversation (nil if nothing; `Hub.WakeCap.notice/1` renders it);
   - `wake: false`, `why`: `:nothing` (nothing unread), `:same` (nothing new since the last
     wake), `{:capped, free_in_ms}` (the cap is full: what other names sent since is held, its
     senders and the owner told as for any capped session, and `agents` shows it).
@@ -6180,6 +6192,106 @@ defmodule Hub do
       [node()]
     )
   end
+
+  @doc """
+  `agy_wake/1` for a session of any harness whose MCP client holds an event stream (`listen`
+  with `events: true`). The event only says that mail waits, so it is the last resort: while
+  something else listens for the session under this name (a push connection, a hook's listener,
+  an `inbox` that waits), that one gets the mail itself, and nothing is counted or rung here
+  (`why: :listened`). The stream looks again by its own timer, for when that listener has gone.
+
+  Nor does it ring while a listener of the session has mail it has not confirmed yet
+  (`Hub.Presence.handing/3`). One that was just offered an item is not known here, so an item
+  rings once it stayed unread for a moment (`:events_settle_ms`, 1 s by default). `seen` is what the last look gave
+  as its `seen`: the new items with when they were first seen; `why: :settling` says to look
+  again after `settle` ms.
+
+  Only mail to `name`, the one its `inbox` reads: a session can hold connections under several
+  names. It claims nothing, as the session may never act on an event: what came to the name
+  unbound stays free for the `inbox` that reads it first. So where several sessions share the
+  name, only what is bound to this one rings it, as for OpenCode (`opencode_wake/3`). What it
+  rang for is kept apart from the session's other names (`marks`).
+  """
+  def events_wake(name, number, seen \\ %{}) when is_binary(name) and is_binary(number) do
+    if Hub.Presence.inbox_waits?(name, number) or Hub.Presence.handing?(name, number),
+      do: %{wake: false, why: :listened},
+      else:
+        :global.trans({{:agy_wake, number}, self()}, fn -> ring(name, number, seen) end, [node()])
+  end
+
+  defp ring_marks(name, number), do: "events #{number} #{name}"
+
+  defp ring(name, number, seen) do
+    # a connection without a number (a command, say) is no other session
+    only = Hub.Presence.reach(name, nil).numbers -- [nil, number] != [] and :bound
+    pushed = Hub.Presence.pushed_kinds(name, number)
+    marks = ring_marks(name, number)
+    rang = Hub.Numbers.woke(marks)
+
+    ids =
+      if(Hub.Numbers.child?(number), do: [], else: unread(name, number, only))
+      |> Enum.reject(&(elem(wake_item(&1), 0) in pushed))
+
+    settle = Keyword.get(Hub.config(), :events_settle_ms, 1_000)
+    now = System.monotonic_time(:millisecond)
+    seen = Map.new(ids -- rang, &{&1, seen[&1] || now})
+    fresh = for {id, at} <- seen, now - at < settle, do: id
+
+    cond do
+      seen == %{} ->
+        %{wake: false, why: :nothing}
+
+      length(fresh) == map_size(seen) ->
+        %{wake: false, why: :settling, seen: seen, settle: settle}
+
+      true ->
+        # rung for before and hidden for now (another session came to share the name, or a push
+        # connection takes its kind): it keeps its mark, or it would ring again when seen again
+        hidden = rang -- ids
+        hidden = if hidden != [], do: hidden -- (hidden -- unread(name, number, false)), else: []
+
+        number
+        |> decide_wake([name], (ids -- fresh) ++ hidden, [], marks)
+        |> Map.put(:seen, seen)
+    end
+  end
+
+  @wake_items 20
+
+  @doc """
+  What a wake was for (its `items`), named and nothing more: `{items, more}`, the newest
+  #{@wake_items} calls in the order they came and how many others there are. Each has the `kind`
+  its event has, `call_id` and `from`, the call's other side; one that follows another has its
+  `thread` too (`Hub.Conversation.root/1`).
+  """
+  def wake_items(ids) do
+    kinds = ids |> Enum.map(&wake_item/1) |> Enum.uniq() |> Enum.sort_by(&elem(&1, 1))
+    shown = Enum.take(kinds, -@wake_items)
+    wanted = Enum.map(shown, &elem(&1, 1))
+    fields = [:id, :from_name, :to_name, :re_call_id, :replaces]
+    query = from c in Call, where: c.id in ^wanted, select: struct(c, ^fields)
+    calls = Map.new(repo().all(query), &{&1.id, &1})
+
+    items =
+      for {kind, id} <- shown, c = calls[id] do
+        from = if kind in ~w(request note cancelled line), do: c.from_name, else: c.to_name
+        item = %{"kind" => kind, "call_id" => id, "from" => from}
+        if thread = re_meta(c)[:thread], do: Map.put(item, "thread", thread), else: item
+      end
+
+    {items, length(kinds) - length(shown)}
+  end
+
+  defp wake_item({:note, _id, call}), do: {"note", call}
+  defp wake_item({:held, id, _at}), do: {"held", id}
+  defp wake_item({:previous, id}), do: {"answer", id}
+  defp wake_item({kind, id}) when kind in [:unheld, :restart_notice], do: {"not_running", id}
+
+  defp wake_item(item) when elem(item, 0) in [:request, :answer, :cancelled, :line, :not_running],
+    do: {Atom.to_string(elem(item, 0)), elem(item, 1)}
+
+  # `undelivered_tag/1`: the notice's own tags
+  defp wake_item(item), do: {"undelivered", elem(item, 1)}
 
   @doc """
   An OpenCode wait first hints at new mail without claiming or counting it. Only after
@@ -6228,7 +6340,7 @@ defmodule Hub do
         )
       end
 
-      decide_wake(number, names, ids, claimed)
+      decide_wake(number, names, ids, claimed, number)
     rescue
       # a busy database while marking: what was claimed goes back to the name
       e ->
@@ -6247,10 +6359,11 @@ defmodule Hub do
     |> Enum.uniq()
   end
 
-  defp decide_wake(number, names, ids, claimed) do
+  # `marks`: under what the ids it wakes for are kept (`Hub.Numbers.woke/3`)
+  defp decide_wake(number, names, ids, claimed, marks) do
     mark = mail_mark(number, ids)
     key = {:session, number}
-    new = ids -- Hub.Numbers.woke(number)
+    new = ids -- Hub.Numbers.woke(marks)
     counted = counted_ids(new)
 
     cond do
@@ -6262,8 +6375,9 @@ defmodule Hub do
 
       counted == [] ->
         undo = make_ref()
-        Hub.Numbers.woke(number, ids, undo)
-        %{wake: true, mark: mark, token: nil, undo: undo, notice: nil, claimed: claimed}
+        Hub.Numbers.woke(marks, ids, undo)
+        woke = %{wake: true, mark: mark, token: nil, undo: undo, notice: nil, claimed: claimed}
+        Map.put(woke, :items, new)
 
       true ->
         name = hd(names)
@@ -6279,8 +6393,9 @@ defmodule Hub do
               %{wake: false, mark: mark, why: {:capped, free_in}}
             else
               undo = make_ref()
-              Hub.Numbers.woke(number, Hub.Numbers.woke(number) ++ own, undo)
-              %{wake: true, mark: mark, token: nil, undo: undo, notice: nil, claimed: []}
+              Hub.Numbers.woke(marks, Hub.Numbers.woke(marks) ++ own, undo)
+              woke = %{wake: true, mark: mark, token: nil, undo: undo, notice: nil, claimed: []}
+              Map.put(woke, :items, own)
             end
 
           taken ->
@@ -6291,7 +6406,7 @@ defmodule Hub do
             # the cap counted this wake before the mark is written: a write that fails gives
             # it back, or the conversation would end up capped with nothing delivered
             try do
-              Hub.Numbers.woke(number, ids, undo)
+              Hub.Numbers.woke(marks, ids, undo)
             rescue
               e ->
                 Hub.WakeCap.give_back(key, token)
@@ -6304,7 +6419,8 @@ defmodule Hub do
               token: token,
               undo: undo,
               notice: Hub.WakeCap.release(key),
-              claimed: claimed
+              claimed: claimed,
+              items: new
             }
         end
     end
@@ -6461,6 +6577,21 @@ defmodule Hub do
   end
 
   @doc """
+  As `agy_wake_unused/3`, for a ring of `events_wake/3` (its `undo` and `items`) that its client
+  did not get. A session's other stream may have rung since, for other mail: only these items
+  count as new again.
+  """
+  def events_unused(name, number, token, items) do
+    Hub.WakeCap.give_back({:session, number}, token)
+    undo = fn -> Hub.Numbers.unwoke_items(ring_marks(name, number), items) end
+    :global.trans({{:agy_wake, number}, self()}, undo, [node()])
+    :ok
+  rescue
+    e in [DBConnection.ConnectionError, Exqlite.Error] ->
+      Logger.warning("hub: storing #{number}'s undone ring failed: #{Exception.message(e)}")
+  end
+
+  @doc """
   The name the `agy` process running Antigravity conversation `number` holds: its process
   (`Hub.Numbers.processes_by_time/1`: where the conversation's number is current, and where its
   hook last asked for its mail from, a checked mark; so a conversation that has not used a hub
@@ -6495,8 +6626,18 @@ defmodule Hub do
   @mail_rows 200
 
   # What `inbox(name, number)` would show as new, as tagged ids (a hold with its start, so a
-  # second hold of the same call is new again).
-  defp unread(name, number, child?) do
+  # second hold of the same call is new again). `child?`: true for a subagent, which gets what is
+  # bound to it and no lines; `:bound` for a session that shares its name (`events_wake/3`), only
+  # what is bound to it, lines too.
+  defp unread(name, number, only) do
+    child? = only != false
+
+    lines_of =
+      &if(only == :bound,
+        do: bound(&1, :to_session, number, true),
+        else: by_number(&1, :to_session, number)
+      )
+
     requests =
       repo().all(
         from c in bound(Call, :to_session, number, child?),
@@ -6528,12 +6669,13 @@ defmodule Hub do
       for n <- notes(Enum.map(requests, &elem(&1, 0))), not n.shown, do: {:note, n.id, n.call_id}
 
     {lines, previous} =
-      if child?,
-        do: {[], []},
+      if only == true do
+        {[], []}
+      else
         # a quiet line wakes no conversation and claims none: it goes with its inbox read
-        else:
-          {name |> unseen_lines(&by_number(&1, :to_session, number)) |> Enum.reject(& &1.quiet),
-           previous_answers(name, number)}
+        {name |> unseen_lines(lines_of) |> Enum.reject(& &1.quiet),
+         if(only == :bound, do: [], else: previous_answers(name, number))}
+      end
 
     # a new kind of id also goes into `Hub.Numbers`' wake-mark tags (`stored_ids/1`): one it
     # cannot read back makes the whole stored mark none

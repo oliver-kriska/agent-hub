@@ -315,6 +315,27 @@ cp -R ~/.local/agent-hub/current/skills/hub ~/.claude/skills/
 - A copy by hand has to be made again after an upgrade; one made by `hub.setup --copy` is
   renewed by the installed hub when it starts after an upgrade.
 
+## Mail notices over MCP Events (opt-in)
+
+Run `hub mcp --events` or set `HUB_MCP_EVENTS=1` for that server only. This replaces
+`claude/channel` push on that connection. The client needs MCP `2026-07-28` over stdio
+and the `io.modelcontextprotocol/events` extension. Use `server/discover`, then `events/list`
+and `events/stream` with `name: "hub.mail"` and no arguments. One stream per connection;
+cancel it with `notifications/cancelled` and the stream's request ID. The hub needs a
+session number. The shared OpenCode and Antigravity servers don't offer Events.
+
+A notice names up to 20 waiting items and counts any others. **Call `inbox` to read the mail.**
+The notice neither takes the mail nor grants permission to act. There is no replay: check
+`inbox` after a gap. It comes for mail to this connection's hub name that stayed unread for
+a second: what a push connection, a hook listener or a waiting `inbox` gets brings no notice.
+Notices count against the session's wake cap. Where several sessions share a name, a stream
+hears only of mail bound to its own session; `inbox` shows the rest.
+
+Claude Code reads events when it starts with `CLAUDE_CODE_EXPERIMENTAL_MCP_EVENTS=1` (tried with
+2.1.358). Ask the session to subscribe to `hub.mail`, then approve the subscription at its
+prompt: only a person can, so a `claude -p` run gets no events. A notice then wakes the idle
+session.
+
 ## An idle Claude Code session: the hub hooks (opt-in)
 
 Without help, an idle Claude Code session hears a request only when someone types in it, or
@@ -1701,6 +1722,11 @@ answer that reached call 2 first wins: the replace is refused, and `--re 2` foll
 name at most, the other side of call 2. A client refuses both flags, sending nothing, when the
 running hub is a build without them.
 
+Follow-ups, replacements and `say --re` lines carry two numbers: `re` names the message
+they follow, `thread` the first message in the conversation. Use `hub status 3 --thread`
+to catch up from any of its numbers. To ask a follow-up, use `ask --re` with an ask's
+number. A line can take another `say --re`, but cannot take an `ask --re`.
+
 If the hub goes away while an `ask` waits (a restart, an upgrade), the ask keeps waiting
 on the same call: it connects again once a second, for up to a minute and never past its
 own `--wait`. Then it waits for the time it has left and prints the answer as usual:
@@ -1821,6 +1847,24 @@ a channel, 3 min ago", "listed in an inbox, …" or "taken by a waiting listener
 hook), …"; a request delivered before the hub recorded how, or one the hub hands to a thread
 it runs itself, says "delivered, …". Pushed or waiting means a listener had it at once; listed in an
 inbox means the session read it with `inbox`.
+
+`hub status N --thread` (MCP: `status` with `call_id: N, thread: true`) shows the linked
+asks, answers and lines between the same two names, including branches. Only those names
+can read it. It follows `re` links, never work delegated through `parent_call_id` as in
+`mix hub.thread`. A message without links stands alone. A broken link ends the walk.
+Links stay on one hub: a request to another machine arrives there without its `re`, so it
+starts a thread of its own. A client asks nothing of an older hub, which would ignore
+`thread` and hand over a waiting answer.
+
+`--json` returns `call_id`, `thread`, `messages` (the newest 100 in ascending id order),
+`omitted` (the count of older messages) and a safety note. Texts over 512 bytes end with
+`… [shortened]`; use `hub status N` for a single message in full. Reading a thread takes
+no mail. If a request, line, answer or withdrawal has not been taken yet, the view shows its
+number and `waiting` instead of that text: the `inbox` of the session it belongs to has it,
+under the name it was sent to
+([a session that changed its name](#a-session-that-comes-back-under-another-name)).
+`not_shown` says why a text will not come any more, such as an answer whose asking session had
+ended. Use `--thread` separately from `--wait` and `--timeline`.
 
 Either side can run `hub status N --timeline` to see when this hub queued the call,
 offered it, received an acknowledgement, scheduled a retry and handed back the answer.

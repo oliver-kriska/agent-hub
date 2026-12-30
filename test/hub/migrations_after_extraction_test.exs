@@ -12,6 +12,7 @@ defmodule Hub.MigrationsAfterExtractionTest do
   @moduletag :capture_log
 
   @before_extraction Path.expand("../fixtures/migrations_before_extraction", __DIR__)
+  @after_extraction [20_261_230_190_000]
   @build "agent-hub 0.1.0-pre.39 (commit 9999999aaaa)"
   @missing "** FILE NOT FOUND **"
 
@@ -38,9 +39,11 @@ defmodule Hub.MigrationsAfterExtractionTest do
     fixture = versions_in(@before_extraction)
     tree = versions_in(Ecto.Migrator.migrations_path(Hub.Repo))
     retired = Hub.LedgerImport.Normalize.retired()
+    {retained, added} = Enum.split_with(tree, &(&1 in fixture))
 
-    assert length(fixture) == 32 and length(tree) == 18 and length(retired) == 14
-    assert Enum.sort(tree ++ retired) == fixture
+    assert length(fixture) == 32 and length(retained) == 18 and length(retired) == 14
+    assert Enum.sort(retained ++ retired) == fixture
+    assert added == @after_extraction
     assert MapSet.disjoint?(MapSet.new(tree), MapSet.new(retired))
   end
 
@@ -63,14 +66,13 @@ defmodule Hub.MigrationsAfterExtractionTest do
     assert length(before.versions) == 32
     File.write!(db <> ".build", "agent-hub 0.1.0-pre.38 (commit 1234567aaaa)\n")
 
-    # What Ecto itself makes of it: the 14 as applied with no file, the 18 as applied, none
-    # pending.
+    # Ecto sees the 14 as applied with no file, the 18 as applied, and only later ones pending.
     statuses = with_db(db, fn _ -> Ecto.Migrator.migrations(Hub.Repo) end)
     retired = Hub.LedgerImport.Normalize.retired()
 
     assert Enum.sort(for {:up, v, @missing} <- statuses, do: v) == Enum.sort(retired)
     assert length(for {:up, _, name} <- statuses, name != @missing, do: name) == 18
-    assert for({:down, v, _} <- statuses, do: v) == []
+    assert for({:down, v, _} <- statuses, do: v) == @after_extraction
 
     # the start: one line naming chief's versions and the import, nothing run or copied
     {result, log} = with_info_log(fn -> migrate(db) end)
@@ -139,6 +141,8 @@ defmodule Hub.MigrationsAfterExtractionTest do
 
       assert Enum.sort(versions()) ==
                Enum.sort(versions_in(Ecto.Migrator.migrations_path(Hub.Repo)))
+
+      assert [[0, _, "re_call_id"]] = q("PRAGMA index_info('hub_calls_re_call_id_index')")
 
       assert triggers() |> Enum.map(&hd/1) |> Enum.sort() ==
                ~w(hub_events_no_delete hub_events_no_update)

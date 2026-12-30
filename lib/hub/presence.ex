@@ -530,6 +530,53 @@ defmodule Hub.Presence do
   @doc "Whether a `listen` of conversation `number` is held now."
   def listening_for?(number), do: listens(number) != []
 
+  @doc """
+  Whether a wait for anything new of session `number` is held under `name` now: a hook's
+  listener or an `inbox` that waits, on any connection. Its held `listen`s are none.
+  """
+  def inbox_waits?(name, number) do
+    held = MapSet.new(listens(number), fn {pid, {_seq, ref}} -> {pid, ref} end)
+
+    Enum.any?(lookup({:waiting, name}), fn {pid, ref} ->
+      not MapSet.member?(held, {pid, ref}) and session_of(name, pid) == number
+    end)
+  end
+
+  @doc """
+  The calling connection wrote the mail of `name` under its `ref`, and its client has not said
+  yet that it showed it. Counted for `ms` at most, or until `handed/2` or the connection's end.
+  """
+  def handing(name, ref, ms) do
+    until = System.monotonic_time(:millisecond) + ms
+    Registry.register(__MODULE__, {:handing, name}, {ref, until})
+  end
+
+  @doc "The client said so, or the mail was let go."
+  def handed(name, ref),
+    do: Registry.unregister_match(__MODULE__, {:handing, name}, {ref, :_})
+
+  @doc "Whether mail for session `number` under `name` is being handed over now (`handing/3`)."
+  def handing?(name, number) do
+    now = System.monotonic_time(:millisecond)
+
+    Enum.any?(lookup({:handing, name}), fn {pid, {_ref, until}} ->
+      until > now and session_of(name, pid) == number
+    end)
+  end
+
+  @doc "The kinds of event a push connection takes for session `number` under `name`."
+  def pushed_kinds(name, number) do
+    for {_pid, %{push: true, kinds: kinds} = v} <- lookup(name),
+        v[:holder] != true and Hub.Numbers.of(v) in [nil, number],
+        kind <- kinds,
+        uniq: true,
+        do: kind
+  end
+
+  defp session_of(name, pid) do
+    Enum.find_value(lookup(name), fn {p, v} -> if p == pid, do: Hub.Numbers.of(v) end)
+  end
+
   @doc "Names with at least one push connection that takes events of `kind`."
   def push_names(kind) do
     if Process.whereis(__MODULE__) do
