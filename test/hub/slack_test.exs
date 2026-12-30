@@ -499,18 +499,36 @@ defmodule Hub.SlackTest do
     end
   end
 
+  test "a typical names reply uses one rich section with a code span per name" do
+    names = for i <- 1..24, do: "worker-#{i}"
+    {_, [title, rows, tip]} = Slack.Format.post("key", {:names, "names", names})
+    assert visible(title) == "24 available names"
+    assert visible(tip) == "Start a thread with name: message."
+    assert %{"type" => "rich_text", "elements" => [section]} = rows
+    assert %{"type" => "rich_text_section", "elements" => leaves} = section
+
+    assert Enum.take_every(leaves, 2) ==
+             for(
+               name <- names,
+               do: %{"type" => "text", "text" => name, "style" => %{"code" => true}}
+             )
+
+    assert Enum.take_every(tl(leaves), 2) ==
+             List.duplicate(%{"type" => "text", "text" => "\n"}, 23)
+  end
+
   test "names stay in complete code rows, with explicit overflow" do
     names = for i <- 1..600, do: String.pad_leading(to_string(i), 64, "a")
     {preview, [lead | blocks]} = Slack.Format.post("key", {:names, "names", names})
     assert preview =~ "600 available names (showing the first 560)"
     assert lead["block_id"] == "hub:key:0"
-    assert length(blocks) < 50
+    assert length(blocks) == 15
 
     assert Enum.flat_map(Enum.drop(blocks, -1), fn block ->
-             assert %{"type" => "mrkdwn", "verbatim" => true, "text" => text} = block["text"]
-             assert String.length(text) <= 3000
-             String.split(text, "\n")
-           end) == Enum.map(Enum.take(names, 560), &"`#{&1}`")
+             assert block["type"] == "rich_text"
+             assert String.length(visible(block)) == 2599
+             String.split(visible(block), "\n")
+           end) == Enum.take(names, 560)
 
     {_, plain} = Slack.Format.post("key", {:names, "names", names}, "refused")
     rows = Enum.flat_map(plain, &String.split(visible(&1), "\n"))
@@ -526,10 +544,18 @@ defmodule Hub.SlackTest do
     assert_receive {:refused, %{"blocks" => [%{"block_id" => key}, %{"type" => "rich_text"}]}},
                    2000
 
-    assert_receive {:post, %{"ts" => root, "blocks" => [%{"block_id" => ^key} = block]}}, 2000
+    assert_receive {:post,
+                    %{
+                      "ts" => root,
+                      "text" => preview,
+                      "blocks" => [%{"block_id" => ^key} = block]
+                    }},
+                   2000
+
     assert %{"type" => "plain_text", "text" => body} = block["text"]
-    assert body =~ "Question A"
-    assert body =~ "Which <@U01> build?"
+    due = Calendar.strftime(Repo.get!(Hub.Call, id).deadline_at, "%Y-%m-%d %H:%M UTC")
+    assert preview == "Question A · Due #{due}"
+    assert body == "Question A · Due #{due}\nWhich <@U01> build?"
     assert_receive {:edited, ^root}, 2000
     assert %{"current" => true, "formatting" => "refused"} = command("check", %{"call_id" => id})
 
@@ -1062,9 +1088,16 @@ defmodule Hub.SlackTest do
     assert_receive {:post, %{"ts" => root, "blocks" => [caption, content], "text" => preview}},
                    2000
 
-    assert preview == visible(caption)
-    assert preview =~ "Question A"
-    refute preview =~ "<@"
+    deadline = Repo.get!(Hub.Call, id).deadline_at
+    due = Calendar.strftime(deadline, "%Y-%m-%d %H:%M UTC")
+    assert preview == "Question A · Due #{due}"
+
+    assert %{"type" => "context", "elements" => [%{"type" => "mrkdwn", "verbatim" => true}]} =
+             caption
+
+    assert visible(caption) ==
+             "Question A · Due <!date^#{DateTime.to_unix(deadline)}^{date_short_pretty} at {time}|#{due}>"
+
     assert visible(content) == "Which <@U01> build?"
     assert_receive {:edited, ^root}, 2000
     event = StandIn.reply(socket, root, "Private test reply")

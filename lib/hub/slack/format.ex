@@ -6,7 +6,25 @@ defmodule Hub.Slack.Format do
     {preview, Enum.with_index(blocks, &Map.put(&1, "block_id", "hub:#{key}:#{&2}"))}
   end
 
-  defp render({:agent, caption, body}, "refused"), do: render(caption <> "\n" <> body, "refused")
+  def plain_caption({:question, label, deadline}), do: "Question #{label} · Due #{utc(deadline)}"
+  def plain_caption(text) when is_binary(text), do: text
+
+  defp utc(deadline), do: Calendar.strftime(deadline, "%Y-%m-%d %H:%M UTC")
+
+  # Threads generates the label from a turn count and reads the deadline
+  # from the ledger. Never interpret a free-text caption as mrkdwn.
+  defp caption_element({:question, label, deadline}) do
+    date = "<!date^#{DateTime.to_unix(deadline)}^{date_short_pretty} at {time}|#{utc(deadline)}>"
+    markup("Question #{label} · Due #{date}")
+  end
+
+  defp caption_element(text), do: plain(text)
+
+  defp render({:agent, caption, body}, "refused") do
+    text = plain_caption(caption)
+    {preview, blocks} = render(text <> "\n" <> body, "refused")
+    if match?({:question, _, _}, caption), do: {text, blocks}, else: {preview, blocks}
+  end
 
   defp render(text, "refused") when is_binary(text),
     do: {"Hub person thread", Enum.map(chunks(text), &section(plain(&1)))}
@@ -14,7 +32,7 @@ defmodule Hub.Slack.Format do
   # The caption and preview never contain the body. Only Hub writes context
   # blocks. Agent text cannot create a second caption or status line.
   defp render({:agent, caption, body}, "enabled") do
-    {caption, [context([plain(caption)]) | agent(body)]}
+    {plain_caption(caption), [context([caption_element(caption)]) | agent(body)]}
   end
 
   defp render({:names, reason, names}, mode) do
@@ -29,7 +47,8 @@ defmodule Hub.Slack.Format do
       end
 
     # reachable/1 admits only Hub names (1–64 ASCII letters, digits, ._-).
-    # Keep complete rows within 3,000 characters and the post below 40,000.
+    # 40 names fit in 2,599 characters (79 rich leaves). At most 14 groups
+    # plus title and tip, below Slack's 50-block limit for messages.
     names = Enum.take(names, 560)
     extra = if count > 560, do: " (showing the first 560)", else: ""
 
@@ -38,8 +57,12 @@ defmodule Hub.Slack.Format do
       blocks = for group <- Enum.chunk_every(rows, 40), do: section(plain(Enum.join(group, "\n")))
       {"Hub person thread", blocks}
     else
-      groups = Enum.chunk_every(names, 40)
-      rows = for group <- groups, do: section(markup(Enum.map_join(group, "\n", &"`#{&1}`")))
+      rows =
+        for group <- Enum.chunk_every(names, 40) do
+          codes = Enum.map(group, &Map.put(leaf(&1), "style", %{"code" => true}))
+          part("rich_text", [part("rich_text_section", Enum.intersperse(codes, leaf("\n")))])
+        end
+
       title = section(markup(refusal <> "*#{lead}*" <> extra))
       tip = context([markup("Start a thread with `name: message`.")])
       {refusal <> lead <> extra <> ". Use name: message.", [title | rows] ++ [tip]}

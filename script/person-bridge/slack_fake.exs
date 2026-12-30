@@ -119,7 +119,11 @@ defmodule PersonBridge.SlackFake do
   end
 
   defp handle({:post, key, root, {:agent, caption, body}}, s) do
-    text = if caption == "Agent message", do: body, else: caption <> "\n" <> body
+    text =
+      if caption == "Agent message",
+        do: body,
+        else: Hub.Slack.Format.plain_caption(caption) <> "\n" <> body
+
     handle({:post, key, root, text}, s)
   end
 

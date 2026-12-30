@@ -173,7 +173,14 @@ defmodule Hub.Slack.Threads do
           label(n)
         end
 
-      caption = if label, do: "Question #{label} · Due #{item["deadline"]}", else: "Agent message"
+      caption =
+        if label do
+          {:ok, deadline, _} = DateTime.from_iso8601(item["deadline"])
+          {:question, label, deadline}
+        else
+          "Agent message"
+        end
+
       post = key()
 
       sql(s, "INSERT INTO turns(id,thread,revision,ref,post,label) VALUES(?,?,?,?,?,?)", [
